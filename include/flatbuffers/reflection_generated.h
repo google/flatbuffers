@@ -462,7 +462,8 @@ struct Enum FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
     VT_UNDERLYING_TYPE = 10,
     VT_ATTRIBUTES = 12,
     VT_DOCUMENTATION = 14,
-    VT_DECLARATION_FILE = 16
+    VT_DECLARATION_FILE = 16,
+    VT_RUST_MODULE = 18
   };
   const ::flatbuffers::String *name() const {
     return GetPointer<const ::flatbuffers::String *>(VT_NAME);
@@ -498,6 +499,10 @@ struct Enum FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::String *declaration_file() const {
     return GetPointer<const ::flatbuffers::String *>(VT_DECLARATION_FILE);
   }
+  /// Rust module that this Enum is generated in.
+  const ::flatbuffers::String *rust_module() const {
+    return GetPointer<const ::flatbuffers::String *>(VT_RUST_MODULE);
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -517,6 +522,8 @@ struct Enum FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
            verifier.VerifyVectorOfStrings(documentation()) &&
            VerifyOffset(verifier, VT_DECLARATION_FILE) &&
            verifier.VerifyString(declaration_file()) &&
+           VerifyOffset(verifier, VT_RUST_MODULE) &&
+           verifier.VerifyString(rust_module()) &&
            verifier.EndTable();
   }
 };
@@ -546,6 +553,9 @@ struct EnumBuilder {
   void add_declaration_file(::flatbuffers::Offset<::flatbuffers::String> declaration_file) {
     fbb_.AddOffset(Enum::VT_DECLARATION_FILE, declaration_file);
   }
+  void add_rust_module(::flatbuffers::Offset<::flatbuffers::String> rust_module) {
+    fbb_.AddOffset(Enum::VT_RUST_MODULE, rust_module);
+  }
   explicit EnumBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -568,8 +578,10 @@ inline ::flatbuffers::Offset<Enum> CreateEnum(
     ::flatbuffers::Offset<reflection::Type> underlying_type = 0,
     ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<reflection::KeyValue>>> attributes = 0,
     ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<::flatbuffers::String>>> documentation = 0,
-    ::flatbuffers::Offset<::flatbuffers::String> declaration_file = 0) {
+    ::flatbuffers::Offset<::flatbuffers::String> declaration_file = 0,
+    ::flatbuffers::Offset<::flatbuffers::String> rust_module = 0) {
   EnumBuilder builder_(_fbb);
+  builder_.add_rust_module(rust_module);
   builder_.add_declaration_file(declaration_file);
   builder_.add_documentation(documentation);
   builder_.add_attributes(attributes);
@@ -588,12 +600,14 @@ inline ::flatbuffers::Offset<Enum> CreateEnumDirect(
     ::flatbuffers::Offset<reflection::Type> underlying_type = 0,
     std::vector<::flatbuffers::Offset<reflection::KeyValue>> *attributes = nullptr,
     const std::vector<::flatbuffers::Offset<::flatbuffers::String>> *documentation = nullptr,
-    const char *declaration_file = nullptr) {
+    const char *declaration_file = nullptr,
+    const char *rust_module = nullptr) {
   auto name__ = name ? _fbb.CreateString(name) : 0;
   auto values__ = values ? _fbb.CreateVectorOfSortedTables<reflection::EnumVal>(values) : 0;
   auto attributes__ = attributes ? _fbb.CreateVectorOfSortedTables<reflection::KeyValue>(attributes) : 0;
   auto documentation__ = documentation ? _fbb.CreateVector<::flatbuffers::Offset<::flatbuffers::String>>(*documentation) : 0;
   auto declaration_file__ = declaration_file ? _fbb.CreateString(declaration_file) : 0;
+  auto rust_module__ = rust_module ? _fbb.CreateString(rust_module) : 0;
   return reflection::CreateEnum(
       _fbb,
       name__,
@@ -602,7 +616,8 @@ inline ::flatbuffers::Offset<Enum> CreateEnumDirect(
       underlying_type,
       attributes__,
       documentation__,
-      declaration_file__);
+      declaration_file__,
+      rust_module__);
 }
 
 struct Field FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
@@ -846,7 +861,8 @@ struct Object FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
     VT_BYTESIZE = 12,
     VT_ATTRIBUTES = 14,
     VT_DOCUMENTATION = 16,
-    VT_DECLARATION_FILE = 18
+    VT_DECLARATION_FILE = 18,
+    VT_RUST_MODULE = 20
   };
   const ::flatbuffers::String *name() const {
     return GetPointer<const ::flatbuffers::String *>(VT_NAME);
@@ -885,6 +901,10 @@ struct Object FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::String *declaration_file() const {
     return GetPointer<const ::flatbuffers::String *>(VT_DECLARATION_FILE);
   }
+  /// Rust module that this Object is generated in.
+  const ::flatbuffers::String *rust_module() const {
+    return GetPointer<const ::flatbuffers::String *>(VT_RUST_MODULE);
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -904,6 +924,8 @@ struct Object FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
            verifier.VerifyVectorOfStrings(documentation()) &&
            VerifyOffset(verifier, VT_DECLARATION_FILE) &&
            verifier.VerifyString(declaration_file()) &&
+           VerifyOffset(verifier, VT_RUST_MODULE) &&
+           verifier.VerifyString(rust_module()) &&
            verifier.EndTable();
   }
 };
@@ -936,6 +958,9 @@ struct ObjectBuilder {
   void add_declaration_file(::flatbuffers::Offset<::flatbuffers::String> declaration_file) {
     fbb_.AddOffset(Object::VT_DECLARATION_FILE, declaration_file);
   }
+  void add_rust_module(::flatbuffers::Offset<::flatbuffers::String> rust_module) {
+    fbb_.AddOffset(Object::VT_RUST_MODULE, rust_module);
+  }
   explicit ObjectBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -958,8 +983,10 @@ inline ::flatbuffers::Offset<Object> CreateObject(
     int32_t bytesize = 0,
     ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<reflection::KeyValue>>> attributes = 0,
     ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<::flatbuffers::String>>> documentation = 0,
-    ::flatbuffers::Offset<::flatbuffers::String> declaration_file = 0) {
+    ::flatbuffers::Offset<::flatbuffers::String> declaration_file = 0,
+    ::flatbuffers::Offset<::flatbuffers::String> rust_module = 0) {
   ObjectBuilder builder_(_fbb);
+  builder_.add_rust_module(rust_module);
   builder_.add_declaration_file(declaration_file);
   builder_.add_documentation(documentation);
   builder_.add_attributes(attributes);
@@ -980,12 +1007,14 @@ inline ::flatbuffers::Offset<Object> CreateObjectDirect(
     int32_t bytesize = 0,
     std::vector<::flatbuffers::Offset<reflection::KeyValue>> *attributes = nullptr,
     const std::vector<::flatbuffers::Offset<::flatbuffers::String>> *documentation = nullptr,
-    const char *declaration_file = nullptr) {
+    const char *declaration_file = nullptr,
+    const char *rust_module = nullptr) {
   auto name__ = name ? _fbb.CreateString(name) : 0;
   auto fields__ = fields ? _fbb.CreateVectorOfSortedTables<reflection::Field>(fields) : 0;
   auto attributes__ = attributes ? _fbb.CreateVectorOfSortedTables<reflection::KeyValue>(attributes) : 0;
   auto documentation__ = documentation ? _fbb.CreateVector<::flatbuffers::Offset<::flatbuffers::String>>(*documentation) : 0;
   auto declaration_file__ = declaration_file ? _fbb.CreateString(declaration_file) : 0;
+  auto rust_module__ = rust_module ? _fbb.CreateString(rust_module) : 0;
   return reflection::CreateObject(
       _fbb,
       name__,
@@ -995,7 +1024,8 @@ inline ::flatbuffers::Offset<Object> CreateObjectDirect(
       bytesize,
       attributes__,
       documentation__,
-      declaration_file__);
+      declaration_file__,
+      rust_module__);
 }
 
 struct RPCCall FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {

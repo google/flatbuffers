@@ -69,6 +69,8 @@ table Enum {
     documentation:[string];
     /// File that this Enum is declared in.
     declaration_file: string;
+    /// Rust module that this Enum is generated in.
+    rust_module:string;
 }
 
 table Field {
@@ -100,6 +102,8 @@ table Object {  // Used for both tables and structs.
     documentation:[string];
     /// File that this Object is declared in.
     declaration_file: string;
+    /// Rust module that this Object is generated in.
+    rust_module:string;
 }
 
 table RPCCall {

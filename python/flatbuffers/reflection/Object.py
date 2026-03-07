@@ -134,8 +134,16 @@ class Object(object):
             return self._tab.String(o + self._tab.Pos)
         return None
 
+    # Rust module that this Object is generated in.
+    # Object
+    def RustModule(self):
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(20))
+        if o != 0:
+            return self._tab.String(o + self._tab.Pos)
+        return None
+
 def ObjectStart(builder):
-    builder.StartObject(8)
+    builder.StartObject(9)
 
 def Start(builder):
     ObjectStart(builder)
@@ -223,6 +231,12 @@ def ObjectAddDeclarationFile(builder, declarationFile):
 
 def AddDeclarationFile(builder, declarationFile):
     ObjectAddDeclarationFile(builder, declarationFile)
+
+def ObjectAddRustModule(builder, rustModule):
+    builder.PrependUOffsetTRelativeSlot(8, flatbuffers.number_types.UOffsetTFlags.py_type(rustModule), 0)
+
+def AddRustModule(builder, rustModule):
+    ObjectAddRustModule(builder, rustModule)
 
 def ObjectEnd(builder):
     return builder.EndObject()
