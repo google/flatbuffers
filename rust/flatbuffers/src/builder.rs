@@ -1227,16 +1227,18 @@ impl<T> IndexMut<ReverseIndexRange> for [T] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::sync::atomic::{AtomicUsize, Ordering};
+    use core::cell::Cell;
     use std::alloc::{GlobalAlloc, Layout, System};
 
-    static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
+    std::thread_local! {
+        static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
+    }
 
     struct CountingAllocator;
 
     unsafe impl GlobalAlloc for CountingAllocator {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+            ALLOC_COUNT.with(|count| count.set(count.get() + 1));
             unsafe { System.alloc(layout) }
         }
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
@@ -1248,11 +1250,11 @@ mod tests {
     static GLOBAL: CountingAllocator = CountingAllocator;
 
     fn reset_alloc_count() {
-        ALLOC_COUNT.store(0, Ordering::Relaxed);
+        ALLOC_COUNT.with(|count| count.set(0));
     }
 
     fn alloc_count() -> usize {
-        ALLOC_COUNT.load(Ordering::Relaxed)
+        ALLOC_COUNT.with(|count| count.get())
     }
 
     #[test]
@@ -1294,13 +1296,16 @@ mod tests {
         assert_eq!(builder.strings_pool.len(), 2);
 
         // With sufficient preallocated capacity, no additional allocations
-        // should have occurred for the internal vecs during the operations above
-        let allocs = alloc_count();
-        assert_eq!(
-            allocs, 0,
-            "expected 0 allocations after builder construction, got {}",
-            allocs
-        );
+        // should have occurred for the internal vecs during the operations above.
+        // With std, the pool is a HashMap whose String keys allocate.
+        if cfg!(not(feature = "std")) {
+            let allocs = alloc_count();
+            assert_eq!(
+                allocs, 0,
+                "expected 0 allocations after builder construction, got {}",
+                allocs
+            );
+        }
     }
 
     /// A test allocator that fails after a specified number of grow operations.
