@@ -341,7 +341,7 @@ impl<'fbb, A: Allocator> FlatBufferBuilder<'fbb, A> {
     #[inline]
     pub fn try_push<P: Push>(&mut self, x: P) -> Result<WIPOffset<P::Output>, A::Error> {
         let sz = P::size();
-        self.align(sz, P::alignment())?;
+        self.try_align(sz, P::alignment())?;
         self.make_space(sz)?;
         {
             let (dst, rest) = self.allocator[self.head.range_to_end()].split_at_mut(sz);
@@ -459,12 +459,7 @@ impl<'fbb, A: Allocator> FlatBufferBuilder<'fbb, A> {
     /// Fallible version of [`start_vector`](Self::start_vector).
     #[inline]
     pub fn try_start_vector<T: Push>(&mut self, num_items: usize) -> Result<(), A::Error> {
-        self.assert_not_nested(
-            "start_vector can not be called when a table or vector is under construction",
-        );
-        self.align(num_items * T::size(), T::alignment().max_of(SIZE_UOFFSET))?;
-        self.nested = true;
-        Ok(())
+        self.try_start_vector_raw(num_items, T::size(), T::alignment())
     }
 
     /// Start a Vector write.
@@ -476,13 +471,62 @@ impl<'fbb, A: Allocator> FlatBufferBuilder<'fbb, A> {
     /// function will want to use `push` to add values.
     #[inline]
     pub fn start_vector<T: Push>(&mut self, num_items: usize) {
-        self.try_start_vector::<T>(num_items)
-            .expect("Flatbuffer allocation failure")
+        self.start_vector_raw(num_items, T::size(), T::alignment())
+    }
+
+    /// Fallible version of [`start_vector_raw`](Self::start_vector_raw).
+    #[inline]
+    pub fn try_start_vector_raw(
+        &mut self,
+        num_items: usize,
+        element_size: usize,
+        alignment: PushAlignment,
+    ) -> Result<(), A::Error> {
+        self.assert_not_nested(
+            "start_vector can not be called when a table or vector is under construction",
+        );
+        self.try_align(num_items * element_size, alignment.max_of(SIZE_UOFFSET))?;
+        self.nested = true;
+        Ok(())
+    }
+
+    /// Start a Vector write with runtime element layout.
+    ///
+    /// Asserts that the builder is not in a nested state.
+    #[inline]
+    pub fn start_vector_raw(
+        &mut self,
+        num_items: usize,
+        element_size: usize,
+        alignment: PushAlignment,
+    ) {
+        self.try_start_vector_raw(num_items, element_size, alignment)
+            .expect("Flatbuffer allocation failure");
     }
 
     /// Fallible version of [`end_vector`](Self::end_vector).
     #[inline]
     pub fn try_end_vector<T: Push>(
+        &mut self,
+        num_elems: usize,
+    ) -> Result<WIPOffset<Vector<'fbb, T>>, A::Error> {
+        self.try_end_vector_raw(num_elems)
+    }
+
+    /// End a Vector write.
+    ///
+    /// Note that the `num_elems` parameter is the number of written items, not
+    /// the byte count.
+    ///
+    /// Asserts that the builder is in a nested state.
+    #[inline]
+    pub fn end_vector<T: Push>(&mut self, num_elems: usize) -> WIPOffset<Vector<'fbb, T>> {
+        self.end_vector_raw(num_elems)
+    }
+
+    /// Fallible version of [`end_vector_raw`](Self::end_vector_raw).
+    #[inline]
+    pub fn try_end_vector_raw<T>(
         &mut self,
         num_elems: usize,
     ) -> Result<WIPOffset<Vector<'fbb, T>>, A::Error> {
@@ -499,8 +543,8 @@ impl<'fbb, A: Allocator> FlatBufferBuilder<'fbb, A> {
     ///
     /// Asserts that the builder is in a nested state.
     #[inline]
-    pub fn end_vector<T: Push>(&mut self, num_elems: usize) -> WIPOffset<Vector<'fbb, T>> {
-        self.try_end_vector::<T>(num_elems)
+    pub fn end_vector_raw<T>(&mut self, num_elems: usize) -> WIPOffset<Vector<'fbb, T>> {
+        self.try_end_vector_raw(num_elems)
             .expect("Flatbuffer allocation failure")
     }
 
@@ -623,9 +667,9 @@ impl<'fbb, A: Allocator> FlatBufferBuilder<'fbb, A> {
         self.assert_not_nested(
             "create_byte_string can not be called when a table or vector is under construction",
         );
-        self.align(data.len() + 1, PushAlignment::new(SIZE_UOFFSET))?;
+        self.try_align(data.len() + 1, PushAlignment::new(SIZE_UOFFSET))?;
         self.try_push(0u8)?;
-        self.push_bytes_unprefixed(data)?;
+        self.try_push_bytes_unprefixed(data)?;
         self.try_push(data.len() as UOffsetT)?;
         Ok(WIPOffset::new(self.used_space() as UOffsetT))
     }
@@ -645,7 +689,7 @@ impl<'fbb, A: Allocator> FlatBufferBuilder<'fbb, A> {
     ) -> Result<WIPOffset<Vector<'fbb, T::Output>>, A::Error> {
         let elem_size = T::size();
         let slice_size = items.len() * elem_size;
-        self.align(slice_size, T::alignment().max_of(SIZE_UOFFSET))?;
+        self.try_align(slice_size, T::alignment().max_of(SIZE_UOFFSET))?;
         self.ensure_capacity(slice_size + UOffsetT::size())?;
 
         self.head -= slice_size;
@@ -685,7 +729,7 @@ impl<'fbb, A: Allocator> FlatBufferBuilder<'fbb, A> {
         items: impl ExactSizeIterator<Item = T> + DoubleEndedIterator,
     ) -> Result<WIPOffset<Vector<'fbb, T::Output>>, A::Error> {
         let elem_size = T::size();
-        self.align(items.len() * elem_size, T::alignment().max_of(SIZE_UOFFSET))?;
+        self.try_align(items.len() * elem_size, T::alignment().max_of(SIZE_UOFFSET))?;
         let mut actual = 0;
         for item in items.rev() {
             self.try_push(item)?;
@@ -822,13 +866,15 @@ impl<'fbb, A: Allocator> FlatBufferBuilder<'fbb, A> {
             .expect("Flatbuffer allocation failure")
     }
 
+    /// Get the current size of the serialized buffer, counting from the end.
     #[inline]
-    fn used_space(&self) -> usize {
+    pub fn used_space(&self) -> usize {
         self.head.distance_to_end()
     }
 
+    /// Track where a field was written, so the vtable can be written later.
     #[inline]
-    fn track_field(&mut self, slot_off: VOffsetT, off: UOffsetT) {
+    pub fn track_field(&mut self, slot_off: VOffsetT, off: UOffsetT) {
         let fl = FieldLoc { id: slot_off, off };
         self.field_locs.push(fl);
     }
@@ -1001,12 +1047,12 @@ impl<'fbb, A: Allocator> FlatBufferBuilder<'fbb, A> {
 
         {
             let ma = PushAlignment::new(self.min_align);
-            self.align(to_align, ma)?;
+            self.try_align(to_align, ma)?;
         }
 
         if let Some(ident) = file_identifier {
             debug_assert_eq!(ident.len(), FILE_IDENTIFIER_LENGTH);
-            self.push_bytes_unprefixed(ident.as_bytes())?;
+            self.try_push_bytes_unprefixed(ident.as_bytes())?;
         }
 
         self.try_push(root)?;
@@ -1019,12 +1065,20 @@ impl<'fbb, A: Allocator> FlatBufferBuilder<'fbb, A> {
         Ok(())
     }
 
+    /// Fallible version of [`align`](Self::align).
     #[inline]
-    fn align(&mut self, len: usize, alignment: PushAlignment) -> Result<(), A::Error> {
+    pub fn try_align(&mut self, len: usize, alignment: PushAlignment) -> Result<(), A::Error> {
         self.track_min_align(alignment.value());
         let s = self.used_space() as usize;
         self.make_space(padding_bytes(s + len, alignment.value()))?;
         Ok(())
+    }
+
+    /// Pad so the next `len` bytes written start on an `alignment` boundary.
+    #[inline]
+    pub fn align(&mut self, len: usize, alignment: PushAlignment) {
+        self.try_align(len, alignment)
+            .expect("Flatbuffer allocation failure");
     }
 
     #[inline]
@@ -1032,12 +1086,19 @@ impl<'fbb, A: Allocator> FlatBufferBuilder<'fbb, A> {
         self.min_align = max(self.min_align, alignment);
     }
 
+    /// Fallible version of [`push_bytes_unprefixed`](Self::push_bytes_unprefixed).
     #[inline]
-    fn push_bytes_unprefixed(&mut self, x: &[u8]) -> Result<UOffsetT, A::Error> {
+    pub fn try_push_bytes_unprefixed(&mut self, x: &[u8]) -> Result<(), A::Error> {
         let n = self.make_space(x.len())?;
         self.allocator[n.range_to(n + x.len())].copy_from_slice(x);
+        Ok(())
+    }
 
-        Ok(n.to_forward_index(&self.allocator) as UOffsetT)
+    /// Push bytes without writing a length prefix.
+    #[inline]
+    pub fn push_bytes_unprefixed(&mut self, x: &[u8]) {
+        self.try_push_bytes_unprefixed(x)
+            .expect("Flatbuffer allocation failure");
     }
 
     #[inline]
