@@ -1983,8 +1983,9 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
 #undef FLEX_CHECK_VERIFIED
 
   bool VerifyTerminator(const String& s) {
-    return VerifyFromPointer(reinterpret_cast<const uint8_t*>(s.c_str()),
-                             s.size() + 1);
+    const uint8_t* terminator =
+        reinterpret_cast<const uint8_t*>(s.c_str()) + s.size();
+    return VerifyFromPointer(terminator, 1) && *terminator == 0;
   }
 
   bool VerifyRef(Reference r) {

@@ -5,6 +5,7 @@ namespace flatbuffers {
 namespace tests {
 
 void FlexBuffersTest();
+void FlexBuffersVerifierTerminatorTest();
 void FlexBuffersReuseBugTest();
 void FlexBuffersFloatingPointTest();
 void FlexBuffersDeprecatedTest();

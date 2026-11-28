@@ -187,6 +187,28 @@ void FlexBuffersReuseBugTest() {
           true);
 }
 
+void FlexBuffersVerifierTerminatorTest() {
+  flexbuffers::Builder slb;
+  slb.String("hello");
+  slb.Finish();
+
+  std::vector<uint8_t> buffer(slb.GetBuffer());
+  TEST_EQ(flexbuffers::VerifyBuffer(buffer.data(), buffer.size(), nullptr),
+          true);
+
+  const auto string = flexbuffers::GetRoot(buffer).AsString();
+  const uint8_t* terminator =
+      reinterpret_cast<const uint8_t*>(string.c_str()) + string.size();
+  const auto index = static_cast<size_t>(terminator - buffer.data());
+  TEST_ASSERT(index < buffer.size());
+  TEST_EQ(buffer[index], 0);
+
+  // Changing only the terminator byte must make verification fail.
+  buffer[index] = 'X';
+  TEST_EQ(flexbuffers::VerifyBuffer(buffer.data(), buffer.size(), nullptr),
+          false);
+}
+
 void FlexBuffersFloatingPointTest() {
 #if defined(FLATBUFFERS_HAS_NEW_STRTOD) && (FLATBUFFERS_HAS_NEW_STRTOD > 0)
   flexbuffers::Builder slb(512,
