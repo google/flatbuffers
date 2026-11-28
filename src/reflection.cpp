@@ -27,6 +27,10 @@ namespace {
 static void CopyInline(FlatBufferBuilder& fbb,
                        const reflection::Field& fielddef, const Table& table,
                        size_t align, size_t size) {
+  if (!VerifyAlignmentRequirements(align) || size == 0 ||
+      size > FLATBUFFERS_MAX_BUFFER_SIZE) {
+    return;
+  }
   fbb.Align(align);
   fbb.PushBytes(table.GetStruct<const uint8_t*>(fielddef.offset()), size);
   fbb.TrackField(fielddef.offset(), fbb.GetSize());
@@ -36,6 +40,10 @@ static bool VerifyStruct(flatbuffers::Verifier& v,
                          const flatbuffers::Table& parent_table,
                          voffset_t field_offset, const reflection::Object& obj,
                          bool required) {
+  if (obj.bytesize() <= 0 || obj.minalign() <= 0 ||
+      !VerifyAlignmentRequirements(static_cast<size_t>(obj.minalign()))) {
+    return false;
+  }
   auto offset = parent_table.GetOptionalFieldOffset(field_offset);
   if (required && !offset) {
     return false;
@@ -43,7 +51,8 @@ static bool VerifyStruct(flatbuffers::Verifier& v,
 
   return !offset ||
          v.VerifyFieldStruct(reinterpret_cast<const uint8_t*>(&parent_table),
-                             offset, obj.bytesize(), obj.minalign());
+                             offset, static_cast<size_t>(obj.bytesize()),
+                             static_cast<size_t>(obj.minalign()));
 }
 
 static bool VerifyVectorOfStructs(flatbuffers::Verifier& v,
