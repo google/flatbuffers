@@ -338,6 +338,48 @@ void EnsureDirExists(const std::string& filepath) {
   // clang-format on
 }
 
+bool IsSchemaIdentifier(const std::string& ident) {
+  if (ident.empty()) return false;
+  if (!(is_alpha(ident[0]) || ident[0] == '_')) return false;
+  for (size_t i = 1; i < ident.size(); ++i) {
+    const char c = ident[i];
+    if (!(is_alnum(c) || c == '_')) return false;
+  }
+  return true;
+}
+
+bool IsQualifiedSchemaIdentifier(const std::string& name) {
+  if (name.empty()) return false;
+  size_t start = 0;
+  for (size_t i = 0; i <= name.size(); ++i) {
+    if (i == name.size() || name[i] == '.') {
+      if (i == start) return false;
+      if (!IsSchemaIdentifier(name.substr(start, i - start))) return false;
+      start = i + 1;
+    }
+  }
+  return true;
+}
+
+bool IsSafeRelativeSubpath(const std::string& subpath) {
+  if (subpath.empty()) return false;
+  if (subpath == ".") return true;
+  if (subpath.find('\0') != std::string::npos) return false;
+  if (subpath.find(':') != std::string::npos) return false;
+  if (subpath[0] == '/' || subpath[0] == '\\') return false;
+
+  size_t start = 0;
+  for (size_t i = 0; i <= subpath.size(); ++i) {
+    if (i == subpath.size() || subpath[i] == '/' || subpath[i] == '\\') {
+      if (i == start) return false;
+      const std::string segment = subpath.substr(start, i - start);
+      if (segment == "." || segment == "..") return false;
+      start = i + 1;
+    }
+  }
+  return true;
+}
+
 std::string FilePath(const std::string& project, const std::string& filePath,
                      bool absolute) {
   return (absolute) ? AbsolutePath(filePath)
