@@ -142,6 +142,7 @@ class LuaBfbsGenerator : public BaseBfbsGenerator {
  protected:
   bool GenerateEnums(
       const flatbuffers::Vector<flatbuffers::Offset<r::Enum>>* enums) {
+    bool ok = true;
     ForAllEnums(enums, [&](const r::Enum* enum_def) {
       std::string code;
 
@@ -162,14 +163,20 @@ class LuaBfbsGenerator : public BaseBfbsGenerator {
       code += "}\n";
       code += "\n";
 
-      EmitCodeBlock(code, enum_name, ns, enum_def->declaration_file()->str());
+      const std::string decl_file = enum_def->declaration_file()
+                                        ? enum_def->declaration_file()->str()
+                                        : "";
+      if (!EmitCodeBlock(code, enum_name, ns, decl_file)) {
+        ok = false;
+      }
     });
-    return true;
+    return ok;
   }
 
   bool GenerateObjects(
       const flatbuffers::Vector<flatbuffers::Offset<r::Object>>* objects,
       const r::Object* root_object) {
+    bool ok = true;
     ForAllObjects(objects, [&](const r::Object* object) {
       std::string code;
 
@@ -492,9 +499,13 @@ class LuaBfbsGenerator : public BaseBfbsGenerator {
         }
       }
 
-      EmitCodeBlock(code, object_name, ns, object->declaration_file()->str());
+      const std::string decl_file =
+          object->declaration_file() ? object->declaration_file()->str() : "";
+      if (!EmitCodeBlock(code, object_name, ns, decl_file)) {
+        ok = false;
+      }
     });
-    return true;
+    return ok;
   }
 
  private:
@@ -691,7 +702,7 @@ class LuaBfbsGenerator : public BaseBfbsGenerator {
     return local_name;
   }
 
-  void EmitCodeBlock(const std::string& code_block, const std::string& name,
+  bool EmitCodeBlock(const std::string& code_block, const std::string& name,
                      const std::string& ns,
                      const std::string& declaring_file) const {
     const std::string full_qualified_name = ns.empty() ? name : ns + "." + name;
@@ -709,7 +720,10 @@ class LuaBfbsGenerator : public BaseBfbsGenerator {
     const r::Object* root_table = schema_->root_table();
     if (root_table) {
       const std::string root_type = root_table->name()->str();
-      const std::string root_file = root_table->declaration_file()->str();
+      const std::string root_file =
+          root_table->declaration_file()
+              ? root_table->declaration_file()->str()
+              : "";
 
       code += "  Rooting type : " + root_type + " (" + root_file + ")\n";
     }
@@ -735,11 +749,23 @@ class LuaBfbsGenerator : public BaseBfbsGenerator {
       std::replace(path.begin(), path.end(), '.', '/');
     }
 
-    // TODO(derekbailey): figure out a save file without depending on util.h
-    EnsureDirExists(path);
-    const std::string file_name =
-        options_.output_path + path + "/" + namer_.File(name);
-    options_.file_saver->SaveFile(file_name.c_str(), code, false);
+    const std::string file_only = namer_.File(name);
+    if (!IsSafeRelativeSubpath(path) || !IsSafeRelativeSubpath(file_only) ||
+        file_only.find('/') != std::string::npos ||
+        file_only.find('\\') != std::string::npos) {
+      return false;
+    }
+
+    const std::string target_dir =
+        options_.output_path.empty()
+            ? path
+            : (ns.empty() ? options_.output_path
+                          : ConCatPathFileName(PosixPath(options_.output_path),
+                                               path));
+    EnsureDirExists(target_dir);
+    const std::string file_name = ConCatPathFileName(target_dir, file_only);
+    if (!options_.file_saver) return false;
+    return options_.file_saver->SaveFile(file_name.c_str(), code, false);
   }
 
   std::unordered_set<std::string> keywords_;

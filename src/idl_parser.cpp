@@ -4125,22 +4125,46 @@ Offset<reflection::Object> StructDef::Serialize(FlatBufferBuilder* builder,
 }
 
 bool StructDef::Deserialize(Parser& parser, const reflection::Object* object) {
+  if (!object || !object->name() || !object->fields()) return false;
+  if (!IsQualifiedSchemaIdentifier(object->name()->str())) {
+    parser.error_ = "invalid binary schema object name";
+    return false;
+  }
+  if (fixed) {
+    if (object->bytesize() <= 0 || object->minalign() <= 0) {
+      parser.error_ = "invalid binary schema struct size or alignment";
+      return false;
+    }
+    const size_t align = static_cast<size_t>(object->minalign());
+    if ((align & (align - 1)) != 0) {
+      parser.error_ = "binary schema struct minalign must be a power of two";
+      return false;
+    }
+  }
   if (!DeserializeAttributes(parser, object->attributes())) return false;
   DeserializeDoc(doc_comment, object->documentation());
   name = parser.UnqualifiedName(object->name()->str());
+  if (!IsSchemaIdentifier(name)) return false;
   predecl = false;
   sortbysize = attributes.Lookup("original_order") == nullptr && !fixed;
   const auto& of = *(object->fields());
   auto indexes = std::vector<uoffset_t>(of.size());
+  auto seen_ids = std::vector<uint8_t>(of.size(), 0);
   for (uoffset_t i = 0; i < of.size(); i++) {
-  uint16_t field_id = of.Get(i)->id();
-  if (field_id >= of.size()) {
-    parser.error_ = "Field ID " + std::to_string(field_id) + 
-                    " exceeds field count " + std::to_string(of.size());
-    return false;
+    if (!of.Get(i)) return false;
+    uint16_t field_id = of.Get(i)->id();
+    if (field_id >= of.size()) {
+      parser.error_ = "Field ID " + std::to_string(field_id) +
+                      " exceeds field count " + std::to_string(of.size());
+      return false;
+    }
+    if (seen_ids[field_id]) {
+      parser.error_ = "Duplicate field ID " + std::to_string(field_id);
+      return false;
+    }
+    seen_ids[field_id] = 1;
+    indexes[field_id] = i;
   }
-  indexes[field_id] = i;
-}
   size_t tmp_struct_size = 0;
   for (size_t i = 0; i < indexes.size(); i++) {
     auto field = of.Get(indexes[i]);
@@ -4153,7 +4177,6 @@ bool StructDef::Deserialize(Parser& parser, const reflection::Object* object) {
     if (field_def->key) {
       if (has_key) {
         // only one field may be set as key
-        delete field_def;
         return false;
       }
       has_key = true;
@@ -4161,16 +4184,28 @@ bool StructDef::Deserialize(Parser& parser, const reflection::Object* object) {
     if (fixed) {
       // Recompute padding since that's currently not serialized.
       auto size = InlineSize(field_def->value.type);
+      if (size == 0 || field_def->value.offset < tmp_struct_size) {
+        return false;
+      }
       auto next_field =
           i + 1 < indexes.size() ? of.Get(indexes[i + 1]) : nullptr;
       tmp_struct_size += size;
-      field_def->padding =
-          next_field ? (next_field->offset() - field_def->value.offset) - size
-                     : PaddingBytes(tmp_struct_size, minalign);
+      if (next_field) {
+        if (next_field->offset() < field_def->value.offset + size) {
+          return false;
+        }
+        field_def->padding =
+            (next_field->offset() - field_def->value.offset) - size;
+      } else {
+        field_def->padding = PaddingBytes(tmp_struct_size, minalign);
+      }
       tmp_struct_size += field_def->padding;
     }
   }
-  FLATBUFFERS_ASSERT(static_cast<int>(tmp_struct_size) == object->bytesize());
+  if (fixed && tmp_struct_size != static_cast<size_t>(object->bytesize())) {
+    parser.error_ = "binary schema struct size mismatch";
+    return false;
+  }
   return true;
 }
 
@@ -4197,7 +4232,12 @@ Offset<reflection::Field> FieldDef::Serialize(FlatBufferBuilder* builder,
 }
 
 bool FieldDef::Deserialize(Parser& parser, const reflection::Field* field) {
+  if (!field || !field->name() || !field->type()) return false;
   name = field->name()->str();
+  if (!IsSchemaIdentifier(name)) {
+    parser.error_ = "invalid binary schema field name";
+    return false;
+  }
   defined_namespace = parser.current_namespace_;
   if (!value.type.Deserialize(parser, field->type())) return false;
   value.offset = field->offset();
@@ -4243,12 +4283,20 @@ Offset<reflection::RPCCall> RPCCall::Serialize(FlatBufferBuilder* builder,
 }
 
 bool RPCCall::Deserialize(Parser& parser, const reflection::RPCCall* call) {
+  if (!call || !call->name() || !call->request() || !call->request()->name() ||
+      !call->response() || !call->response()->name()) {
+    return false;
+  }
   name = call->name()->str();
+  if (!IsSchemaIdentifier(name)) {
+    parser.error_ = "invalid binary schema RPC call name";
+    return false;
+  }
   if (!DeserializeAttributes(parser, call->attributes())) return false;
   DeserializeDoc(doc_comment, call->documentation());
   request = parser.structs_.Lookup(call->request()->name()->str());
   response = parser.structs_.Lookup(call->response()->name()->str());
-  if (!request || !response) {
+  if (!request || !response || request->fixed || response->fixed) {
     return false;
   }
   return true;
@@ -4275,7 +4323,13 @@ Offset<reflection::Service> ServiceDef::Serialize(FlatBufferBuilder* builder,
 
 bool ServiceDef::Deserialize(Parser& parser,
                              const reflection::Service* service) {
+  if (!service || !service->name() ||
+      !IsQualifiedSchemaIdentifier(service->name()->str())) {
+    parser.error_ = "invalid binary schema service name";
+    return false;
+  }
   name = parser.UnqualifiedName(service->name()->str());
+  if (!IsSchemaIdentifier(name)) return false;
   if (service->calls()) {
     for (uoffset_t i = 0; i < service->calls()->size(); ++i) {
       auto call = new RPCCall();
@@ -4312,7 +4366,13 @@ Offset<reflection::Enum> EnumDef::Serialize(FlatBufferBuilder* builder,
 }
 
 bool EnumDef::Deserialize(Parser& parser, const reflection::Enum* _enum) {
+  if (!_enum || !_enum->name() || !_enum->values() ||
+      !IsQualifiedSchemaIdentifier(_enum->name()->str())) {
+    parser.error_ = "invalid binary schema enum name";
+    return false;
+  }
   name = parser.UnqualifiedName(_enum->name()->str());
+  if (!IsSchemaIdentifier(name)) return false;
   for (uoffset_t i = 0; i < _enum->values()->size(); ++i) {
     auto val = new EnumVal();
     if (!val->Deserialize(parser, _enum->values()->Get(i)) ||
@@ -4355,7 +4415,12 @@ Offset<reflection::EnumVal> EnumVal::Serialize(FlatBufferBuilder* builder,
 }
 
 bool EnumVal::Deserialize(Parser& parser, const reflection::EnumVal* val) {
+  if (!val || !val->name()) return false;
   name = val->name()->str();
+  if (!IsSchemaIdentifier(name)) {
+    parser.error_ = "invalid binary schema enum value name";
+    return false;
+  }
   value = val->value();
   if (!union_type.Deserialize(parser, val->union_type())) return false;
   if (!DeserializeAttributes(parser, val->attributes())) return false;
@@ -4385,6 +4450,7 @@ bool Type::Deserialize(const Parser& parser, const reflection::Type* type) {
   fixed_length = type->fixed_length();
   if (type->index() >= 0) {
     bool is_series = type->base_type() == reflection::Vector ||
+                     type->base_type() == reflection::Vector64 ||
                      type->base_type() == reflection::Array;
     if (type->base_type() == reflection::Obj ||
         (is_series && type->element() == reflection::Obj)) {
@@ -4421,19 +4487,21 @@ bool Definition::DeserializeAttributes(
 /* DESERIALIZATION                                                      */
 /************************************************************************/
 bool Parser::Deserialize(const uint8_t* buf, const size_t size) {
+  if (!buf || size < sizeof(uoffset_t) * 2) return false;
   flatbuffers::Verifier verifier(reinterpret_cast<const uint8_t*>(buf), size);
   bool size_prefixed = false;
   if (!reflection::SchemaBufferHasIdentifier(buf)) {
-    if (!flatbuffers::BufferHasIdentifier(buf, reflection::SchemaIdentifier(),
+    if (size < sizeof(uoffset_t) * 3 ||
+        !flatbuffers::BufferHasIdentifier(buf, reflection::SchemaIdentifier(),
                                           true))
       return false;
     else
       size_prefixed = true;
   }
-  auto verify_fn = size_prefixed
-                       ? &reflection::VerifySizePrefixedSchemaBuffer<false>
-                       : &reflection::VerifySchemaBuffer<false>;
-  if (!verify_fn(verifier)) {
+  const bool verified =
+      size_prefixed ? reflection::VerifySizePrefixedSchemaBuffer(verifier)
+                    : reflection::VerifySchemaBuffer(verifier);
+  if (!verified) {
     return false;
   }
   auto schema = size_prefixed ? reflection::GetSizePrefixedSchema(buf)
@@ -4442,6 +4510,7 @@ bool Parser::Deserialize(const uint8_t* buf, const size_t size) {
 }
 
 bool Parser::Deserialize(const reflection::Schema* schema) {
+  if (!schema || !schema->objects() || !schema->enums()) return false;
   file_identifier_ = schema->file_ident() ? schema->file_ident()->str() : "";
   file_extension_ = schema->file_ext() ? schema->file_ext()->str() : "";
   std::map<std::string, Namespace*> namespaces_index;
@@ -4450,6 +4519,11 @@ bool Parser::Deserialize(const reflection::Schema* schema) {
   // enums can be resolved.
   for (auto it = schema->objects()->begin(); it != schema->objects()->end();
        ++it) {
+    if (!*it || !it->name() ||
+        !IsQualifiedSchemaIdentifier(it->name()->str())) {
+      error_ = "invalid binary schema object name";
+      return false;
+    }
     auto struct_def = new StructDef();
     struct_def->bytesize = it->bytesize();
     struct_def->fixed = it->is_struct();
@@ -4465,6 +4539,11 @@ bool Parser::Deserialize(const reflection::Schema* schema) {
     }
   }
   for (auto it = schema->enums()->begin(); it != schema->enums()->end(); ++it) {
+    if (!*it || !it->name() ||
+        !IsQualifiedSchemaIdentifier(it->name()->str())) {
+      error_ = "invalid binary schema enum name";
+      return false;
+    }
     auto enum_def = new EnumDef();
     if (enums_.Add(it->name()->str(), enum_def)) {
       delete enum_def;
@@ -4504,6 +4583,11 @@ bool Parser::Deserialize(const reflection::Schema* schema) {
   if (schema->services()) {
     for (auto it = schema->services()->begin(); it != schema->services()->end();
          ++it) {
+      if (!*it || !it->name() ||
+          !IsQualifiedSchemaIdentifier(it->name()->str())) {
+        error_ = "invalid binary schema service name";
+        return false;
+      }
       std::string qualified_name = it->name()->str();
       auto service_def = new ServiceDef();
       service_def->defined_namespace =
@@ -4517,16 +4601,19 @@ bool Parser::Deserialize(const reflection::Schema* schema) {
   }
   advanced_features_ = schema->advanced_features();
 
-  if (schema->fbs_files())
+  if (schema->fbs_files()) {
     for (auto s = schema->fbs_files()->begin(); s != schema->fbs_files()->end();
          ++s) {
+      if (!*s || !s->filename() || !s->included_filenames()) continue;
       for (auto f = s->included_filenames()->begin();
            f != s->included_filenames()->end(); ++f) {
+        if (!*f) continue;
         IncludedFile included_file;
         included_file.filename = f->str();
         files_included_per_file_[s->filename()->str()].insert(included_file);
       }
     }
+  }
 
   return true;
 }

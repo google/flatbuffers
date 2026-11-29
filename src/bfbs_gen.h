@@ -18,9 +18,11 @@
 #define FLATBUFFERS_BFBS_GEN_H_
 
 #include <cstdint>
+#include <vector>
 
 #include "flatbuffers/code_generator.h"
 #include "flatbuffers/reflection_generated.h"
+#include "flatbuffers/util.h"
 
 namespace flatbuffers {
 
@@ -67,11 +69,16 @@ static void ForAllDocumentation(
 // in the return vector).
 static std::vector<uint32_t> FieldIdToIndex(const reflection::Object* object) {
   std::vector<uint32_t> field_index_by_id;
-  field_index_by_id.resize(object->fields()->size());
+  if (!object || !object->fields()) return field_index_by_id;
+  const uint32_t num_fields = object->fields()->size();
+  field_index_by_id.resize(num_fields, 0);
 
   // Create the mapping of field ID to the index into the vector.
-  for (uint32_t i = 0; i < object->fields()->size(); ++i) {
+  for (uint32_t i = 0; i < num_fields; ++i) {
     auto field = object->fields()->Get(i);
+    if (!field || field->id() >= num_fields) {
+      return std::vector<uint32_t>();
+    }
     field_index_by_id[field->id()] = i;
   }
 
@@ -80,6 +87,102 @@ static std::vector<uint32_t> FieldIdToIndex(const reflection::Object* object) {
 
 static bool IsStructOrTable(const reflection::BaseType base_type) {
   return base_type == reflection::Obj;
+}
+
+static bool IsSeriesType(const reflection::BaseType base_type) {
+  return base_type == reflection::Vector ||
+         base_type == reflection::Vector64 ||
+         base_type == reflection::Array;
+}
+
+static bool ValidateBfbsType(const reflection::Schema* schema,
+                             const reflection::Type* type) {
+  if (!type) return false;
+  const int32_t index = type->index();
+  const reflection::BaseType base_type = type->base_type();
+  const reflection::BaseType elem_type = type->element();
+  const int32_t num_objects =
+      static_cast<int32_t>(schema->objects()->size());
+  const int32_t num_enums = static_cast<int32_t>(schema->enums()->size());
+
+  if (base_type == reflection::Obj ||
+      (IsSeriesType(base_type) && elem_type == reflection::Obj)) {
+    return index >= 0 && index < num_objects;
+  }
+  if (base_type == reflection::Union ||
+      (IsSeriesType(base_type) && elem_type == reflection::Union)) {
+    return index >= 0 && index < num_enums;
+  }
+  if (index >= 0) {
+    return index < num_enums;
+  }
+  return true;
+}
+
+static bool ValidateBfbsSchema(const reflection::Schema* schema) {
+  if (!schema || !schema->objects() || !schema->enums()) return false;
+
+  for (auto it = schema->objects()->cbegin(); it != schema->objects()->cend();
+       ++it) {
+    const reflection::Object* obj = *it;
+    if (!obj || !obj->name() || !obj->fields()) return false;
+    if (!IsQualifiedSchemaIdentifier(obj->name()->str())) return false;
+    if (obj->is_struct()) {
+      if (obj->bytesize() <= 0 || obj->minalign() <= 0) return false;
+      const size_t align = static_cast<size_t>(obj->minalign());
+      if ((align & (align - 1)) != 0) return false;
+    }
+    const uint32_t num_fields = obj->fields()->size();
+    std::vector<uint8_t> seen_ids(num_fields, 0);
+    for (uint32_t i = 0; i < num_fields; ++i) {
+      const reflection::Field* field = obj->fields()->Get(i);
+      if (!field || !field->name() || !field->type()) return false;
+      if (!IsSchemaIdentifier(field->name()->str())) return false;
+      if (field->id() >= num_fields || seen_ids[field->id()]) return false;
+      seen_ids[field->id()] = 1;
+      if (!ValidateBfbsType(schema, field->type())) return false;
+    }
+  }
+
+  for (auto it = schema->enums()->cbegin(); it != schema->enums()->cend();
+       ++it) {
+    const reflection::Enum* enum_def = *it;
+    if (!enum_def || !enum_def->name() || !enum_def->values() ||
+        !enum_def->underlying_type()) {
+      return false;
+    }
+    if (!IsQualifiedSchemaIdentifier(enum_def->name()->str())) return false;
+    if (!ValidateBfbsType(schema, enum_def->underlying_type())) return false;
+    for (auto vit = enum_def->values()->cbegin();
+         vit != enum_def->values()->cend(); ++vit) {
+      const reflection::EnumVal* val = *vit;
+      if (!val || !val->name()) return false;
+      if (!IsSchemaIdentifier(val->name()->str())) return false;
+      if (val->union_type() &&
+          !ValidateBfbsType(schema, val->union_type())) {
+        return false;
+      }
+    }
+  }
+
+  if (schema->services()) {
+    for (auto sit = schema->services()->cbegin();
+         sit != schema->services()->cend(); ++sit) {
+      const reflection::Service* service = *sit;
+      if (!service || !service->name()) return false;
+      if (!IsQualifiedSchemaIdentifier(service->name()->str())) return false;
+      if (service->calls()) {
+        for (auto cit = service->calls()->cbegin();
+             cit != service->calls()->cend(); ++cit) {
+          const reflection::RPCCall* call = *cit;
+          if (!call || !call->name()) return false;
+          if (!IsSchemaIdentifier(call->name()->str())) return false;
+        }
+      }
+    }
+  }
+
+  return true;
 }
 
 static bool IsFloatingPoint(const reflection::BaseType base_type) {
@@ -116,6 +219,10 @@ class BaseBfbsGenerator : public CodeGenerator {
   // deserialization and verification steps.
   Status GenerateCode(const uint8_t* buffer, int64_t length,
                       const CodeGenOptions& options) FLATBUFFERS_OVERRIDE {
+    if (!buffer ||
+        length < static_cast<int64_t>(FLATBUFFERS_MIN_BUFFER_SIZE)) {
+      return FAILED_VERIFICATION;
+    }
     flatbuffers::Verifier verifier(buffer, static_cast<size_t>(length));
     if (!reflection::VerifySchemaBuffer(verifier)) {
       return FAILED_VERIFICATION;
@@ -124,9 +231,14 @@ class BaseBfbsGenerator : public CodeGenerator {
     // Store the root schema since there are cases where leaf nodes refer to
     // things in the root schema (e.g., indexing the objects).
     schema_ = reflection::GetSchema(buffer);
+    if (!ValidateBfbsSchema(schema_)) {
+      schema_ = nullptr;
+      return FAILED_VERIFICATION;
+    }
 
     const uint64_t advance_features = schema_->advanced_features();
     if (advance_features > SupportedAdvancedFeatures()) {
+      schema_ = nullptr;
       return FAILED_VERIFICATION;
     }
 
@@ -198,10 +310,12 @@ class BaseBfbsGenerator : public CodeGenerator {
   }
 
   bool IsStruct(const reflection::Type* type, bool use_element = false) const {
+    if (!type) return false;
     const reflection::BaseType base_type =
         use_element ? type->element() : type->base_type();
-    return IsStructOrTable(base_type) &&
-           GetObjectByIndex(type->index())->is_struct();
+    if (!IsStructOrTable(base_type)) return false;
+    const reflection::Object* obj = GetObjectByIndex(type->index());
+    return obj != nullptr && obj->is_struct();
   }
 
   const reflection::Schema* schema_;
