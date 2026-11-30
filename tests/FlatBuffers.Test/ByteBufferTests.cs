@@ -737,5 +737,30 @@ namespace Google.FlatBuffers.Test
             double getValue = uut.GetFloat(900);
             Assert.AreEqual(value, getValue);
         }
+
+        [FlatBuffersTestMethod]
+        public void ByteBuffer_UTF8StringPreservesMultibyteEncoding()
+        {
+            var buffer = new byte[6];
+            var uut = new ByteBuffer(buffer);
+            const string value = "\u00E9\u20AC";
+            uut.PutStringUTF8(1, value);
+            Assert.ArrayEqual(new byte[] { 0, 0xC3, 0xA9, 0xE2, 0x82, 0xAC }, buffer);
+            Assert.AreEqual(value, uut.GetStringUTF8(1, 5));
+        }
+
+        [FlatBuffersTestMethod]
+        public void ByteBuffer_FloatingPointPreservesSpecialValueBits()
+        {
+            const int floatBits = 0x7FC01234;
+            const long doubleBits = long.MinValue;
+            var buffer = new byte[13];
+            var uut = new ByteBuffer(buffer);
+            uut.PutFloat(1, BitConverter.Int32BitsToSingle(floatBits));
+            uut.PutDouble(5, BitConverter.Int64BitsToDouble(doubleBits));
+            Assert.ArrayEqual(new byte[] { 0, 0x34, 0x12, 0xC0, 0x7F, 0, 0, 0, 0, 0, 0, 0, 0x80 }, buffer);
+            Assert.AreEqual(floatBits, BitConverter.SingleToInt32Bits(uut.GetFloat(1)));
+            Assert.AreEqual(doubleBits, BitConverter.DoubleToInt64Bits(uut.GetDouble(5)));
+        }
     }
 }
