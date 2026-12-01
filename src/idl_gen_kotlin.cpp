@@ -777,9 +777,12 @@ class KotlinGenerator : public BaseGenerator {
       writer.SetValue("pos", field_pos);
       writer.SetValue("default", GenFBBDefaultValue(field));
       writer.SetValue("cast", GenFBBValueCast(field));
-      if (field.key) {
+      if (field.key || field.IsScalarOptional()) {
         // field has key attribute, so always need to exist
         // even if its value is equal to default.
+        // Optional scalars have a default of null, so any value passed in
+        // (including 0 / false) must be written; absence is expressed by
+        // not calling the add method at all.
         // Generated code will bypass default checking
         // resulting in { builder.addShort(name); slot(id); }
         writer += "builder.add{{method_name}}({{field_name}}{{cast}})";
@@ -791,7 +794,7 @@ class KotlinGenerator : public BaseGenerator {
     };
     auto signature = namer_.LegacyKotlinMethod("add", field, "");
     auto params = "builder: FlatBufferBuilder, " + secondArg;
-    if (field.key) {
+    if (field.key || field.IsScalarOptional()) {
       GenerateFun(writer, signature, params, "", content,
                   options.gen_jvmstatic);
     } else {
