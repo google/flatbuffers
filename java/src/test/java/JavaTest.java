@@ -1447,6 +1447,78 @@ public class JavaTest {
     assertThat(scalarStuff.hasMaybeEnum()).isTrue();
   }
 
+  // Optional scalars have a default of null, so explicitly setting them to
+  // the zero value of their type must still store the field.
+  @org.junit.Test
+  public void TestScalarOptionalDefaultValues() {
+    FlatBufferBuilder fbb = new FlatBufferBuilder(1);
+    ScalarStuff.startScalarStuff(fbb);
+    ScalarStuff.addMaybeI8(fbb, (byte) 0);
+    ScalarStuff.addMaybeU8(fbb, 0);
+    ScalarStuff.addMaybeI16(fbb, (short) 0);
+    ScalarStuff.addMaybeU16(fbb, 0);
+    ScalarStuff.addMaybeI32(fbb, 0);
+    ScalarStuff.addMaybeU32(fbb, 0L);
+    ScalarStuff.addMaybeI64(fbb, 0L);
+    ScalarStuff.addMaybeU64(fbb, 0L);
+    ScalarStuff.addMaybeF32(fbb, 0.0f);
+    ScalarStuff.addMaybeF64(fbb, 0.0);
+    ScalarStuff.addMaybeBool(fbb, false);
+    ScalarStuff.addMaybeEnum(fbb, OptionalByte.None);
+    fbb.finish(ScalarStuff.endScalarStuff(fbb));
+
+    assertScalarOptionalsPresent(
+        ScalarStuff.getRootAsScalarStuff(fbb.dataBuffer()), true);
+
+    // createScalarStuff takes primitives, which cannot express null, so it
+    // keeps skipping optional scalars equal to zero.
+    FlatBufferBuilder builder = new FlatBufferBuilder(1);
+    builder.finish(ScalarStuff.createScalarStuff(builder,
+        (byte) 0, (byte) 0, (byte) 42,
+        0, 0, 42,
+        (short) 0, (short) 0, (short) 42,
+        0, 0, 42,
+        0, 0, 42,
+        0L, 0L, 42L,
+        0L, 0L, 42L,
+        0L, 0L, 42L,
+        0.0f, 0.0f, 42.0f,
+        0.0, 0.0, 42.0,
+        false, false, true,
+        OptionalByte.None, OptionalByte.None, OptionalByte.One));
+    assertScalarOptionalsPresent(
+        ScalarStuff.getRootAsScalarStuff(builder.dataBuffer()), false);
+  }
+
+  static void assertScalarOptionalsPresent(ScalarStuff scalarStuff,
+                                           boolean present) {
+    assertThat(scalarStuff.hasMaybeI8()).isEqualTo(present);
+    assertThat(scalarStuff.hasMaybeU8()).isEqualTo(present);
+    assertThat(scalarStuff.hasMaybeI16()).isEqualTo(present);
+    assertThat(scalarStuff.hasMaybeU16()).isEqualTo(present);
+    assertThat(scalarStuff.hasMaybeI32()).isEqualTo(present);
+    assertThat(scalarStuff.hasMaybeU32()).isEqualTo(present);
+    assertThat(scalarStuff.hasMaybeI64()).isEqualTo(present);
+    assertThat(scalarStuff.hasMaybeU64()).isEqualTo(present);
+    assertThat(scalarStuff.hasMaybeF32()).isEqualTo(present);
+    assertThat(scalarStuff.hasMaybeF64()).isEqualTo(present);
+    assertThat(scalarStuff.hasMaybeBool()).isEqualTo(present);
+    assertThat(scalarStuff.hasMaybeEnum()).isEqualTo(present);
+
+    assertThat(scalarStuff.maybeI8()).isEqualTo((byte) 0);
+    assertThat(scalarStuff.maybeU8()).isEqualTo(0);
+    assertThat(scalarStuff.maybeI16()).isEqualTo((short) 0);
+    assertThat(scalarStuff.maybeU16()).isEqualTo(0);
+    assertThat(scalarStuff.maybeI32()).isEqualTo(0);
+    assertThat(scalarStuff.maybeU32()).isEqualTo(0L);
+    assertThat(scalarStuff.maybeI64()).isEqualTo(0L);
+    assertThat(scalarStuff.maybeU64()).isEqualTo(0L);
+    assertThat(scalarStuff.maybeF32()).isEqualTo(0.0f);
+    assertThat(scalarStuff.maybeF64()).isEqualTo(0.0);
+    assertThat(scalarStuff.maybeBool()).isFalse();
+    assertThat(scalarStuff.maybeEnum()).isEqualTo(OptionalByte.None);
+  }
+
   static void TestObject(MonsterT monster) {
     assertThat(monster.getHp()).isEqualTo((short) 80);
     // default
