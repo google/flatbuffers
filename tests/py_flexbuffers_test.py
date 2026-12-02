@@ -1075,6 +1075,32 @@ class DecoderTest(unittest.TestCase):
 
           self.assertEqual(flexbuffers.Loads(data), {})
 
+  def test_lookup_on_previously_encoded_duplicate_names(self):
+    # Encoded by Dumps({b'count': 1, 'count': 2}). Both keys have the same
+    # wire name even though the input dictionary treats them as distinct.
+    data = bytes.fromhex('636f756e740002070802010201020404042401')
+    view = flexbuffers.GetRoot(data).AsMap
+    self.assertEqual(flexbuffers.Loads(data), {'count': 2})
+    self.assertEqual(view['count'].AsInt, 2)
+    self.assertEqual([view[i].AsInt for i in range(len(view))], [1, 2])
+
+  def test_lookup_duplicate_names_at_each_search_boundary(self):
+    for share_keys in (False, True):
+      with self.subTest(share_keys=share_keys):
+        builder = flexbuffers.Builder(share_keys=share_keys)
+        with builder.Map():
+          names = ('z', 'a', 'm', 'aa', 'm', 'a', 'm', 'z')
+          for value, key in enumerate(names, 1):
+            builder.Int(key, value)
+        data = builder.Finish()
+        view = flexbuffers.GetRoot(data).AsMap
+        expected = {'a': 6, 'aa': 4, 'm': 7, 'z': 8}
+        self.assertEqual(flexbuffers.Loads(data), expected)
+        self.assertEqual({key: view[key].AsInt for key in expected}, expected)
+        for missing in ('', 'ab', 'ma', 'zz'):
+          with self.assertRaises(KeyError):
+            view[missing]
+
   def test_map(self):
     value = {'foo': 13, 'bar': 14}
 
