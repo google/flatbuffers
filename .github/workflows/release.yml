@@ -1,5 +1,6 @@
 name: Release
-permissions: read-all
+permissions:
+  contents: read
 
 on:
   # For manual tests.
@@ -8,19 +9,136 @@ on:
     types: [published]
 
 jobs:
+  build-npm:
+    name: Build NPM package
+    runs-on: ubuntu-latest
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '20.20.2'
+
+      - name: Install dependencies
+        run: npm install --only=dev
+      - name: Build package
+        run: npm run compile
+      - name: Pack package
+        run: |
+          mkdir npm-artifact
+          npm pack --ignore-scripts --pack-destination npm-artifact
+      - name: Upload package
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-package
+          path: npm-artifact/*.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  validate-npm:
+    name: Validate NPM package
+    needs: build-npm
+    runs-on: ubuntu-latest
+    outputs:
+      package-filename: ${{ steps.validate.outputs.package-filename }}
+      package-sha256: ${{ steps.validate.outputs.package-sha256 }}
+      package-version: ${{ steps.validate.outputs.package-version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '20.20.2'
+      - name: Download package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build-npm.outputs.artifact-id }}
+          path: npm-artifact
+          digest-mismatch: error
+      - name: Validate package artifact
+        id: validate
+        shell: bash
+        run: node .github/scripts/validate_npm_package.cjs npm-artifact
+
   publish-npm:
     name: Publish NPM
+    needs: [build-npm, validate-npm]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - name: Download package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          node-version: '20.x'
-          registry-url: 'https://registry.npmjs.org'
+          artifact-ids: ${{ needs.build-npm.outputs.artifact-id }}
+          path: npm-artifact
+          digest-mismatch: error
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '20.20.2'
 
-      - run: npm publish
+      - name: Publish package
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact_dir="$GITHUB_WORKSPACE/npm-artifact"
+          mapfile -d '' members < <(
+            find "$artifact_dir" -mindepth 1 -maxdepth 1 -print0
+          )
+          if [[ ${#members[@]} -ne 1 || ! -f "${members[0]}" || -L "${members[0]}" ]]; then
+            echo "expected exactly one regular package artifact" >&2
+            exit 1
+          fi
+          tgz="${members[0]}"
+          if [[ "$(basename "$tgz")" != "$EXPECTED_PACKAGE_FILENAME" ]]; then
+            echo "package filename changed after validation" >&2
+            exit 1
+          fi
+          actual_sha="$(sha256sum "$tgz" | cut -d ' ' -f 1)"
+          if [[ "$actual_sha" != "$EXPECTED_PACKAGE_SHA256" ]]; then
+            echo "package hash changed after validation" >&2
+            exit 1
+          fi
+
+          cd "$RUNNER_TEMP"
+          umask 077
+          : > "$RUNNER_TEMP/npm-globalrc"
+          cat > "$RUNNER_TEMP/npmrc" <<'EOF'
+          registry=https://registry.npmjs.org/
+          always-auth=true
+          strict-ssl=true
+          //registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}
+          EOF
+
+          while IFS='=' read -r name _; do
+            case "$name" in
+              NPM_CONFIG_*|npm_config_*) unset "$name" ;;
+            esac
+          done < <(env)
+          unset HTTP_PROXY HTTPS_PROXY ALL_PROXY
+          unset http_proxy https_proxy all_proxy
+          export NO_PROXY=registry.npmjs.org
+
+          npm publish "$tgz" \
+            --userconfig="$RUNNER_TEMP/npmrc" \
+            --globalconfig="$RUNNER_TEMP/npm-globalrc" \
+            --registry=https://registry.npmjs.org/ \
+            --tag=latest \
+            --access=public \
+            --strict-ssl=true \
+            --https-proxy=null \
+            --proxy=null \
+            --ignore-scripts
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          EXPECTED_PACKAGE_FILENAME: ${{ needs.validate-npm.outputs.package-filename }}
+          EXPECTED_PACKAGE_SHA256: ${{ needs.validate-npm.outputs.package-sha256 }}
 
   publish-pypi:
     name: Publish PyPi
@@ -29,8 +147,8 @@ jobs:
       run:
         working-directory: ./python
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.10'
 
@@ -57,8 +175,8 @@ jobs:
       run:
         working-directory: ./net/flatbuffers
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           dotnet-version: '8.0.x'
       - name: Build
@@ -80,10 +198,10 @@ jobs:
       run:
         working-directory: ./java
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Set up Maven Central Repository
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           java-version: '11'
           distribution: 'adopt'
@@ -108,9 +226,9 @@ jobs:
       run:
         working-directory: ./kotlin
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Set up Maven Central Repository
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           java-version: '11'
           distribution: 'adopt'
@@ -133,20 +251,19 @@ jobs:
     name: Publish crates.io
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions-rs/toolchain@v1
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: stable
-          override: true
           
       - name: Publish Flatbuffers
-        uses: katyo/publish-crates@v2
+        uses: katyo/publish-crates@02cc2f1ad653fb25c7d1ff9eb590a8a50d06186b # v2
         with:
           path: ./rust/flatbuffers
           registry-token: ${{ secrets.CARGO_TOKEN }}
 
       - name: Publish Flexbuffers
-        uses: katyo/publish-crates@v2
+        uses: katyo/publish-crates@02cc2f1ad653fb25c7d1ff9eb590a8a50d06186b # v2
         with:
           path: ./rust/flexbuffers
           registry-token: ${{ secrets.CARGO_TOKEN }}
