@@ -113,10 +113,11 @@ async function main() {
     file: packagePath,
     strict: true,
     onentry(entry) {
-      const rawPath = entry.path.replaceAll('\\', '/');
-      const normalizedPath = path.posix.normalize(rawPath);
+      // The parser can normalize Windows separators on the entry itself.
+      const rawPath = entry.header.path;
       if (
-        rawPath !== normalizedPath ||
+        rawPath.includes('\\') ||
+        rawPath !== path.posix.normalize(rawPath) ||
         !rawPath.startsWith('package/') ||
         rawPath.includes('/../') ||
         path.posix.isAbsolute(rawPath)

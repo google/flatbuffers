@@ -20,7 +20,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: '20.20.2'
+          node-version: '24.23.0'
 
       - name: Install dependencies
         run: npm install --only=dev
@@ -37,7 +37,7 @@ jobs:
           name: npm-package
           path: npm-artifact/*.tgz
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   validate-npm:
     name: Validate NPM package
@@ -54,7 +54,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: '20.20.2'
+          node-version: '24.23.0'
       - name: Download package
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -81,7 +81,7 @@ jobs:
           digest-mismatch: error
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: '20.20.2'
+          node-version: '24.23.0'
 
       - name: Publish package
         shell: bash
