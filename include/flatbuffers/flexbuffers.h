@@ -1052,8 +1052,44 @@ class Builder FLATBUFFERS_FINAL_CLASS {
   }
 
 #ifdef FLATBUFFERS_DEFAULT_DECLARATION
-  Builder(Builder&&) = default;
-  Builder& operator=(Builder&&) = default;
+  Builder(Builder&& other)
+      : buf_(std::move(other.buf_)),
+        stack_(std::move(other.stack_)),
+        finished_(other.finished_),
+        has_duplicate_keys_(other.has_duplicate_keys_),
+        flags_(other.flags_),
+        force_min_bit_width_(other.force_min_bit_width_),
+        key_pool(KeyOffsetCompare(buf_)),
+        string_pool(StringOffsetCompare(buf_)) {
+    key_pool.insert(other.key_pool.begin(), other.key_pool.end());
+    string_pool.insert(other.string_pool.begin(), other.string_pool.end());
+    other.key_pool.clear();
+    other.string_pool.clear();
+    other.finished_ = false;
+    other.has_duplicate_keys_ = false;
+    other.force_min_bit_width_ = BIT_WIDTH_8;
+  }
+
+  Builder& operator=(Builder&& other) {
+    if (this != &other) {
+      buf_ = std::move(other.buf_);
+      stack_ = std::move(other.stack_);
+      finished_ = other.finished_;
+      has_duplicate_keys_ = other.has_duplicate_keys_;
+      flags_ = other.flags_;
+      force_min_bit_width_ = other.force_min_bit_width_;
+      key_pool.clear();
+      string_pool.clear();
+      key_pool.insert(other.key_pool.begin(), other.key_pool.end());
+      string_pool.insert(other.string_pool.begin(), other.string_pool.end());
+      other.key_pool.clear();
+      other.string_pool.clear();
+      other.finished_ = false;
+      other.has_duplicate_keys_ = false;
+      other.force_min_bit_width_ = BIT_WIDTH_8;
+    }
+    return *this;
+  }
 #endif
 
   /// @brief Get the serialized buffer (after you call `Finish()`).
