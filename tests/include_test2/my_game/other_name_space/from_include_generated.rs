@@ -65,6 +65,11 @@ impl ::flatbuffers::Push for FromInclude {
     unsafe fn push(&self, dst: &mut [u8], _written_len: usize) {
         unsafe { ::flatbuffers::emplace_scalar::<i64>(dst, self.0) };
     }
+
+    #[inline]
+    fn alignment() -> ::flatbuffers::PushAlignment {
+        ::flatbuffers::PushAlignment::new(::core::mem::size_of::<i64>())
+    }
 }
 
 impl ::flatbuffers::EndianScalar for FromInclude {
