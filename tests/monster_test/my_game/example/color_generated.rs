@@ -38,6 +38,11 @@ impl ::flatbuffers::Push for Color {
     unsafe fn push(&self, dst: &mut [u8], _written_len: usize) {
         unsafe { ::flatbuffers::emplace_scalar::<u8>(dst, self.bits()) };
     }
+
+    #[inline]
+    fn alignment() -> ::flatbuffers::PushAlignment {
+        ::flatbuffers::PushAlignment::new(::core::mem::size_of::<u8>())
+    }
 }
 
 impl ::flatbuffers::EndianScalar for Color {
