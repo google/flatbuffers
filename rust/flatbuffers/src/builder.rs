@@ -1023,7 +1023,9 @@ impl<'fbb, A: Allocator> FlatBufferBuilder<'fbb, A> {
     fn align(&mut self, len: usize, alignment: PushAlignment) -> Result<(), A::Error> {
         self.track_min_align(alignment.value());
         let s = self.used_space() as usize;
-        self.make_space(padding_bytes(s + len, alignment.value()))?;
+        let padding = padding_bytes(s + len, alignment.value());
+        let pos = self.make_space(padding)?;
+        self.allocator[pos.range_to(pos + padding)].fill(0);
         Ok(())
     }
 
@@ -1408,5 +1410,27 @@ mod tests {
             .expect("end_table should succeed with 3 grows");
         let result = builder.try_finish_minimal(table);
         assert!(result.is_err(), "finish should fail after grows exhausted");
+    }
+  
+    #[test]
+    fn alignment_padding_is_zeroed_in_recycled_buffer() {
+        let mut first = FlatBufferBuilder::with_capacity(128);
+        let secret_offset = first.create_byte_string(&[0xAAu8; 64]);
+        first.finish_minimal(secret_offset);
+        let (recycled, _) = first.collapse();
+
+        let mut builder = FlatBufferBuilder::from_vec(recycled);
+        let table_start = builder.start_table();
+        builder.push_slot_always(4, 0x1122_3344_5566_7788u64);
+        builder.push_slot_always(6, 0xC7u8);
+        let table = builder.end_table(table_start);
+        builder.finish_minimal(table);
+
+        assert!(!builder.finished_data().contains(&0xAA));
+        assert!(builder
+            .finished_data()
+            .windows(8)
+            .any(|w| w == 0x1122_3344_5566_7788u64.to_le_bytes()));
+        assert!(builder.finished_data().contains(&0xC7));
     }
 }
