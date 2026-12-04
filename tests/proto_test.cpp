@@ -281,8 +281,50 @@ void ParseCorruptedProto(const std::string& proto_path) {
   }
 }
 
+// Exercise every built-in protobuf type and the named-type fallback.
+static void ProtoTypeLookupTest() {
+  const struct {
+    const char* name;
+    BaseType base;
+    BaseType element;
+  } cases[] = {
+    {"float", BASE_TYPE_FLOAT, BASE_TYPE_NONE},
+    {"double", BASE_TYPE_DOUBLE, BASE_TYPE_NONE},
+    {"int32", BASE_TYPE_INT, BASE_TYPE_NONE},
+    {"int64", BASE_TYPE_LONG, BASE_TYPE_NONE},
+    {"uint32", BASE_TYPE_UINT, BASE_TYPE_NONE},
+    {"uint64", BASE_TYPE_ULONG, BASE_TYPE_NONE},
+    {"sint32", BASE_TYPE_INT, BASE_TYPE_NONE},
+    {"sint64", BASE_TYPE_LONG, BASE_TYPE_NONE},
+    {"fixed32", BASE_TYPE_UINT, BASE_TYPE_NONE},
+    {"fixed64", BASE_TYPE_ULONG, BASE_TYPE_NONE},
+    {"sfixed32", BASE_TYPE_INT, BASE_TYPE_NONE},
+    {"sfixed64", BASE_TYPE_LONG, BASE_TYPE_NONE},
+    {"bool", BASE_TYPE_BOOL, BASE_TYPE_NONE},
+    {"string", BASE_TYPE_STRING, BASE_TYPE_NONE},
+    {"bytes", BASE_TYPE_VECTOR, BASE_TYPE_UCHAR},
+    {"Child", BASE_TYPE_STRUCT, BASE_TYPE_NONE},
+  };
+  IDLOptions opts;
+  opts.proto_mode = true;
+  for (const auto& test : cases) {
+    Parser parser(opts);
+    const std::string schema =
+        std::string("syntax = \"proto2\"; message Child {} message Parent { optional ") +
+        test.name + " value = 1; }";
+    TEST_EQ(parser.Parse(schema.c_str()), true);
+    const auto* parent = parser.structs_.Lookup("Parent");
+    TEST_NOTNULL(parent);
+    const auto* field = parent->fields.Lookup("value");
+    TEST_NOTNULL(field);
+    TEST_EQ(field->value.type.base_type, test.base);
+    TEST_EQ(field->value.type.element, test.element);
+  }
+}
+
 // Parse a .proto schema, output as .fbs
 void ParseProtoTest(const std::string& tests_data_path) {
+  ProtoTypeLookupTest();
   auto proto_path = tests_data_path + "prototest/";
   std::string proto_file;
   TEST_EQ(
