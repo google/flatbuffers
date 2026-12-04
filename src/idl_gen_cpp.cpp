@@ -235,9 +235,8 @@ class CppGenerator : public BaseGenerator {
         "while",
         "xor",
         "xor_eq",
-        nullptr,
     };
-    for (auto kw = keywords; *kw; kw++) keywords_.insert(*kw);
+    for (const auto* kw : keywords) keywords_.insert(kw);
   }
 
   // Adds code to check that the included flatbuffers.h is of the same version
