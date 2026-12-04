@@ -279,15 +279,20 @@ class vector_downward {
     auto old_reserved = reserved_;
     auto old_size = size();
     auto old_scratch_size = scratch_size();
-    reserved_ +=
+    auto new_reserved =
+        old_reserved +
         (std::max)(len, old_reserved ? old_reserved / 2 : initial_size_);
-    reserved_ = (reserved_ + buffer_minalign_ - 1) & ~(buffer_minalign_ - 1);
+    new_reserved =
+        (new_reserved + buffer_minalign_ - 1) & ~(buffer_minalign_ - 1);
+    uint8_t* new_buf;
     if (buf_) {
-      buf_ = ReallocateDownward(allocator_, buf_, old_reserved, reserved_,
-                                old_size, old_scratch_size);
+      new_buf = ReallocateDownward(allocator_, buf_, old_reserved, new_reserved,
+                                   old_size, old_scratch_size);
     } else {
-      buf_ = Allocate(allocator_, reserved_);
+      new_buf = Allocate(allocator_, new_reserved);
     }
+    reserved_ = new_reserved;
+    buf_ = new_buf;
     cur_ = buf_ + reserved_ - old_size;
     scratch_ = buf_ + old_scratch_size;
   }
