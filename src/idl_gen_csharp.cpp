@@ -134,11 +134,10 @@ class CSharpGenerator : public BaseGenerator {
       "void",
       "volatile",
       "while",
-      nullptr,
         // clang-format on
     };
 
-    for (auto kw = keywords; *kw; kw++) keywords_.insert(*kw);
+    for (const auto* kw : keywords) keywords_.insert(kw);
   }
 
   CSharpGenerator& operator=(const CSharpGenerator&);
