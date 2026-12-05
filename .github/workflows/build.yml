@@ -164,11 +164,25 @@ jobs:
     - name: Add msbuild to PATH
       uses: microsoft/setup-msbuild@v2
     - name: cmake
-      run: cmake -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_BUILD_CPP17=ON -DFLATBUFFERS_STRICT_MODE=ON .
+      run: >-
+        cmake -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_CXX_FLAGS_RELEASE_INIT=/guard:cf -DCMAKE_EXE_LINKER_FLAGS_RELEASE_INIT=/GUARD:CF
+        -DFLATBUFFERS_BUILD_CPP17=ON -DFLATBUFFERS_STRICT_MODE=ON .
     - name: build
       run: msbuild.exe FlatBuffers.sln /p:Configuration=Release /p:Platform=x64
     - name: test
       run: Release\flattests.exe
+    - name: Verify Control Flow Guard on flatc
+      shell: pwsh
+      run: |
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        $dumpbin = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+        if (!$dumpbin) { throw 'Could not locate dumpbin.' }
+        $headers = & $dumpbin /headers /loadconfig Release/flatc.exe | Out-String
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if ($headers -notmatch 'CF instrumented' -or $headers -notmatch 'FID table present') {
+          throw 'flatc.exe is missing Control Flow Guard instrumentation or its function table.'
+        }
     - name: upload build artifacts
       uses: actions/upload-artifact@v7
       with:
