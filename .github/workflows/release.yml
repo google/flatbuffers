@@ -43,6 +43,22 @@ jobs:
         run: |
           python3 -m build .
 
+      - name: Verify wheel contains LICENSE
+        run: |
+          python3 - <<'PY'
+          import glob
+          import zipfile
+
+          wheels = glob.glob("dist/*.whl")
+          assert len(wheels) == 1, wheels
+          with zipfile.ZipFile(wheels[0]) as wheel:
+              names = wheel.namelist()
+          assert any(
+              ".dist-info/" in name and name.rsplit("/", 1)[-1] == "LICENSE"
+              for name in names
+          ), f"LICENSE missing from {wheels[0]}: {names}"
+          PY
+
       - name: Upload to PyPi
         run: |
           python3 -m twine upload dist/*
