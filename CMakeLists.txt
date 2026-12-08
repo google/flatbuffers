@@ -242,6 +242,7 @@ set(FlatBuffers_Tests_SRCS
   tests/native_type_test_impl.cpp
   tests/alignment_test.h
   tests/alignment_test.cpp
+  tests/binary_annotator_test.h
   tests/64bit/offset64_test.h
   tests/64bit/offset64_test.cpp
   include/flatbuffers/code_generators.h
@@ -531,6 +532,9 @@ endfunction()
 
 if(FLATBUFFERS_BUILD_TESTS)
   add_executable(flattests ${FlatBuffers_Tests_SRCS})
+  # The BinaryAnnotator is exercised by tests/binary_annotator_test.h but is
+  # not part of the core library sources, so compile it here.
+  target_sources(flattests PRIVATE src/binary_annotator.cpp)
   target_link_libraries(flattests PRIVATE $<BUILD_INTERFACE:ProjectConfig>)
   target_include_directories(flattests PUBLIC 
     # Ideally everything is fully qualified from the root directories
