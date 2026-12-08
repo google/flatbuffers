@@ -17,7 +17,10 @@
 #ifndef FLATBUFFERS_VERIFIER_H_
 #define FLATBUFFERS_VERIFIER_H_
 
+#include <iterator>
+
 #include "flatbuffers/base.h"
+#include "flatbuffers/bounded_access.h"
 #include "flatbuffers/vector.h"
 
 namespace flatbuffers {
@@ -77,13 +80,12 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
 
   // Verify any range within the buffer.
   bool Verify(const size_t elem, const size_t elem_len) const {
-    if (TrackVerifierBufferSize) {
-      auto upper_bound = elem + elem_len;
-      if (upper_bound_ < upper_bound) {
-        upper_bound_ = upper_bound;
-      }
+    const bool in_bounds = elem_len < size_ && elem <= size_ - elem_len;
+    if (TrackVerifierBufferSize && in_bounds) {
+      const auto upper_bound = elem + elem_len;
+      if (upper_bound_ < upper_bound) upper_bound_ = upper_bound;
     }
-    return Check(elem_len < size_ && elem <= size_ - elem_len);
+    return Check(in_bounds);
   }
 
   bool VerifyAlignment(const size_t elem, const size_t align) const {
@@ -97,20 +99,26 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
   }
 
   bool VerifyFromPointer(const uint8_t* const p, const size_t len) {
-    return Verify(static_cast<size_t>(p - buf_), len);
+    size_t offset;
+    if (!GetOffset(p, len, offset)) return Check(false);
+    return Verify(offset, len);
   }
 
-  // Verify relative to a known-good base pointer.
+  // Verify relative to a base whose address is within the supplied buffer.
   bool VerifyFieldStruct(const uint8_t* const base, const voffset_t elem_off,
                          const size_t elem_len, const size_t align) const {
-    const auto f = static_cast<size_t>(base - buf_) + elem_off;
+    size_t f;
+    if (!GetOffset(base, 0, f) || elem_off > size_ - f) return Check(false);
+    f += elem_off;
     return VerifyAlignment(f, align) && Verify(f, elem_len);
   }
 
   template <typename T>
   bool VerifyField(const uint8_t* const base, const voffset_t elem_off,
                    const size_t align) const {
-    const auto f = static_cast<size_t>(base - buf_) + elem_off;
+    size_t f;
+    if (!GetOffset(base, 0, f) || elem_off > size_ - f) return Check(false);
+    f += elem_off;
     return VerifyAlignment(f, align) && Verify(f, sizeof(T));
   }
 
@@ -135,23 +143,30 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
 
   // Verify a pointer (may be NULL) to string.
   bool VerifyString(const String* const str) const {
+    if (!str) return true;
     size_t end;
-    return !str || (VerifyVectorOrString<uoffset_t>(
-                        reinterpret_cast<const uint8_t*>(str), 1, &end) &&
-                    Verify(end, 1) &&           // Must have terminator
-                    Check(buf_[end] == '\0'));  // Terminating byte must be 0.
+    if (!VerifyVectorOrString<uoffset_t>(reinterpret_cast<const uint8_t*>(str),
+                                         1, &end) ||
+        !Verify(end, 1)) {  // A string must include its terminator.
+      return false;
+    }
+    uint8_t terminator = 0;
+    return Check(BoundedBuffer().GetByte(end, terminator) && terminator == 0);
   }
 
   // Common code between vectors and strings.
   template <typename LenT = uoffset_t>
   bool VerifyVectorOrString(const uint8_t* const vec, const size_t elem_size,
                             size_t* const end = nullptr) const {
-    const auto vec_offset = static_cast<size_t>(vec - buf_);
-    // Check we can read the size field.
+    size_t vec_offset;
+    if (!GetOffset(vec, 0, vec_offset)) return Check(false);
+    // Check we can read the size field before decoding it from the bounded
+    // buffer view.
     if (!Verify<LenT>(vec_offset)) return false;
+    LenT size;
+    if (!BoundedBuffer().Read(vec_offset, size)) return Check(false);
     // Check the whole array. If this is a string, the byte past the array must
     // be 0.
-    const LenT size = ReadScalar<LenT>(vec);
     const auto max_elems = opts_.max_size / elem_size;
     if (!Check(size < max_elems))
       return false;  // Protect against byte_size overflowing.
@@ -162,9 +177,22 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
 
   // Special case for string contents, after the above has been called.
   bool VerifyVectorOfStrings(const Vector<Offset<String>>* const vec) const {
-    if (vec) {
-      for (uoffset_t i = 0; i < vec->size(); i++) {
-        if (!VerifyString(vec->Get(i))) return false;
+    if (!vec || Vector<Offset<String>>::IsEmptyVector(vec)) return true;
+    size_t elements_offset;
+    uoffset_t count;
+    if (!GetVectorElementsOffset(reinterpret_cast<const uint8_t*>(vec),
+                                 elements_offset, count))
+      return false;
+    for (uoffset_t i = 0; i < count; i++) {
+      const size_t element_offset =
+          elements_offset + static_cast<size_t>(i) * sizeof(uoffset_t);
+      const size_t string_offset = VerifyOffset(element_offset);
+      if (!string_offset) return false;
+      const size_t string_table_offset = element_offset + string_offset;
+      const uint8_t* string_data = nullptr;
+      if (!BoundedBuffer().GetSpan(string_table_offset, 1, string_data) ||
+          !VerifyString(reinterpret_cast<const String*>(string_data))) {
+        return Check(false);
       }
     }
     return true;
@@ -173,29 +201,53 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
   // Special case for table contents, after the above has been called.
   template <typename T>
   bool VerifyVectorOfTables(const Vector<Offset<T>>* const vec) {
-    if (vec) {
-      for (uoffset_t i = 0; i < vec->size(); i++) {
-        if (!vec->Get(i)->Verify(*this)) return false;
+    if (!vec || Vector<Offset<T>>::IsEmptyVector(vec)) return true;
+    size_t elements_offset;
+    uoffset_t count;
+    if (!GetVectorElementsOffset(reinterpret_cast<const uint8_t*>(vec),
+                                 elements_offset, count))
+      return false;
+    for (uoffset_t i = 0; i < count; i++) {
+      const size_t element_offset =
+          elements_offset + static_cast<size_t>(i) * sizeof(uoffset_t);
+      const size_t table_offset = VerifyOffset(element_offset);
+      if (!table_offset) return false;
+      const size_t table_data_offset = element_offset + table_offset;
+      const uint8_t* table_data = nullptr;
+      if (!BoundedBuffer().GetSpan(table_data_offset, 1, table_data) ||
+          !reinterpret_cast<const T*>(table_data)->Verify(*this)) {
+        return Check(false);
       }
     }
     return true;
   }
 
-  FLATBUFFERS_SUPPRESS_UBSAN("unsigned-integer-overflow")
   bool VerifyTableStart(const uint8_t* const table) {
     // Check the vtable offset.
-    const auto tableo = static_cast<size_t>(table - buf_);
+    size_t tableo;
+    if (!GetOffset(table, sizeof(soffset_t), tableo)) return Check(false);
     if (!Verify<soffset_t>(tableo)) return false;
-    // This offset may be signed, but doing the subtraction unsigned always
-    // gives the result we want.
-    const auto vtableo =
-        tableo - static_cast<size_t>(ReadScalar<soffset_t>(table));
+    soffset_t signed_vtable_offset;
+    if (!BoundedBuffer().Read(tableo, signed_vtable_offset))
+      return Check(false);
+    size_t vtableo;
+    if (signed_vtable_offset >= 0) {
+      const size_t backwards = static_cast<size_t>(signed_vtable_offset);
+      if (backwards > tableo) return Check(false);
+      vtableo = tableo - backwards;
+    } else {
+      const size_t forwards =
+          static_cast<size_t>(-static_cast<int64_t>(signed_vtable_offset));
+      if (forwards > size_ - tableo) return Check(false);
+      vtableo = tableo + forwards;
+    }
     // Check the vtable size field, then check vtable fits in its entirety.
-    if (!(VerifyComplexity() && Verify<voffset_t>(vtableo) &&
-          VerifyAlignment(ReadScalar<voffset_t>(buf_ + vtableo),
-                          sizeof(voffset_t))))
-      return false;
-    const auto vsize = ReadScalar<voffset_t>(buf_ + vtableo);
+    if (!VerifyComplexity() || !Verify<voffset_t>(vtableo)) return false;
+    voffset_t vsize;
+    if (!BoundedBuffer().Read(vtableo, vsize) ||
+        !VerifyAlignment(vsize, sizeof(voffset_t))) {
+      return Check(false);
+    }
     return Check((vsize & 1) == 0) && Verify(vtableo, vsize);
   }
 
@@ -205,17 +257,35 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
     // check instead of static_assert, is that nested flatbuffers go through
     // this call and their size is determined at runtime.
     if (!Check(size_ >= FLATBUFFERS_MIN_BUFFER_SIZE)) return false;
+    if (!Verify(start, sizeof(uoffset_t))) return false;
 
-    // If an identifier is provided, check that we have a buffer
-    if (identifier && !Check((size_ >= 2 * sizeof(flatbuffers::uoffset_t) &&
-                              BufferHasIdentifier(buf_ + start, identifier)))) {
-      return false;
+    // If an identifier is provided, check the root offset and identifier bytes.
+    if (identifier) {
+      if (!Verify(start, sizeof(uoffset_t) + kFileIdentifierLength)) {
+        return false;
+      }
+      bounded::BufferView payload;
+      const bounded::BufferView buffer(buf_, size_);
+      const bounded::BufferView expected_identifier(
+          reinterpret_cast<const uint8_t*>(identifier), kFileIdentifierLength);
+      if (!buffer.Subview(start, size_ - start, payload) ||
+          !Check(payload.EqualBytes(sizeof(uoffset_t), expected_identifier, 0,
+                                    kFileIdentifierLength))) {
+        return false;
+      }
     }
 
     // Call T::Verify, which must be in the generated code for this type.
     const auto o = VerifyOffset<uoffset_t>(start);
     if (!Check(o != 0)) return false;
-    if (!(reinterpret_cast<const T*>(buf_ + start + o)->Verify(*this))) {
+    const size_t root_offset = start + static_cast<size_t>(o);
+    const uint8_t* root_data = nullptr;
+    // The root byte is the pointer anchor; T::Verify checks the complete
+    // table and vtable extents before reading them.
+    if (!BoundedBuffer().GetSpan(root_offset, 1, root_data)) {
+      return Check(false);
+    }
+    if (!(reinterpret_cast<const T*>(root_data)->Verify(*this))) {
       return false;
     }
     if (TrackVerifierBufferSize) {
@@ -233,11 +303,19 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
     // An empty buffer is OK as it indicates not present.
     if (!buf) return true;
 
-    // If there is a nested buffer, it must be greater than the min size.
-    if (!Check(buf->size() >= FLATBUFFERS_MIN_BUFFER_SIZE)) return false;
+    bounded::VectorView<uint8_t, SizeT> nested_vector;
+    if (!GetScalarVectorView(buf, nested_vector) ||
+        !Check(nested_vector.size() >= FLATBUFFERS_MIN_BUFFER_SIZE)) {
+      return false;
+    }
+    bounded::BufferView nested_bytes;
+    if (!nested_vector.GetBufferView(nested_bytes)) return Check(false);
+    const uint8_t* nested_data = nullptr;
+    if (!nested_bytes.GetSpan(0, nested_bytes.size(), nested_data))
+      return Check(false);
 
     VerifierTemplate<TrackVerifierBufferSize> nested_verifier(
-        buf->data(), buf->size(), opts_);
+        nested_data, nested_bytes.size(), opts_);
     return nested_verifier.VerifyBuffer<T>(identifier);
   }
 
@@ -254,30 +332,40 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
 
   template <typename T, typename SizeT = uoffset_t>
   bool VerifySizePrefixedBuffer(const char* const identifier) {
-    return Verify<SizeT>(0U) &&
-           // Ensure the prefixed size is within the bounds of the provided
-           // length.
-           Check(ReadScalar<SizeT>(buf_) + sizeof(SizeT) <= size_) &&
-           VerifyBufferFromStart<T>(identifier, sizeof(SizeT));
+    if (!Verify<SizeT>(0U)) return false;
+    SizeT prefixed_size;
+    if (!BoundedBuffer().Read(0, prefixed_size)) return Check(false);
+    // Compare against the remaining extent to avoid overflow when the prefix
+    // contains an adversarially large serialized length.
+    if (prefixed_size > size_ - sizeof(SizeT)) return Check(false);
+    return VerifyBufferFromStart<T>(identifier, sizeof(SizeT));
   }
 
   template <typename OffsetT = uoffset_t, typename SOffsetT = soffset_t>
   size_t VerifyOffset(const size_t start) const {
     if (!Verify<OffsetT>(start)) return 0;
-    const auto o = ReadScalar<OffsetT>(buf_ + start);
+    OffsetT o;
+    if (!BoundedBuffer().Read(start, o)) return Check(false);
     // May not point to itself.
     if (!Check(o != 0)) return 0;
     // Can't wrap around larger than the max size.
     if (!Check(static_cast<SOffsetT>(o) >= 0)) return 0;
     // Must be inside the buffer to create a pointer from it (pointer outside
     // buffer is UB).
-    if (!Verify(start + o, 1)) return 0;
+    if (!Check(o < size_ - start)) return 0;
+    const auto target = start + static_cast<size_t>(o);
+    if (!Verify(target, 1)) return 0;
     return o;
   }
 
   template <typename OffsetT = uoffset_t>
   size_t VerifyOffset(const uint8_t* const base, const voffset_t start) const {
-    return VerifyOffset<OffsetT>(static_cast<size_t>(base - buf_) + start);
+    size_t offset;
+    if (!GetOffset(base, 0, offset) || start > size_ - offset) {
+      Check(false);
+      return 0;
+    }
+    return VerifyOffset<OffsetT>(offset + start);
   }
 
   // Called at the start of a table to increase counters measuring data
@@ -320,11 +408,57 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
 
   std::vector<uint8_t>* GetFlexReuseTracker() { return flex_reuse_tracker_; }
 
+  // Creates a bounded view of a scalar vector in this verifier's input
+  // buffer. The vector pointer must refer to the vector's length prefix within
+  // the buffer; VectorView::Create validates the encoded element extent.
+  template <typename T, typename SizeT>
+  bool GetScalarVectorView(const Vector<T, SizeT>* const vec,
+                           bounded::VectorView<T, SizeT>& view) const {
+    static_assert(bounded::IsSupportedScalar<T>::value,
+                  "Verifier scalar vector views require scalar elements");
+    static_assert(
+        std::is_unsigned<SizeT>::value &&
+            (sizeof(SizeT) == sizeof(uoffset_t) ||
+             sizeof(SizeT) == sizeof(uoffset64_t)),
+        "Verifier scalar vector views require 32-bit or 64-bit sizes");
+    size_t vector_offset;
+    bounded::VectorView<T, SizeT> candidate;
+    if (!vec ||
+        !GetOffset(reinterpret_cast<const uint8_t*>(vec), sizeof(SizeT),
+                   vector_offset) ||
+        !bounded::VectorView<T, SizeT>::Create(BoundedBuffer(), vector_offset,
+                                               candidate) ||
+        !Check(candidate.size() < opts_.max_size / sizeof(T))) {
+      return Check(false);
+    }
+    view = candidate;
+    return true;
+  }
+
   void SetFlexReuseTracker(std::vector<uint8_t>* const rt) {
     flex_reuse_tracker_ = rt;
   }
 
  private:
+  bounded::BufferView BoundedBuffer() const {
+    return bounded::BufferView(buf_, size_);
+  }
+
+  bool GetOffset(const uint8_t* pointer, size_t length, size_t& offset) const {
+    return BoundedBuffer().OffsetOf(pointer, length, offset);
+  }
+
+  template <typename SizeT>
+  bool GetVectorElementsOffset(const uint8_t* const vec,
+                               size_t& elements_offset, SizeT& count) const {
+    size_t vector_offset;
+    if (!GetOffset(vec, 0, vector_offset)) return Check(false);
+    if (!VerifyVectorOrString<SizeT>(vec, sizeof(uoffset_t))) return false;
+    if (!BoundedBuffer().Read(vector_offset, count)) return Check(false);
+    elements_offset = vector_offset + sizeof(SizeT);
+    return true;
+  }
+
   const uint8_t* buf_;
   const size_t size_;
   const Options opts_;

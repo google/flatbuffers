@@ -32,7 +32,8 @@ set(CPP_BENCH_DIR ${CMAKE_CURRENT_SOURCE_DIR}/cpp)
 set(CPP_FB_BENCH_DIR ${CPP_BENCH_DIR}/flatbuffers)
 set(CPP_RAW_BENCH_DIR ${CPP_BENCH_DIR}/raw)
 set(CPP_BENCH_FBS ${CPP_FB_BENCH_DIR}/bench.fbs)
-set(CPP_BENCH_FB_GEN ${CPP_FB_BENCH_DIR}/bench_generated.h)
+set(CPP_BENCH_FB_GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+set(CPP_BENCH_FB_GEN ${CPP_BENCH_FB_GEN_DIR}/bench_generated.h)
 
 set(FlatBenchmark_SRCS
     ${CPP_BENCH_DIR}/benchmark_main.cpp
@@ -47,10 +48,11 @@ set(FlatBenchmark_SRCS
 # correct times.
 add_custom_command(
     OUTPUT ${CPP_BENCH_FB_GEN}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CPP_BENCH_FB_GEN_DIR}
     COMMAND 
         "${FLATBUFFERS_FLATC_EXECUTABLE}"
-        --cpp
-        -o ${CPP_FB_BENCH_DIR}
+        --cpp --gen-bounded
+        -o ${CPP_BENCH_FB_GEN_DIR}
         ${CPP_BENCH_FBS}
     DEPENDS 
         flatc
@@ -80,7 +82,9 @@ set_target_properties(flatbenchmark
 )
 
 # The includes of the benchmark files are fully qualified from flatbuffers root.
-target_include_directories(flatbenchmark PUBLIC ${CMAKE_SOURCE_DIR})
+target_include_directories(flatbenchmark PUBLIC
+    ${CMAKE_SOURCE_DIR}
+    ${CMAKE_CURRENT_BINARY_DIR})
 
 target_link_libraries(flatbenchmark PRIVATE
     benchmark::benchmark_main # _main to use their entry point 

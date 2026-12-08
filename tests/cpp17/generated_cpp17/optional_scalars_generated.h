@@ -51,7 +51,7 @@ inline const char * const *EnumNamesOptionalByte() {
 inline const char *EnumNameOptionalByte(OptionalByte e) {
   if (::flatbuffers::IsOutRange(e, OptionalByte::None, OptionalByte::Two)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesOptionalByte()[index];
+  return *std::next(EnumNamesOptionalByte(), index);
 }
 
 struct ScalarStuffT : public ::flatbuffers::NativeTable {

@@ -7,6 +7,39 @@
 #include "greeter.grpc.fb.h"
 #include "greeter_generated.h"
 
+namespace {
+
+bool ReadName(const flatbuffers::grpc::Message<HelloRequest>& message,
+              std::string& name) {
+  HelloRequestBoundedView request;
+  flatbuffers::bounded::StringView name_view;
+  const char* data;
+  size_t size;
+  if (!message.GetBoundedRootView(request) || !request.GetName(name_view) ||
+      !name_view.GetSpan(data, size)) {
+    return false;
+  }
+  name.assign(data, size);
+  return true;
+}
+
+bool ReadName(const flatbuffers::grpc::Message<ManyHellosRequest>& message,
+              std::string& name, int32_t& num_greetings) {
+  ManyHellosRequestBoundedView request;
+  flatbuffers::bounded::StringView name_view;
+  const char* data;
+  size_t size;
+  if (!message.GetBoundedRootView(request) || !request.GetName(name_view) ||
+      !request.GetNumGreetings(num_greetings) ||
+      !name_view.GetSpan(data, size)) {
+    return false;
+  }
+  name.assign(data, size);
+  return true;
+}
+
+}  // namespace
+
 class GreeterServiceImpl final : public Greeter::Service {
   virtual grpc::Status SayHello(
       grpc::ServerContext* context,
@@ -14,12 +47,14 @@ class GreeterServiceImpl final : public Greeter::Service {
       flatbuffers::grpc::Message<HelloReply>* response_msg) override {
     flatbuffers::grpc::MessageBuilder mb_;
 
-    // We call GetRoot to "parse" the message. Verification is already
-    // performed by default. See the notes below for more details.
-    const HelloRequest* request = request_msg->GetRoot();
-
-    // Fields are retrieved as usual with FlatBuffers
-    const std::string& name = request->name()->str();
+    // The bounded generated view carries the exact gRPC slice extent into
+    // each field read, including when automatic full-buffer verification is
+    // disabled.
+    std::string name;
+    if (!ReadName(*request_msg, name)) {
+      return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                          "Invalid HelloRequest buffer");
+    }
 
     // `flatbuffers::grpc::MessageBuilder` is a `FlatBufferBuilder` with a
     // special allocator for efficient gRPC buffer transfer, but otherwise
@@ -45,9 +80,12 @@ class GreeterServiceImpl final : public Greeter::Service {
       override {
     // The streaming usage below is simply a combination of standard gRPC
     // streaming with the FlatBuffers usage shown above.
-    const ManyHellosRequest* request = request_msg->GetRoot();
-    const std::string& name = request->name()->str();
-    int num_greetings = request->num_greetings();
+    std::string name;
+    int32_t num_greetings = 0;
+    if (!ReadName(*request_msg, name, num_greetings)) {
+      return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                          "Invalid ManyHellosRequest buffer");
+    }
 
     for (int i = 0; i < num_greetings; i++) {
       auto msg_offset = mb_.CreateString("Many hellos, " + name);

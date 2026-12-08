@@ -54,7 +54,7 @@ class _InParentNamespaceReader extends fb.TableReader<InParentNamespace> {
   const _InParentNamespaceReader();
 
   @override
-  InParentNamespace createObject(fb.BufferContext bc, int offset) => 
+  InParentNamespace createObject(fb.BufferContext bc, int offset) =>
     InParentNamespace._(bc, offset);
 }
 

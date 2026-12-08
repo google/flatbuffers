@@ -15,13 +15,16 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
+#include <iterator>
 #include <list>
 #include <string>
 #include <utility>
 
 #include "flatbuffers/base.h"
+#include "flatbuffers/bounded_access.h"
 #include "flatbuffers/buffer.h"
 #include "flatbuffers/idl.h"
 #include "flatbuffers/reflection_generated.h"
@@ -64,12 +67,12 @@ static_assert(BASE_TYPE_VECTOR64 ==
 #define EXPECT(tok) ECHECK(Expect(tok))
 
 static bool ValidateUTF8(const std::string& str) {
-  const char* s = &str[0];
-  const char* const sEnd = s + str.length();
-  while (s < sEnd) {
-    if (FromUTF8(&s) < 0) {
-      return false;
-    }
+  const span<const char> input(str.data(), str.size());
+  size_t offset = 0;
+  while (offset < input.size()) {
+    size_t consumed = 0;
+    if (internal::ReadUTF8(input, offset, consumed) < 0) return false;
+    offset += consumed;
   }
   return true;
 }
@@ -101,41 +104,43 @@ static std::string TypeToIntervalString() {
 
 // atot: template version of atoi/atof: convert a string to an instance of T.
 template <typename T>
-static bool atot_scalar(const char* s, T* val, bool_constant<false>) {
+static bool atot_scalar(const std::string& s, T* val, bool_constant<false>) {
   return StringToNumber(s, val);
 }
 
 template <typename T>
-static bool atot_scalar(const char* s, T* val, bool_constant<true>) {
-  // Normalize NaN parsed from fbs or json to unsigned NaN.
-  if (false == StringToNumber(s, val)) return false;
+static bool atot_scalar(const std::string& s, T* val, bool_constant<true>) {
+  if (!StringToNumber(s, val)) return false;
   *val = (*val != *val) ? std::fabs(*val) : *val;
   return true;
 }
 
 template <typename T>
-static CheckedError atot(const char* s, Parser& parser, T* val) {
+static CheckedError atot(const std::string& s, Parser& parser, T* val) {
   auto done = atot_scalar(s, val, bool_constant<is_floating_point<T>::value>());
   if (done) return NoError();
-  if (0 == *val)
-    return parser.Error("invalid number: \"" + std::string(s) + "\"");
-  else
-    return parser.Error("invalid number: \"" + std::string(s) + "\"" +
-                        ", constant does not fit " + TypeToIntervalString<T>());
+  if (0 == *val) return parser.Error("invalid number: \"" + s + "\"");
+  return parser.Error("invalid number: \"" + s + "\"" +
+                      ", constant does not fit " + TypeToIntervalString<T>());
 }
+
 template <>
-CheckedError atot<Offset<void>>(const char* s, Parser& parser,
+CheckedError atot<Offset<void>>(const std::string& s, Parser& parser,
                                 Offset<void>* val) {
-  (void)parser;
-  *val = Offset<void>(atoi(s));
+  static_cast<void>(parser);
+  int offset = 0;
+  StringToNumber(s, &offset);
+  *val = Offset<void>(offset);
   return NoError();
 }
 
 template <>
-CheckedError atot<Offset64<void>>(const char* s, Parser& parser,
+CheckedError atot<Offset64<void>>(const std::string& s, Parser& parser,
                                   Offset64<void>* val) {
-  (void)parser;
-  *val = Offset64<void>(atoi(s));
+  static_cast<void>(parser);
+  int offset = 0;
+  StringToNumber(s, &offset);
+  *val = Offset64<void>(offset);
   return NoError();
 }
 
@@ -183,7 +188,7 @@ enum {
 };
 
 static std::string TokenToString(int t) {
-  static const char * const tokens[] = {
+  static const std::vector<const char*> tokens = {
     #define FLATBUFFERS_TOKEN(NAME, VALUE, STRING) STRING,
       FLATBUFFERS_GEN_TOKENS(FLATBUFFERS_TOKEN)
     #undef FLATBUFFERS_TOKEN
@@ -197,7 +202,8 @@ static std::string TokenToString(int t) {
     s.append(1, static_cast<char>(t));
     return s;
   } else {       // Other tokens.
-    return tokens[t - 256];
+    const auto index = static_cast<size_t>(t - 256);
+    return index < tokens.size() ? tokens.at(index) : "unknown token";
   }
 }
 // clang-format on
@@ -207,15 +213,15 @@ static bool IsIdentifierStart(char c) { return is_alpha(c) || (c == '_'); }
 static bool CompareSerializedScalars(const uint8_t* a, const uint8_t* b,
                                      const FieldDef& key) {
   switch (key.value.type.base_type) {
-#define FLATBUFFERS_TD(ENUM, IDLTYPE, CTYPE, ...)       \
-  case BASE_TYPE_##ENUM: {                              \
-    CTYPE def = static_cast<CTYPE>(0);                  \
-    if (!a || !b) {                                     \
-      StringToNumber(key.value.constant.c_str(), &def); \
-    }                                                   \
-    const auto av = a ? ReadScalar<CTYPE>(a) : def;     \
-    const auto bv = b ? ReadScalar<CTYPE>(b) : def;     \
-    return av < bv;                                     \
+#define FLATBUFFERS_TD(ENUM, IDLTYPE, CTYPE, ...)   \
+  case BASE_TYPE_##ENUM: {                          \
+    CTYPE def = static_cast<CTYPE>(0);              \
+    if (!a || !b) {                                 \
+      StringToNumber(key.value.constant, &def);     \
+    }                                               \
+    const auto av = a ? ReadScalar<CTYPE>(a) : def; \
+    const auto bv = b ? ReadScalar<CTYPE>(b) : def; \
+    return av < bv;                                 \
   }
     FLATBUFFERS_GEN_TYPES_SCALAR(FLATBUFFERS_TD)
 #undef FLATBUFFERS_TD
@@ -226,70 +232,122 @@ static bool CompareSerializedScalars(const uint8_t* a, const uint8_t* b,
   }
 }
 
-static bool CompareTablesByScalarKey(const Offset<Table>* _a,
-                                     const Offset<Table>* _b,
-                                     const FieldDef& key) {
-  const voffset_t offset = key.value.offset;
-  // Indirect offset pointer to table pointer.
-  auto a = reinterpret_cast<const uint8_t*>(_a) + ReadScalar<uoffset_t>(_a);
-  auto b = reinterpret_cast<const uint8_t*>(_b) + ReadScalar<uoffset_t>(_b);
-  // Fetch field address from table.
-  a = reinterpret_cast<const Table*>(a)->GetAddressOf(offset);
-  b = reinterpret_cast<const Table*>(b)->GetAddressOf(offset);
-  return CompareSerializedScalars(a, b, key);
+static bool GetBoundedStringKey(const bounded::TableView& table,
+                                const bounded::BufferView& buffer,
+                                const FieldDef& key, bool& present,
+                                bounded::StringView& value) {
+  size_t field_location = 0;
+  bool field_present = false;
+  if (!table.GetOffsetFieldLocation(key.value.offset, field_location,
+                                    field_present)) {
+    return false;
+  }
+  if (!field_present) {
+    present = false;
+    return true;
+  }
+  uoffset_t relative = 0;
+  if (!buffer.Read(field_location, relative)) return false;
+  if (!relative) {
+    present = false;
+    return true;
+  }
+  present = true;
+  return table.GetString(key.value.offset, value);
 }
 
-static bool CompareTablesByStringKey(const Offset<Table>* _a,
-                                     const Offset<Table>* _b,
-                                     const FieldDef& key) {
-  const voffset_t offset = key.value.offset;
-  // Indirect offset pointer to table pointer.
-  auto a = reinterpret_cast<const uint8_t*>(_a) + ReadScalar<uoffset_t>(_a);
-  auto b = reinterpret_cast<const uint8_t*>(_b) + ReadScalar<uoffset_t>(_b);
-  // Fetch field address from table.
-  a = reinterpret_cast<const Table*>(a)->GetAddressOf(offset);
-  b = reinterpret_cast<const Table*>(b)->GetAddressOf(offset);
-  if (a && b) {
-    // Indirect offset pointer to string pointer.
-    a += ReadScalar<uoffset_t>(a);
-    b += ReadScalar<uoffset_t>(b);
-    return *reinterpret_cast<const String*>(a) <
-           *reinterpret_cast<const String*>(b);
-  } else {
-    return a ? true : false;
+struct BoundedTableSortEntry {
+  size_t target_offset;
+  bool string_present;
+  union KeyValue {
+    struct StringValue {
+      const char* data;
+      size_t size;
+    } string;
+    union ScalarValue {
+#define FLATBUFFERS_TD(ENUM, IDLTYPE, CTYPE, ...) CTYPE enum_##ENUM;
+      FLATBUFFERS_GEN_TYPES_SCALAR(FLATBUFFERS_TD)
+#undef FLATBUFFERS_TD
+      ScalarValue() : enum_NONE(0) {}
+    } scalar;
+    KeyValue() : string{nullptr, 0} {}
+  } key;
+
+  BoundedTableSortEntry() : target_offset(0), string_present(false), key() {}
+};
+
+static bool CreateBoundedTableSortEntry(const bounded::TableView& table,
+                                        size_t target_offset,
+                                        const bounded::BufferView& buffer,
+                                        const FieldDef& key,
+                                        BoundedTableSortEntry& entry) {
+  entry.target_offset = target_offset;
+  if (key.value.type.base_type == BASE_TYPE_STRING) {
+    bounded::StringView value;
+    if (!GetBoundedStringKey(table, buffer, key, entry.string_present, value))
+      return false;
+    if (!entry.string_present) return true;
+    return value.GetSpan(entry.key.string.data, entry.key.string.size);
+  }
+  switch (key.value.type.base_type) {
+#define FLATBUFFERS_TD(ENUM, IDLTYPE, CTYPE, ...)                 \
+  case BASE_TYPE_##ENUM: {                                        \
+    CTYPE default_value = static_cast<CTYPE>(0);                  \
+    StringToNumber(key.value.constant, &default_value);           \
+    CTYPE value = default_value;                                  \
+    if (!table.GetScalar(key.value.offset, default_value, value)) \
+      return false;                                               \
+    entry.key.scalar.enum_##ENUM = value;                         \
+    return true;                                                  \
+  }
+    FLATBUFFERS_GEN_TYPES_SCALAR(FLATBUFFERS_TD)
+#undef FLATBUFFERS_TD
+    default:
+      return false;
   }
 }
 
-static void SwapSerializedTables(Offset<Table>* a, Offset<Table>* b) {
-  // These are serialized offsets, so are relative where they are
-  // stored in memory, so compute the distance between these pointers:
-  ptrdiff_t diff = (b - a) * sizeof(Offset<Table>);
-  FLATBUFFERS_ASSERT(diff >= 0);  // Guaranteed by SimpleQsort.
-  auto udiff = static_cast<uoffset_t>(diff);
-  a->o = EndianScalar(ReadScalar<uoffset_t>(a) - udiff);
-  b->o = EndianScalar(ReadScalar<uoffset_t>(b) + udiff);
-  std::swap(*a, *b);
+static bool CompareBoundedTableSortEntries(const BoundedTableSortEntry& a,
+                                           const BoundedTableSortEntry& b,
+                                           const FieldDef& key) {
+  if (key.value.type.base_type == BASE_TYPE_STRING) {
+    if (!a.string_present || !b.string_present) return a.string_present;
+    return StringLessThan(
+        a.key.string.data, static_cast<uoffset_t>(a.key.string.size),
+        b.key.string.data, static_cast<uoffset_t>(b.key.string.size));
+  }
+  switch (key.value.type.base_type) {
+#define FLATBUFFERS_TD(ENUM, IDLTYPE, CTYPE, ...) \
+  case BASE_TYPE_##ENUM:                          \
+    return a.key.scalar.enum_##ENUM < b.key.scalar.enum_##ENUM;
+    FLATBUFFERS_GEN_TYPES_SCALAR(FLATBUFFERS_TD)
+#undef FLATBUFFERS_TD
+    default:
+      return false;
+  }
 }
 
 // See below for why we need our own sort :(
-template <typename T, typename F, typename S>
-static void SimpleQsort(T* begin, T* end, size_t width, F comparator,
+template <typename F, typename S>
+static void SimpleQsort(size_t begin, size_t end, size_t width, F comparator,
                         S swapper) {
-  if (end - begin <= static_cast<ptrdiff_t>(width)) return;
-  auto l = begin + width;
-  auto r = end;
-  while (l < r) {
-    if (comparator(begin, l)) {
-      r -= width;
-      swapper(l, r);
+  FLATBUFFERS_ASSERT(begin <= end);
+  FLATBUFFERS_ASSERT(width > 0);
+  if (end - begin <= width) return;
+  auto left = begin + width;
+  auto right = end;
+  while (left < right) {
+    if (comparator(begin, left)) {
+      right -= width;
+      swapper(left, right);
     } else {
-      l += width;
+      left = width > end - left ? end : left + width;
     }
   }
-  l -= width;
-  swapper(begin, l);
-  SimpleQsort(begin, l, width, comparator, swapper);
-  SimpleQsort(r, end, width, comparator, swapper);
+  left -= width;
+  swapper(begin, left);
+  SimpleQsort(begin, left, width, comparator, swapper);
+  SimpleQsort(right, end, width, comparator, swapper);
 }
 
 template <typename T>
@@ -356,14 +414,44 @@ static Namespace* GetNamespace(
 }
 
 // Generate a unique hash for a file based on its name and contents (if any).
+static uint64_t HashFileName(const char* source_filename) {
+  if (!source_filename) return 0;
+  const std::string base_name = StripPath(source_filename);
+  return HashFnv1aString<uint64_t>(base_name);
+}
+
+static uint64_t HashFileName(const std::string& source_filename) {
+  const size_t c_string_length = source_filename.find('\0');
+  const std::string c_string_path = source_filename.substr(0, c_string_length);
+  const std::string base_name = StripPath(c_string_path);
+  return HashFnv1aString<uint64_t>(base_name);
+}
+
 static uint64_t HashFile(const char* source_filename, const char* source) {
-  uint64_t hash = 0;
-
-  if (source_filename)
-    hash = HashFnv1a<uint64_t>(StripPath(source_filename).c_str());
-
+  uint64_t hash = HashFileName(source_filename);
   if (source && *source) hash ^= HashFnv1a<uint64_t>(source);
+  return hash;
+}
 
+// Preserve the legacy C-string hash semantics for embedded NUL bytes while
+// consuming the already bounded file contents through its carried extent.
+static uint64_t HashFile(const char* source_filename,
+                         const std::string& source) {
+  uint64_t hash = HashFileName(source_filename);
+  uint64_t source_hash = 0;
+  if (TryHashFnv1aCString<uint64_t>(source, source_hash)) {
+    hash ^= source_hash;
+  }
+  return hash;
+}
+
+static uint64_t HashFile(const std::string& source_filename,
+                         const std::string& source) {
+  uint64_t hash = HashFileName(source_filename);
+  uint64_t source_hash = 0;
+  if (TryHashFnv1aCString<uint64_t>(source, source_hash)) {
+    hash ^= source_hash;
+  }
   return hash;
 }
 
@@ -468,43 +556,95 @@ std::string Parser::TokenToStringId(int t) const {
   return t == kTokenIdentifier ? attribute_ : TokenToString(t);
 }
 
+namespace {
+
+// A cursor over a valid NUL-terminated source. The sentinel is part of the
+// input contract: lookahead stops at it, and advancement never moves beyond it.
+class BoundedCStringCursor {
+ public:
+  explicit BoundedCStringCursor(const char*& current) : current_(current) {}
+
+  char Peek(size_t lookahead = 0) const {
+    const char* position = current_;
+    while (lookahead && *position) {
+      position = std::next(position);
+      --lookahead;
+    }
+    return *position;
+  }
+
+  char Take() {
+    const char value = *current_;
+    if (value) current_ = std::next(current_);
+    return value;
+  }
+
+  bool StartsWith(const char* text, size_t length) const {
+    for (size_t i = 0; i < length; ++i) {
+      if (Peek(i) != *std::next(text, static_cast<std::ptrdiff_t>(i)))
+        return false;
+    }
+    return true;
+  }
+
+  void Advance(size_t count = 1) {
+    while (count && *current_) {
+      current_ = std::next(current_);
+      --count;
+    }
+  }
+
+ private:
+  const char*& current_;
+};
+
+}  // namespace
+
 // Parses exactly nibbles worth of hex digits into a number, or error.
 CheckedError Parser::ParseHexNum(int nibbles, uint64_t* val) {
   FLATBUFFERS_ASSERT(nibbles > 0);
-  for (int i = 0; i < nibbles; i++)
-    if (!is_xdigit(cursor_[i]))
+  FLATBUFFERS_ASSERT(nibbles <= 4);
+  std::array<char, 5> digits;
+  BoundedCStringCursor input(cursor_);
+  for (int i = 0; i < nibbles; i++) {
+    const char digit = input.Take();
+    if (!digit || !is_xdigit(digit))
       return Error("escape code must be followed by " + NumToString(nibbles) +
                    " hex digits");
-  std::string target(cursor_, cursor_ + nibbles);
-  *val = StringToUInt(target.c_str(), 16);
-  cursor_ += nibbles;
+    digits[static_cast<size_t>(i)] = digit;
+  }
+  digits[static_cast<size_t>(nibbles)] = 0;
+  *val = StringToUInt(
+      span<const char>(digits.data(), static_cast<size_t>(nibbles)), 16);
   return NoError();
 }
 
 CheckedError Parser::SkipByteOrderMark() {
-  if (static_cast<unsigned char>(*cursor_) != 0xef) return NoError();
-  cursor_++;
-  if (static_cast<unsigned char>(*cursor_) != 0xbb)
+  BoundedCStringCursor input(cursor_);
+  if (static_cast<unsigned char>(input.Peek()) != 0xef) return NoError();
+  input.Advance();
+  if (static_cast<unsigned char>(input.Peek()) != 0xbb)
     return Error("invalid utf-8 byte order mark");
-  cursor_++;
-  if (static_cast<unsigned char>(*cursor_) != 0xbf)
+  input.Advance();
+  if (static_cast<unsigned char>(input.Peek()) != 0xbf)
     return Error("invalid utf-8 byte order mark");
-  cursor_++;
+  input.Advance();
   return NoError();
 }
 
 CheckedError Parser::Next() {
+  BoundedCStringCursor input(cursor_);
   doc_comment_.clear();
   prev_cursor_ = cursor_;
   bool seen_newline = cursor_ == source_;
   attribute_.clear();
   attr_is_trivial_ascii_string_ = true;
   for (;;) {
-    char c = *cursor_++;
+    char c = input.Take();
     token_ = c;
     switch (c) {
       case '\0':
-        cursor_--;
+
         token_ = kTokenEof;
         return NoError();
       case ' ':
@@ -532,62 +672,64 @@ CheckedError Parser::Next() {
       case '\'': {
         int unicode_high_surrogate = -1;
 
-        while (*cursor_ != c) {
-          if (*cursor_ < ' ' && static_cast<signed char>(*cursor_) >= 0)
+        while (input.Peek() != c) {
+          if (input.Peek() == 0)
             return Error("illegal character in string constant");
-          if (*cursor_ == '\\') {
+          if (input.Peek() < ' ' && static_cast<signed char>(input.Peek()) >= 0)
+            return Error("illegal character in string constant");
+          if (input.Peek() == '\\') {
             attr_is_trivial_ascii_string_ = false;  // has escape sequence
-            cursor_++;
-            if (unicode_high_surrogate != -1 && *cursor_ != 'u') {
+            input.Advance();
+            if (unicode_high_surrogate != -1 && input.Peek() != 'u') {
               return Error(
                   "illegal Unicode sequence (unpaired high surrogate)");
             }
-            switch (*cursor_) {
+            switch (input.Peek()) {
               case 'n':
                 attribute_ += '\n';
-                cursor_++;
+                input.Advance();
                 break;
               case 't':
                 attribute_ += '\t';
-                cursor_++;
+                input.Advance();
                 break;
               case 'r':
                 attribute_ += '\r';
-                cursor_++;
+                input.Advance();
                 break;
               case 'b':
                 attribute_ += '\b';
-                cursor_++;
+                input.Advance();
                 break;
               case 'f':
                 attribute_ += '\f';
-                cursor_++;
+                input.Advance();
                 break;
               case '\"':
                 attribute_ += '\"';
-                cursor_++;
+                input.Advance();
                 break;
               case '\'':
                 attribute_ += '\'';
-                cursor_++;
+                input.Advance();
                 break;
               case '\\':
                 attribute_ += '\\';
-                cursor_++;
+                input.Advance();
                 break;
               case '/':
                 attribute_ += '/';
-                cursor_++;
+                input.Advance();
                 break;
               case 'x': {  // Not in the JSON standard
-                cursor_++;
+                input.Advance();
                 uint64_t val;
                 ECHECK(ParseHexNum(2, &val));
                 attribute_ += static_cast<char>(val);
                 break;
               }
               case 'u': {
-                cursor_++;
+                input.Advance();
                 uint64_t val;
                 ECHECK(ParseHexNum(4, &val));
                 if (val >= 0xD800 && val <= 0xDBFF) {
@@ -627,15 +769,15 @@ CheckedError Parser::Next() {
             }
             // reset if non-printable
             attr_is_trivial_ascii_string_ &=
-                check_ascii_range(*cursor_, ' ', '~');
+                check_ascii_range(input.Peek(), ' ', '~');
 
-            attribute_ += *cursor_++;
+            attribute_ += input.Take();
           }
         }
         if (unicode_high_surrogate != -1) {
           return Error("illegal Unicode sequence (unpaired high surrogate)");
         }
-        cursor_++;
+        input.Advance();
         if (!attr_is_trivial_ascii_string_ && !opts.allow_non_utf8 &&
             !ValidateUTF8(attribute_)) {
           return Error("illegal UTF-8 sequence");
@@ -644,34 +786,40 @@ CheckedError Parser::Next() {
         return NoError();
       }
       case '/':
-        if (*cursor_ == '/') {
-          const char* start = ++cursor_;
-          while (*cursor_ && *cursor_ != '\n' && *cursor_ != '\r') cursor_++;
-          if (*start == '/') {  // documentation comment
+        if (input.Peek() == '/') {
+          input.Advance();
+          const bool is_documentation_comment = input.Peek() == '/';
+          std::string comment;
+          if (is_documentation_comment) input.Take();
+          while (input.Peek() && input.Peek() != '\n' && input.Peek() != '\r') {
+            const char comment_char = input.Take();
+            if (is_documentation_comment) comment.push_back(comment_char);
+          }
+          if (is_documentation_comment) {  // documentation comment
             if (!seen_newline)
               return Error(
                   "a documentation comment should be on a line on its own");
-            doc_comment_.push_back(std::string(start + 1, cursor_));
+            doc_comment_.push_back(std::move(comment));
           }
           break;
-        } else if (*cursor_ == '*') {
-          cursor_++;
+        } else if (input.Peek() == '*') {
+          input.Advance();
           // TODO: make nested.
-          while (*cursor_ != '*' || cursor_[1] != '/') {
-            if (*cursor_ == '\n') MarkNewLine();
-            if (!*cursor_) return Error("end of file in comment");
-            cursor_++;
+          while (input.Peek() != '*' || input.Peek(1) != '/') {
+            if (input.Peek() == '\n') MarkNewLine();
+            if (!input.Peek()) return Error("end of file in comment");
+            input.Advance();
           }
-          cursor_ += 2;
+          input.Advance(2);
           break;
         }
         FLATBUFFERS_FALLTHROUGH();  // else fall thru
       default:
         if (IsIdentifierStart(c)) {
           // Collect all chars of an identifier:
-          const char* start = cursor_ - 1;
-          while (IsIdentifierStart(*cursor_) || is_digit(*cursor_)) cursor_++;
-          attribute_.append(start, cursor_);
+          attribute_ += c;
+          while (IsIdentifierStart(input.Peek()) || is_digit(input.Peek()))
+            attribute_ += input.Take();
           token_ = kTokenIdentifier;
           return NoError();
         }
@@ -679,15 +827,16 @@ CheckedError Parser::Next() {
         const auto has_sign = (c == '+') || (c == '-');
         if (has_sign) {
           // Check for +/-inf which is considered a float constant.
-          if (strncmp(cursor_, "inf", 3) == 0 &&
-              !(IsIdentifierStart(cursor_[3]) || is_digit(cursor_[3]))) {
-            attribute_.assign(cursor_ - 1, cursor_ + 3);
+          if (input.StartsWith("inf", 3) &&
+              !(IsIdentifierStart(input.Peek(3)) || is_digit(input.Peek(3)))) {
+            attribute_ = c;
+            attribute_ += "inf";
             token_ = kTokenFloatConstant;
-            cursor_ += 3;
+            input.Advance(3);
             return NoError();
           }
 
-          if (IsIdentifierStart(*cursor_)) {
+          if (IsIdentifierStart(input.Peek())) {
             // '-'/'+' and following identifier - it could be a predefined
             // constant. Return the sign in token_, see ParseSingleValue.
             return NoError();
@@ -696,51 +845,60 @@ CheckedError Parser::Next() {
 
         auto dot_lvl =
             (c == '.') ? 0 : 1;  // dot_lvl==0 <=> exactly one '.' seen
-        if (!dot_lvl && !is_digit(*cursor_)) return NoError();  // enum?
+        if (!dot_lvl && !is_digit(input.Peek())) return NoError();  // enum?
         // Parser accepts hexadecimal-floating-literal (see C++ 5.13.4).
         if (is_digit(c) || has_sign || !dot_lvl) {
-          const auto start = cursor_ - 1;
-          auto start_digits = !is_digit(c) ? cursor_ : cursor_ - 1;
-          if (!is_digit(c) && is_digit(*cursor_)) {
-            start_digits = cursor_;  // see digit in cursor_ position
-            c = *cursor_++;
+          attribute_.push_back(c);
+          auto start_digits = !is_digit(c) ? attribute_.size() : size_t(0);
+          const auto take_number_char = [&]() {
+            const char value = input.Take();
+            if (value) attribute_.push_back(value);
+            return value;
+          };
+          if (!is_digit(c) && is_digit(input.Peek())) {
+            start_digits = attribute_.size();
+            c = take_number_char();
           }
-          // hex-float can't begind with '.'
-          auto use_hex = dot_lvl && (c == '0') && is_alpha_char(*cursor_, 'X');
-          if (use_hex) start_digits = ++cursor_;  // '0x' is the prefix, skip it
-          // Read an integer number or mantisa of float-point number.
+          // Hex-float can't begin with '.'.
+          const auto use_hex =
+              dot_lvl && (c == '0') && is_alpha_char(input.Peek(), 'X');
+          if (use_hex) {
+            start_digits = attribute_.size();  // Skip the '0x' prefix.
+            take_number_char();
+          }
+          // Read an integer number or mantissa of a floating-point number.
           do {
             if (use_hex) {
-              while (is_xdigit(*cursor_)) cursor_++;
+              while (is_xdigit(input.Peek())) take_number_char();
             } else {
-              while (is_digit(*cursor_)) cursor_++;
+              while (is_digit(input.Peek())) take_number_char();
             }
-          } while ((*cursor_ == '.') && (++cursor_) && (--dot_lvl >= 0));
-          // Exponent of float-point number.
-          if ((dot_lvl >= 0) && (cursor_ > start_digits)) {
-            // The exponent suffix of hexadecimal float number is mandatory.
-            if (use_hex && !dot_lvl) start_digits = cursor_;
-            if ((use_hex && is_alpha_char(*cursor_, 'P')) ||
-                is_alpha_char(*cursor_, 'E')) {
-              dot_lvl = 0;  // Emulate dot to signal about float-point number.
-              cursor_++;
-              if (*cursor_ == '+' || *cursor_ == '-') cursor_++;
-              start_digits = cursor_;  // the exponent-part has to have digits
-              // Exponent is decimal integer number
-              while (is_digit(*cursor_)) cursor_++;
-              if (*cursor_ == '.') {
-                cursor_++;  // If see a dot treat it as part of invalid number.
-                dot_lvl = -1;  // Fall thru to Error().
+          } while (input.Peek() == '.' && (take_number_char(), --dot_lvl >= 0));
+          // Exponent of floating-point number.
+          if ((dot_lvl >= 0) && (attribute_.size() > start_digits)) {
+            // The exponent suffix of a hexadecimal float number is mandatory.
+            if (use_hex && !dot_lvl) start_digits = attribute_.size();
+            if ((use_hex && is_alpha_char(input.Peek(), 'P')) ||
+                is_alpha_char(input.Peek(), 'E')) {
+              dot_lvl = 0;  // Emulate a dot to signal a floating-point number.
+              take_number_char();
+              if (input.Peek() == '+' || input.Peek() == '-')
+                take_number_char();
+              start_digits = attribute_.size();  // Exponent requires digits.
+              // Exponent is a decimal integer.
+              while (is_digit(input.Peek())) take_number_char();
+              if (input.Peek() == '.') {
+                take_number_char();  // A dot here makes the number invalid.
+                dot_lvl = -1;        // Fall through to Error().
               }
             }
           }
           // Finalize.
-          if ((dot_lvl >= 0) && (cursor_ > start_digits)) {
-            attribute_.append(start, cursor_);
+          if ((dot_lvl >= 0) && (attribute_.size() > start_digits)) {
             token_ = dot_lvl ? kTokenIntegerConstant : kTokenFloatConstant;
             return NoError();
           } else {
-            return Error("invalid number: " + std::string(start, cursor_));
+            return Error("invalid number: " + attribute_);
           }
         }
         std::string ch;
@@ -872,7 +1030,7 @@ CheckedError Parser::ParseType(Type& type) {
         return Error("length of fixed-length array must be an integer value");
       }
       uint16_t fixed_length = 0;
-      bool check = StringToNumber(attribute_.c_str(), &fixed_length);
+      bool check = StringToNumber(attribute_, &fixed_length);
       if (!check || fixed_length < 1) {
         return Error(
             "length of fixed-length array must be positive and fit to "
@@ -1029,12 +1187,13 @@ CheckedError Parser::ParseField(StructDef& struct_def) {
   if (IsFloat(type.base_type)) {
     auto& text = field->value.constant;
     FLATBUFFERS_ASSERT(false == text.empty());
-    auto s = text.c_str();
-    while (*s == ' ') s++;
-    if (*s == '-' || *s == '+') s++;
+    size_t first = text.find_first_not_of(' ');
+    if (first == std::string::npos) first = text.size();
+    if (first < text.size() && (text[first] == '-' || text[first] == '+'))
+      ++first;
     // 1) A float constants (nan, inf, pi, etc) is a kind of identifier.
     // 2) A float number needn't ".0" at the end if it has exponent.
-    if ((false == IsIdentifierStart(*s)) &&
+    if ((first == text.size() || !IsIdentifierStart(text[first])) &&
         (std::string::npos == field->value.constant.find_first_of(".eEpP"))) {
       field->value.constant += ".0";
     }
@@ -1048,21 +1207,21 @@ CheckedError Parser::ParseField(StructDef& struct_def) {
     switch ((IsVector(type)) ? type.element : type.base_type) {
       case BASE_TYPE_SHORT:
       case BASE_TYPE_USHORT: {
-        if (FindHashFunction16(hash_name->constant.c_str()) == nullptr)
+        if (FindHashFunction16(hash_name->constant) == nullptr)
           return Error("Unknown hashing algorithm for 16 bit types: " +
                        hash_name->constant);
         break;
       }
       case BASE_TYPE_INT:
       case BASE_TYPE_UINT: {
-        if (FindHashFunction32(hash_name->constant.c_str()) == nullptr)
+        if (FindHashFunction32(hash_name->constant) == nullptr)
           return Error("Unknown hashing algorithm for 32 bit types: " +
                        hash_name->constant);
         break;
       }
       case BASE_TYPE_LONG:
       case BASE_TYPE_ULONG: {
-        if (FindHashFunction64(hash_name->constant.c_str()) == nullptr)
+        if (FindHashFunction64(hash_name->constant) == nullptr)
           return Error("Unknown hashing algorithm for 64 bit types: " +
                        hash_name->constant);
         break;
@@ -1317,7 +1476,7 @@ CheckedError Parser::ParseField(StructDef& struct_def) {
     if (attr) {
       const auto& id_str = attr->constant;
       voffset_t id = 0;
-      const auto done = !atot(id_str.c_str(), *this, &id).Check();
+      const auto done = !atot(id_str, *this, &id).Check();
       if (done && id > 0) {
         auto val = new Value();
         val->type = attr->type;
@@ -1367,7 +1526,8 @@ CheckedError Parser::ParseAnyValue(Value& val, FieldDef* field,
     case BASE_TYPE_UNION: {
       FLATBUFFERS_ASSERT(field);
       std::string constant;
-      Vector<uint8_t>* vector_of_union_types = nullptr;
+      bounded::VectorView<uint8_t, uoffset_t> vector_of_union_types;
+      bool has_vector_of_union_types = false;
       // Find corresponding type field we may have already parsed.
       for (auto elem = field_stack_.rbegin() + count;
            elem != field_stack_.rbegin() + parent_fieldn + count; ++elem) {
@@ -1377,10 +1537,18 @@ CheckedError Parser::ParseAnyValue(Value& val, FieldDef* field,
             if (IsVector(type) && type.element == BASE_TYPE_UTYPE) {
               // Vector of union type field.
               uoffset_t offset;
-              ECHECK(atot(elem->first.constant.c_str(), *this, &offset));
-              vector_of_union_types = reinterpret_cast<Vector<uint8_t>*>(
-                  builder_.GetCurrentBufferPointer() + builder_.GetSize() -
-                  offset);
+              ECHECK(atot(elem->first.constant, *this, &offset));
+              const size_t buffer_size = builder_.GetSize();
+              if (offset < sizeof(uoffset_t) || offset > buffer_size)
+                return Error("invalid union type vector offset");
+              const bounded::BufferView buffer(
+                  builder_.GetCurrentBufferPointer(), buffer_size);
+              const size_t vector_position = buffer_size - offset;
+              if (!bounded::VectorView<uint8_t, uoffset_t>::Create(
+                      buffer, vector_position, vector_of_union_types)) {
+                return Error("invalid union type vector");
+              }
+              has_vector_of_union_types = true;
               break;
             }
           } else {
@@ -1423,18 +1591,19 @@ CheckedError Parser::ParseAnyValue(Value& val, FieldDef* field,
           *static_cast<ParserState*>(this) = backup;
         }
       }
-      if (constant.empty() && !vector_of_union_types) {
+      if (constant.empty() && !has_vector_of_union_types) {
         return Error("missing type field for this union value: " + field->name);
       }
       uint8_t enum_idx;
-      if (vector_of_union_types) {
-        if (vector_of_union_types->size() <= count)
+      if (has_vector_of_union_types) {
+        if (count >= vector_of_union_types.size())
           return Error(
               "union types vector smaller than union values vector for: " +
               field->name);
-        enum_idx = vector_of_union_types->Get(static_cast<uoffset_t>(count));
+        if (!vector_of_union_types.Get(count, enum_idx))
+          return Error("invalid union type vector element for: " + field->name);
       } else {
-        ECHECK(atot(constant.c_str(), *this, &enum_idx));
+        ECHECK(atot(constant, *this, &enum_idx));
       }
       auto enum_val = val.type.enum_def->ReverseLookup(enum_idx, true);
       if (!enum_val) return Error("illegal type id for: " + field->name);
@@ -1654,19 +1823,19 @@ CheckedError Parser::ParseTable(const StructDef& struct_def, std::string* value,
               builder_.Pad(field->padding); \
               if (struct_def.fixed) { \
                 CTYPE val; \
-                ECHECK(atot(field_value.constant.c_str(), *this, &val)); \
+                ECHECK(atot(field_value.constant, *this, &val)); \
                 builder_.PushElement(val); \
               } else { \
                 if (field->IsScalarOptional()) { \
                   if (field_value.constant != "null") { \
                     CTYPE val; \
-                    ECHECK(atot(field_value.constant.c_str(), *this, &val)); \
+                    ECHECK(atot(field_value.constant, *this, &val)); \
                     builder_.AddElement(field_value.offset, val); \
                   } \
                 } else { \
                   CTYPE val, valdef; \
-                  ECHECK(atot(field_value.constant.c_str(), *this, &val)); \
-                  ECHECK(atot(field->value.constant.c_str(), *this, &valdef)); \
+                  ECHECK(atot(field_value.constant, *this, &val)); \
+                  ECHECK(atot(field->value.constant, *this, &valdef)); \
                   builder_.AddElement(field_value.offset, val, valdef); \
                 } \
               } \
@@ -1682,11 +1851,11 @@ CheckedError Parser::ParseTable(const StructDef& struct_def, std::string* value,
                 /* Special case for fields that use 64-bit addressing */ \
                 if(field->offset64) { \
                   Offset64<void> offset; \
-                  ECHECK(atot(field_value.constant.c_str(), *this, &offset)); \
+                  ECHECK(atot(field_value.constant, *this, &offset)); \
                   builder_.AddOffset(field_value.offset, offset); \
                 } else { \
                   CTYPE val; \
-                  ECHECK(atot(field_value.constant.c_str(), *this, &val)); \
+                  ECHECK(atot(field_value.constant, *this, &val)); \
                   builder_.AddOffset(field_value.offset, val); \
                 } \
               } \
@@ -1743,7 +1912,7 @@ CheckedError Parser::ParseAlignAttribute(const std::string& align_constant,
                                          size_t min_align, size_t* align) {
   // Use uint8_t to avoid problems with size_t==`unsigned long` on LP64.
   uint8_t align_value;
-  if (StringToNumber(align_constant.c_str(), &align_value) &&
+  if (StringToNumber(align_constant, &align_value) &&
       VerifyAlignmentRequirements(static_cast<size_t>(align_value),
                                   min_align)) {
     *align = align_value;
@@ -1799,7 +1968,7 @@ CheckedError Parser::ParseVector(const Type& vector_type, uoffset_t* ovalue,
           if (IsStruct(val.type)) SerializeStruct(*val.type.struct_def, val); \
           else { \
              CTYPE elem; \
-             ECHECK(atot(val.constant.c_str(), *this, &elem)); \
+             ECHECK(atot(val.constant, *this, &elem)); \
              builder_.PushElement(elem); \
           } \
           break;
@@ -1840,40 +2009,99 @@ CheckedError Parser::ParseVector(const Type& vector_type, uoffset_t* ovalue,
     if (type.struct_def->fixed) {
       const voffset_t offset = key->value.offset;
       const size_t struct_size = type.struct_def->bytesize;
-      auto v =
-          reinterpret_cast<VectorOfAny*>(builder_.GetCurrentBufferPointer());
-      SimpleQsort<uint8_t>(
-          v->Data(), v->Data() + v->size() * type.struct_def->bytesize,
-          type.struct_def->bytesize,
-          [offset, key](const uint8_t* a, const uint8_t* b) -> bool {
-            return CompareSerializedScalars(a + offset, b + offset, *key);
+      uint8_t* const builder_data = builder_.GetCurrentBufferPointer();
+      const size_t builder_size = builder_.GetSize();
+      const bounded::BufferView builder_view(builder_data, builder_size);
+      size_t vector_offset = 0;
+      uoffset_t encoded_count = 0;
+      if (!builder_view.OffsetOf(reinterpret_cast<const uint8_t*>(builder_data),
+                                 sizeof(uoffset_t), vector_offset) ||
+          !builder_view.Read(vector_offset, encoded_count)) {
+        return Error("invalid struct vector size while sorting");
+      }
+      const size_t struct_count = static_cast<size_t>(encoded_count);
+      if (!struct_size || vector_offset > builder_size - sizeof(uoffset_t)) {
+        return Error("invalid struct vector size while sorting");
+      }
+      const size_t data_offset = vector_offset + sizeof(uoffset_t);
+      if (data_offset > builder_size ||
+          struct_count > (builder_size - data_offset) / struct_size) {
+        return Error("invalid struct vector size while sorting");
+      }
+      const size_t data_size = struct_count * struct_size;
+      if (data_size >
+          static_cast<size_t>((std::numeric_limits<ptrdiff_t>::max)())) {
+        return Error("invalid struct vector size while sorting");
+      }
+      const size_t scalar_size = SizeOf(key->value.type.base_type);
+      if (offset > struct_size || scalar_size > struct_size - offset)
+        return Error("invalid key field offset while sorting");
+      uint8_t* struct_data = nullptr;
+      if (!bounded::MutableBufferView(builder_data, builder_size)
+               .GetSpan(data_offset, data_size, struct_data)) {
+        return Error("invalid struct vector size while sorting");
+      }
+      SimpleQsort(
+          0, data_size, struct_size,
+          [offset, key, struct_data](size_t a, size_t b) -> bool {
+            const auto* a_field =
+                std::next(struct_data, static_cast<ptrdiff_t>(a + offset));
+            const auto* b_field =
+                std::next(struct_data, static_cast<ptrdiff_t>(b + offset));
+            return CompareSerializedScalars(a_field, b_field, *key);
           },
-          [struct_size](uint8_t* a, uint8_t* b) {
-            // FIXME: faster?
+          [struct_size, struct_data](size_t a, size_t b) {
             for (size_t i = 0; i < struct_size; i++) {
-              std::swap(a[i], b[i]);
+              std::swap(*std::next(struct_data, static_cast<ptrdiff_t>(a + i)),
+                        *std::next(struct_data, static_cast<ptrdiff_t>(b + i)));
             }
           });
     } else {
-      auto v = reinterpret_cast<Vector<Offset<Table>>*>(
-          builder_.GetCurrentBufferPointer());
-      // Here also can't use std::sort. We do have an iterator type for it,
-      // but it is non-standard as it will dereference the offsets, and thus
-      // can't be used to swap elements.
-      if (key->value.type.base_type == BASE_TYPE_STRING) {
-        SimpleQsort<Offset<Table>>(
-            v->data(), v->data() + v->size(), 1,
-            [key](const Offset<Table>* _a, const Offset<Table>* _b) -> bool {
-              return CompareTablesByStringKey(_a, _b, *key);
-            },
-            SwapSerializedTables);
-      } else {
-        SimpleQsort<Offset<Table>>(
-            v->data(), v->data() + v->size(), 1,
-            [key](const Offset<Table>* _a, const Offset<Table>* _b) -> bool {
-              return CompareTablesByScalarKey(_a, _b, *key);
-            },
-            SwapSerializedTables);
+      uint8_t* const builder_data = builder_.GetCurrentBufferPointer();
+      const size_t builder_size = builder_.GetSize();
+      const bounded::BufferView builder_view(builder_data, builder_size);
+      bounded::OffsetVectorView<bounded::TableView> tables;
+      if (!bounded::OffsetVectorView<bounded::TableView>::Create(builder_view,
+                                                                 0, tables)) {
+        return Error("invalid table vector while sorting");
+      }
+      const bounded::MutableBufferView mutable_builder(builder_data,
+                                                       builder_size);
+      std::vector<BoundedTableSortEntry> entries;
+      entries.reserve(tables.size());
+      for (size_t i = 0; i < tables.size(); ++i) {
+        bounded::TableView table;
+        size_t target_offset = 0;
+        BoundedTableSortEntry entry;
+        if (!tables.Get(i, table) ||
+            !tables.GetTargetOffset(i, target_offset) ||
+            !CreateBoundedTableSortEntry(table, target_offset, builder_view,
+                                         *key, entry)) {
+          return Error("invalid table key while sorting");
+        }
+        entries.push_back(entry);
+      }
+      SimpleQsort(
+          0, entries.size(), 1,
+          [&entries, key](size_t a, size_t b) {
+            return CompareBoundedTableSortEntries(entries.at(a), entries.at(b),
+                                                  *key);
+          },
+          [&entries](size_t a, size_t b) {
+            std::swap(entries.at(a), entries.at(b));
+          });
+      const size_t max_relative =
+          static_cast<size_t>((std::numeric_limits<uoffset_t>::max)());
+      for (size_t i = 0; i < entries.size(); ++i) {
+        size_t location = 0;
+        if (!tables.GetOffsetLocation(i, location) ||
+            entries.at(i).target_offset <= location ||
+            entries.at(i).target_offset - location > max_relative ||
+            !mutable_builder.Write(
+                location, static_cast<uoffset_t>(entries.at(i).target_offset -
+                                                 location))) {
+          return Error("invalid table vector while sorting");
+        }
       }
     }
   }
@@ -1910,7 +2138,7 @@ CheckedError Parser::ParseArray(Value& array) {
             SerializeStruct(builder, *val.type.struct_def, val); \
           } else { \
             CTYPE elem; \
-            ECHECK(atot(val.constant.c_str(), *this, &elem)); \
+            ECHECK(atot(val.constant, *this, &elem)); \
             builder.PushElement(elem); \
           } \
         break;
@@ -1941,7 +2169,14 @@ CheckedError Parser::ParseNestedFlatbuffer(Value& val, FieldDef* field,
   } else {
     auto cursor_at_value_begin = cursor_;
     ECHECK(SkipAnyJsonValue());
-    std::string substring(cursor_at_value_begin - 1, cursor_ - 1);
+    const auto substring_begin = std::prev(cursor_at_value_begin);
+    const auto substring_end = std::prev(cursor_);
+    const auto substring_distance =
+        std::distance(substring_begin, substring_end);
+    if (substring_distance < 0)
+      return Error("invalid nested JSON source range");
+    const auto substring_size = static_cast<size_t>(substring_distance);
+    std::string substring(substring_begin, substring_size);
 
     // Create and initialize new parser
     Parser nested_parser;
@@ -2039,38 +2274,38 @@ CheckedError Parser::ParseHash(Value& e, FieldDef* field) {
   Value* hash_name = field->attributes.Lookup("hash");
   switch (e.type.base_type) {
     case BASE_TYPE_SHORT: {
-      auto hash = FindHashFunction16(hash_name->constant.c_str());
-      int16_t hashed_value = static_cast<int16_t>(hash(attribute_.c_str()));
+      auto hash = FindHashFunction16CString(hash_name->constant);
+      int16_t hashed_value = static_cast<int16_t>(hash(attribute_));
       e.constant = NumToString(hashed_value);
       break;
     }
     case BASE_TYPE_USHORT: {
-      auto hash = FindHashFunction16(hash_name->constant.c_str());
-      uint16_t hashed_value = hash(attribute_.c_str());
+      auto hash = FindHashFunction16CString(hash_name->constant);
+      uint16_t hashed_value = hash(attribute_);
       e.constant = NumToString(hashed_value);
       break;
     }
     case BASE_TYPE_INT: {
-      auto hash = FindHashFunction32(hash_name->constant.c_str());
-      int32_t hashed_value = static_cast<int32_t>(hash(attribute_.c_str()));
+      auto hash = FindHashFunction32CString(hash_name->constant);
+      int32_t hashed_value = static_cast<int32_t>(hash(attribute_));
       e.constant = NumToString(hashed_value);
       break;
     }
     case BASE_TYPE_UINT: {
-      auto hash = FindHashFunction32(hash_name->constant.c_str());
-      uint32_t hashed_value = hash(attribute_.c_str());
+      auto hash = FindHashFunction32CString(hash_name->constant);
+      uint32_t hashed_value = hash(attribute_);
       e.constant = NumToString(hashed_value);
       break;
     }
     case BASE_TYPE_LONG: {
-      auto hash = FindHashFunction64(hash_name->constant.c_str());
-      int64_t hashed_value = static_cast<int64_t>(hash(attribute_.c_str()));
+      auto hash = FindHashFunction64CString(hash_name->constant);
+      int64_t hashed_value = static_cast<int64_t>(hash(attribute_));
       e.constant = NumToString(hashed_value);
       break;
     }
     case BASE_TYPE_ULONG: {
-      auto hash = FindHashFunction64(hash_name->constant.c_str());
-      uint64_t hashed_value = hash(attribute_.c_str());
+      auto hash = FindHashFunction64CString(hash_name->constant);
+      uint64_t hashed_value = hash(attribute_);
       e.constant = NumToString(hashed_value);
       break;
     }
@@ -2103,7 +2338,7 @@ CheckedError Parser::ParseFunction(const std::string* name, Value& e) {
   EXPECT(')');
   // calculate with double precision
   double x, y = 0.0;
-  ECHECK(atot(e.constant.c_str(), *this, &x));
+  ECHECK(atot(e.constant, *this, &x));
   // clang-format off
   auto func_match = false;
   #define FLATBUFFERS_FN_DOUBLE(name, op) \
@@ -2292,7 +2527,7 @@ CheckedError Parser::ParseSingleValue(const std::string* name, Value& e,
     #define FLATBUFFERS_TD(ENUM, IDLTYPE, CTYPE, ...) \
       case BASE_TYPE_ ## ENUM: {\
           CTYPE val; \
-          ECHECK(atot(e.constant.c_str(), *this, &val)); \
+          ECHECK(atot(e.constant, *this, &val)); \
           SingleValueRepack(e, val); \
         break; }
     FLATBUFFERS_GEN_TYPES_SCALAR(FLATBUFFERS_TD)
@@ -2389,10 +2624,10 @@ EnumVal* EnumDef::FindByValue(const std::string& constant) const {
   auto done = false;
   if (IsUInt64()) {
     uint64_t u64;  // avoid reinterpret_cast of pointers
-    done = StringToNumber(constant.c_str(), &u64);
+    done = StringToNumber(constant, &u64);
     i64 = static_cast<int64_t>(u64);
   } else {
-    done = StringToNumber(constant.c_str(), &i64);
+    done = StringToNumber(constant, &i64);
   }
   FLATBUFFERS_ASSERT(done);
   if (!done) return nullptr;
@@ -2492,11 +2727,11 @@ struct EnumValBuilder {
     auto fit = false;
     if (enum_def.IsUInt64()) {
       uint64_t u64;
-      fit = StringToNumber(value.c_str(), &u64);
+      fit = StringToNumber(value, &u64);
       temp->value = static_cast<int64_t>(u64);  // well-defined since C++20.
     } else {
       int64_t i64;
-      fit = StringToNumber(value.c_str(), &i64);
+      fit = StringToNumber(value, &i64);
       temp->value = i64;
     }
     if (!fit) return parser.Error("enum value does not fit, \"" + value + "\"");
@@ -2729,7 +2964,7 @@ CheckedError Parser::StartStruct(const std::string& name, StructDef** dest) {
 CheckedError Parser::CheckClash(std::vector<FieldDef*>& fields,
                                 StructDef* struct_def, const char* suffix,
                                 BaseType basetype) {
-  auto len = strlen(suffix);
+  const auto len = std::char_traits<char>::length(suffix);
   for (auto it = fields.begin(); it != fields.end(); ++it) {
     auto& fname = (*it)->name;
     if (fname.length() > len &&
@@ -2932,7 +3167,7 @@ CheckedError Parser::ParseDecl(const char* filename) {
         // The FieldIndexToOffset(i) expects the voffset_t so `id` is limited by
         // this type.
         voffset_t id = 0;
-        const auto done = !atot(id_str.c_str(), *this, &id).Check();
+        const auto done = !atot(id_str, *this, &id).Check();
         if (!done)
           return Error("field id\'s must be non-negative number, field: " +
                        field.name + ", id: " + id_str);
@@ -3167,7 +3402,7 @@ CheckedError Parser::ParseProtoFields(StructDef* struct_def, bool isextend,
       while (!Is(';')) {
         if (token_ == kTokenIntegerConstant) {
           voffset_t attribute = 0;
-          bool done = StringToNumber(attribute_.c_str(), &attribute);
+          bool done = StringToNumber(attribute_, &attribute);
           if (!done)
             return Error("Protobuf has non positive number in reserved ids");
 
@@ -3283,12 +3518,12 @@ CheckedError Parser::ParseProtoFields(StructDef* struct_def, bool isextend,
           ECHECK(ParseProtoCurliesOrIdent());
           if (key == "default") {
             // Temp: skip non-numeric and non-boolean defaults (enums).
-            auto numeric = strpbrk(val.c_str(), "0123456789-+.");
+            const auto numeric = val.find_first_of("0123456789-+.");
             if (IsFloat(type.base_type) &&
                 (val == "inf" || val == "+inf" || val == "-inf")) {
               // Prefer to be explicit with +inf.
               field->value.constant = val == "inf" ? "+inf" : val;
-            } else if (IsScalar(type.base_type) && numeric == val.c_str()) {
+            } else if (IsScalar(type.base_type) && numeric == 0) {
               field->value.constant = val;
             } else if (val == "true") {
               field->value.constant = val;
@@ -3437,10 +3672,11 @@ CheckedError Parser::ParseTypeFromProtoType(Type* type) {
                                  {"string", BASE_TYPE_STRING, BASE_TYPE_NONE},
                                  {"bytes", BASE_TYPE_VECTOR, BASE_TYPE_UCHAR},
                                  {nullptr, BASE_TYPE_NONE, BASE_TYPE_NONE}};
-  for (auto tl = lookup; tl->proto_type; tl++) {
-    if (attribute_ == tl->proto_type) {
-      type->base_type = tl->fb_type;
-      type->element = tl->element;
+  for (const auto& tl : lookup) {
+    if (!tl.proto_type) break;
+    if (attribute_ == tl.proto_type) {
+      type->base_type = tl.fb_type;
+      type->element = tl.element;
       NEXT();
       return NoError();
     }
@@ -3488,7 +3724,7 @@ CheckedError Parser::SkipAnyJsonValue() {
 CheckedError Parser::ParseFlexBufferNumericConstant(
     flexbuffers::Builder* builder) {
   double d;
-  if (!StringToNumber(attribute_.c_str(), &d))
+  if (!StringToNumber(attribute_, &d))
     return Error("unexpected floating-point constant: " + attribute_);
   builder->Double(d);
   return NoError();
@@ -3531,12 +3767,12 @@ CheckedError Parser::ParseFlexBufferValue(flexbuffers::Builder* builder) {
       EXPECT(kTokenStringConstant);
       break;
     case kTokenIntegerConstant:
-      builder->Int(StringToInt(attribute_.c_str()));
+      builder->Int(StringToInt(attribute_));
       EXPECT(kTokenIntegerConstant);
       break;
     case kTokenFloatConstant: {
       double d;
-      StringToNumber(attribute_.c_str(), &d);
+      StringToNumber(attribute_, &d);
       builder->Double(d);
       EXPECT(kTokenFloatConstant);
       break;
@@ -3598,6 +3834,24 @@ bool Parser::Parse(const char* source, const char** include_paths,
   return r;
 }
 
+bool Parser::Parse(const std::string& source, const char** include_paths,
+                   const std::string& source_filename) {
+  const auto initial_depth = parse_depth_counter_;
+  (void)initial_depth;
+  bool r;
+
+  if (opts.use_flexbuffers) {
+    r = ParseFlexBuffer(source.c_str(), source_filename.c_str(),
+                        &flex_builder_);
+  } else {
+    r = !ParseRoot(source.c_str(), include_paths, source_filename.c_str(),
+                   &source, &source_filename)
+             .Check();
+  }
+  FLATBUFFERS_ASSERT(initial_depth == parse_depth_counter_);
+  return r;
+}
+
 bool Parser::ParseJson(const char* json, const char* json_filename) {
   const auto initial_depth = parse_depth_counter_;
   (void)initial_depth;
@@ -3626,7 +3880,15 @@ CheckedError Parser::StartParseFile(const char* source,
 
 CheckedError Parser::ParseRoot(const char* source, const char** include_paths,
                                const char* source_filename) {
-  ECHECK(DoParse(source, include_paths, source_filename, nullptr));
+  return ParseRoot(source, include_paths, source_filename, nullptr, nullptr);
+}
+
+CheckedError Parser::ParseRoot(const char* source, const char** include_paths,
+                               const char* source_filename,
+                               const std::string* source_contents,
+                               const std::string* source_filename_contents) {
+  ECHECK(DoParse(source, include_paths, source_filename, nullptr,
+                 source_contents, source_filename_contents));
 
   // Check that all types were defined.
   for (auto it = structs_.vec.begin(); it != structs_.vec.end();) {
@@ -3777,14 +4039,43 @@ CheckedError Parser::CheckPrivatelyLeakedFields(const Definition& def,
 CheckedError Parser::DoParse(const char* source, const char** include_paths,
                              const char* source_filename,
                              const char* include_filename) {
+  return DoParse(source, include_paths, source_filename, include_filename,
+                 nullptr);
+}
+
+CheckedError Parser::DoParse(const char* source, const char** include_paths,
+                             const char* source_filename,
+                             const char* include_filename,
+                             const std::string* source_contents) {
+  return DoParse(source, include_paths, source_filename, include_filename,
+                 source_contents, nullptr);
+}
+
+CheckedError Parser::DoParse(const char* source, const char** include_paths,
+                             const char* source_filename,
+                             const char* include_filename,
+                             const std::string* source_contents,
+                             const std::string* source_filename_contents) {
   uint64_t source_hash = 0;
   if (source_filename) {
     // If the file is in-memory, don't include its contents in the hash as we
     // won't be able to load them later.
-    if (FileExists(source_filename))
-      source_hash = HashFile(source_filename, source);
-    else
-      source_hash = HashFile(source_filename, nullptr);
+    if (FileExists(source_filename)) {
+      if (source_filename_contents && source_contents) {
+        source_hash = HashFile(*source_filename_contents, *source_contents);
+      } else if (source_filename_contents) {
+        source_hash = HashFileName(*source_filename_contents);
+        if (source && *source) source_hash ^= HashFnv1a<uint64_t>(source);
+      } else {
+        source_hash = source_contents
+                          ? HashFile(source_filename, *source_contents)
+                          : HashFile(source_filename, source);
+      }
+    } else {
+      source_hash = source_filename_contents
+                        ? HashFileName(*source_filename_contents)
+                        : HashFile(source_filename, nullptr);
+    }
 
     if (included_files_.find(source_hash) == included_files_.end()) {
       included_files_[source_hash] = include_filename ? include_filename : "";
@@ -3829,7 +4120,8 @@ CheckedError Parser::DoParse(const char* source, const char** include_paths,
       }
       if (filepath.empty() || !FileExists(filepath.c_str())) {
         // Look for the file in include_paths.
-        for (auto paths = include_paths; paths && *paths; paths++) {
+        for (auto paths = include_paths; paths && *paths;
+             paths = std::next(paths)) {
           filepath = flatbuffers::ConCatPathFileName(*paths, name);
           if (FileExists(filepath.c_str())) break;
         }
@@ -3845,13 +4137,13 @@ CheckedError Parser::DoParse(const char* source, const char** include_paths,
 
       std::string contents;
       bool file_loaded = LoadFile(filepath.c_str(), true, &contents);
-      if (included_files_.find(HashFile(filepath.c_str(), contents.c_str())) ==
+      if (included_files_.find(HashFile(filepath, contents)) ==
           included_files_.end()) {
         // We found an include file that we have not parsed yet.
         // Parse it.
         if (!file_loaded) return Error("unable to load include file: " + name);
         ECHECK(DoParse(contents.c_str(), include_paths, filepath.c_str(),
-                       name.c_str()));
+                       name.c_str(), &contents, &filepath));
         // We generally do not want to output code for any included files:
         if (!opts.generate_all) MarkGenerated();
         // Reset these just in case the included file had them, and the
@@ -3867,8 +4159,8 @@ CheckedError Parser::DoParse(const char* source, const char** include_paths,
         // This is recursive, but only go as deep as the number of include
         // statements.
         included_files_.erase(source_hash);
-        return DoParse(source, include_paths, source_filename,
-                       include_filename);
+        return DoParse(source, include_paths, source_filename, include_filename,
+                       source_contents, source_filename_contents);
       }
       EXPECT(';');
     } else {
@@ -4024,7 +4316,7 @@ static bool DeserializeAttributesCommon(
     if (kv->value()) {
       value->constant = kv->value()->str();
     }
-    if (attributes.Add(kv->key()->str(), value)) {
+    if (attributes.AddUnique(kv->key()->str(), value)) {
       delete value;
       return false;
     }
@@ -4124,53 +4416,153 @@ Offset<reflection::Object> StructDef::Serialize(FlatBufferBuilder* builder,
       static_cast<int>(bytesize), attr__, docs__, file__);
 }
 
+static bool ReadRequiredBoundedString(const bounded::TableView& table,
+                                      voffset_t field, std::string& output);
+static bool DeserializeAttributesBounded(SymbolTable<Value>& attributes,
+                                         Parser& parser,
+                                         const bounded::TableView& owner,
+                                         voffset_t field);
+static bool DeserializeDocBounded(std::vector<std::string>& doc,
+                                  const bounded::TableView& owner,
+                                  voffset_t field);
+
 bool StructDef::Deserialize(Parser& parser, const reflection::Object* object) {
-  if (!DeserializeAttributes(parser, object->attributes())) return false;
-  DeserializeDoc(doc_comment, object->documentation());
-  name = parser.UnqualifiedName(object->name()->str());
-  predecl = false;
-  sortbysize = attributes.Lookup("original_order") == nullptr && !fixed;
   const auto& of = *(object->fields());
   auto indexes = std::vector<uoffset_t>(of.size());
   for (uoffset_t i = 0; i < of.size(); i++) {
-  uint16_t field_id = of.Get(i)->id();
-  if (field_id >= of.size()) {
-    parser.error_ = "Field ID " + std::to_string(field_id) + 
-                    " exceeds field count " + std::to_string(of.size());
+    uint16_t field_id = of.Get(i)->id();
+    if (field_id >= of.size()) {
+      parser.error_ = "Field ID " + std::to_string(field_id) +
+                      " exceeds field count " + std::to_string(of.size());
+      return false;
+    }
+    indexes[field_id] = i;
+  }
+  return DeserializeWithFieldIndexes(parser, object, indexes, nullptr, nullptr);
+}
+
+bool StructDef::Deserialize(Parser& parser,
+                            const bounded::TableView& bounded_object) {
+  bounded::OffsetVectorView<bounded::TableView, uoffset_t> bounded_fields;
+  if (!bounded_object.GetTableVector(reflection::Object::VT_FIELDS,
+                                     bounded_fields)) {
     return false;
   }
-  indexes[field_id] = i;
+  auto indexes = std::vector<uoffset_t>(bounded_fields.size());
+  for (size_t i = 0; i < bounded_fields.size(); ++i) {
+    bounded::TableView field;
+    uint16_t field_id = 0;
+    if (!bounded_fields.Get(i, field) ||
+        !field.GetScalar(reflection::Field::VT_ID, uint16_t(0), field_id)) {
+      return false;
+    }
+    if (field_id >= bounded_fields.size()) {
+      parser.error_ = "Field ID " + std::to_string(field_id) +
+                      " exceeds field count " +
+                      std::to_string(bounded_fields.size());
+      return false;
+    }
+    indexes[field_id] = static_cast<uoffset_t>(i);
+  }
+  return DeserializeWithFieldIndexes(parser, nullptr, indexes, &bounded_fields,
+                                     &bounded_object);
 }
+
+bool StructDef::DeserializeWithFieldIndexes(
+    Parser& parser, const reflection::Object* object,
+    const std::vector<uoffset_t>& indexes,
+    const bounded::OffsetVectorView<bounded::TableView, uoffset_t>*
+        bounded_fields,
+    const bounded::TableView* bounded_object) {
+  if (bounded_object) {
+    parser.current_namespace_ = defined_namespace;
+    if (!DeserializeAttributesBounded(attributes, parser, *bounded_object,
+                                      reflection::Object::VT_ATTRIBUTES) ||
+        !DeserializeDocBounded(doc_comment, *bounded_object,
+                               reflection::Object::VT_DOCUMENTATION)) {
+      return false;
+    }
+  } else {
+    if (!DeserializeAttributes(parser, object->attributes())) return false;
+    DeserializeDoc(doc_comment, object->documentation());
+    name = parser.UnqualifiedName(object->name()->str());
+  }
+  predecl = false;
+  sortbysize = attributes.Lookup("original_order") == nullptr && !fixed;
+  const Vector<Offset<reflection::Field>>* legacy_fields =
+      object ? object->fields() : nullptr;
+  const size_t field_count = bounded_fields
+                                 ? bounded_fields->size()
+                                 : (legacy_fields ? legacy_fields->size() : 0);
+  if (indexes.size() != field_count) return false;
   size_t tmp_struct_size = 0;
   for (size_t i = 0; i < indexes.size(); i++) {
-    auto field = of.Get(indexes[i]);
+    const reflection::Field* field =
+        legacy_fields ? legacy_fields->Get(indexes[i]) : nullptr;
     auto field_def = new FieldDef();
-    if (!field_def->Deserialize(parser, field) ||
-        fields.Add(field_def->name, field_def)) {
+    bool field_deserialized = false;
+    if (bounded_fields) {
+      bounded::TableView bounded_field;
+      field_deserialized = bounded_fields->Get(indexes[i], bounded_field) &&
+                           field_def->Deserialize(parser, bounded_field);
+    } else {
+      field_deserialized = field_def->Deserialize(parser, field);
+    }
+    // SymbolTable::Add appends to its owning vector before reporting a
+    // duplicate name. Reject duplicates before transferring ownership, or a
+    // deletion here would leave a dangling pointer for SymbolTable's
+    // destructor. The duplicate-key check must also precede insertion for the
+    // same ownership reason.
+    if (!field_deserialized || (field_def->key && has_key) ||
+        fields.AddUnique(field_def->name, field_def)) {
       delete field_def;
       return false;
     }
-    if (field_def->key) {
-      if (has_key) {
-        // only one field may be set as key
-        delete field_def;
-        return false;
-      }
-      has_key = true;
-    }
+    if (field_def->key) has_key = true;
     if (fixed) {
       // Recompute padding since that's currently not serialized.
       auto size = InlineSize(field_def->value.type);
-      auto next_field =
-          i + 1 < indexes.size() ? of.Get(indexes[i + 1]) : nullptr;
+      uint16_t next_field_offset = 0;
+      bool has_next_field = i + 1 < indexes.size();
+      if (has_next_field && bounded_fields) {
+        bounded::TableView next_field;
+        if (!bounded_fields->Get(indexes[i + 1], next_field) ||
+            !next_field.GetScalar(reflection::Field::VT_OFFSET, uint16_t(0),
+                                  next_field_offset)) {
+          return false;
+        }
+      } else if (has_next_field) {
+        next_field_offset = legacy_fields->Get(indexes[i + 1])->offset();
+      }
+      if (size > (std::numeric_limits<size_t>::max)() - tmp_struct_size) {
+        return false;
+      }
       tmp_struct_size += size;
-      field_def->padding =
-          next_field ? (next_field->offset() - field_def->value.offset) - size
-                     : PaddingBytes(tmp_struct_size, minalign);
+      if (has_next_field) {
+        const size_t field_offset = field_def->value.offset;
+        if (next_field_offset < field_offset ||
+            static_cast<size_t>(next_field_offset) - field_offset < size) {
+          return false;
+        }
+        field_def->padding =
+            static_cast<size_t>(next_field_offset) - field_offset - size;
+      } else {
+        if (minalign == 0) return false;
+        field_def->padding = PaddingBytes(tmp_struct_size, minalign);
+      }
+      if (field_def->padding >
+          (std::numeric_limits<size_t>::max)() - tmp_struct_size) {
+        return false;
+      }
       tmp_struct_size += field_def->padding;
     }
   }
-  FLATBUFFERS_ASSERT(static_cast<int>(tmp_struct_size) == object->bytesize());
+  const int32_t serialized_bytesize =
+      bounded_object ? static_cast<int32_t>(bytesize) : object->bytesize();
+  if (serialized_bytesize < 0 ||
+      tmp_struct_size != static_cast<size_t>(serialized_bytesize)) {
+    return false;
+  }
   return true;
 }
 
@@ -4184,11 +4576,11 @@ Offset<reflection::Field> FieldDef::Serialize(FlatBufferBuilder* builder,
                     ? builder->CreateVectorOfStrings(doc_comment)
                     : 0;
   double d;
-  StringToNumber(value.constant.c_str(), &d);
+  StringToNumber(value.constant, &d);
   return reflection::CreateField(
       *builder, name__, type__, id, value.offset,
       // Is uint64>max(int64) tested?
-      IsInteger(value.type.base_type) ? StringToInt(value.constant.c_str()) : 0,
+      IsInteger(value.type.base_type) ? StringToInt(value.constant) : 0,
       // result may be platform-dependent if underlying is float (not double)
       IsFloat(value.type.base_type) ? d : 0.0, deprecated, IsRequired(), key,
       attr__, docs__, IsOptional(), static_cast<uint16_t>(padding), offset64);
@@ -4280,7 +4672,7 @@ bool ServiceDef::Deserialize(Parser& parser,
     for (uoffset_t i = 0; i < service->calls()->size(); ++i) {
       auto call = new RPCCall();
       if (!call->Deserialize(parser, service->calls()->Get(i)) ||
-          calls.Add(call->name, call)) {
+          calls.AddUnique(call->name, call)) {
         delete call;
         return false;
       }
@@ -4316,7 +4708,7 @@ bool EnumDef::Deserialize(Parser& parser, const reflection::Enum* _enum) {
   for (uoffset_t i = 0; i < _enum->values()->size(); ++i) {
     auto val = new EnumVal();
     if (!val->Deserialize(parser, _enum->values()->Get(i)) ||
-        vals.Add(val->name, val)) {
+        vals.AddUnique(val->name, val)) {
       delete val;
       return false;
     }
@@ -4378,10 +4770,20 @@ Offset<reflection::Type> Type::Serialize(FlatBufferBuilder* builder) const {
       static_cast<uint32_t>(element_size));
 }
 
+static bool IsValidSerializedBaseType(uint8_t value) {
+  return value <= BASE_TYPE_VECTOR64;
+}
+
 bool Type::Deserialize(const Parser& parser, const reflection::Type* type) {
   if (type == nullptr) return true;
-  base_type = static_cast<BaseType>(type->base_type());
-  element = static_cast<BaseType>(type->element());
+  const uint8_t raw_base_type = static_cast<uint8_t>(type->base_type());
+  const uint8_t raw_element = static_cast<uint8_t>(type->element());
+  if (!IsValidSerializedBaseType(raw_base_type) ||
+      !IsValidSerializedBaseType(raw_element)) {
+    return false;
+  }
+  base_type = static_cast<BaseType>(raw_base_type);
+  element = static_cast<BaseType>(raw_element);
   fixed_length = type->fixed_length();
   if (type->index() >= 0) {
     bool is_series = type->base_type() == reflection::Vector ||
@@ -4420,15 +4822,336 @@ bool Definition::DeserializeAttributes(
 /************************************************************************/
 /* DESERIALIZATION                                                      */
 /************************************************************************/
+static bool CopyBoundedString(const bounded::StringView& value,
+                              std::string& output) {
+  const char* data;
+  size_t length;
+  if (!value.GetSpan(data, length)) return false;
+  // FlatBuffers strings carry an explicit byte length. Match the generated
+  // accessor, which preserves embedded NUL bytes in std::string::str().
+  output.assign(data, length);
+  return true;
+}
+
+static bool ReadOptionalBoundedString(const bounded::TableView& table,
+                                      voffset_t field, std::string& output) {
+  bool present = false;
+  if (!table.HasField(field, present)) return false;
+  if (!present) {
+    output.clear();
+    return true;
+  }
+  bounded::StringView value;
+  return table.GetString(field, value) && CopyBoundedString(value, output);
+}
+
+static bool ReadRequiredBoundedString(const bounded::TableView& table,
+                                      voffset_t field, std::string& output) {
+  bounded::StringView value;
+  return table.GetString(field, value) && CopyBoundedString(value, output);
+}
+
+static bool DeserializeAttributesBounded(SymbolTable<Value>& attributes,
+                                         Parser& parser,
+                                         const bounded::TableView& owner,
+                                         voffset_t field) {
+  bool present = false;
+  if (!owner.HasField(field, present)) return false;
+  if (!present) return true;
+  bounded::OffsetVectorView<bounded::TableView, uoffset_t> attrs;
+  if (!owner.GetTableVector(field, attrs)) return false;
+  for (size_t index = 0; index < attrs.size(); ++index) {
+    bounded::TableView key_value;
+    std::string key;
+    bool value_present = false;
+    std::string constant;
+    if (!attrs.Get(index, key_value) ||
+        !ReadRequiredBoundedString(key_value, reflection::KeyValue::VT_KEY,
+                                   key) ||
+        !key_value.HasField(reflection::KeyValue::VT_VALUE, value_present)) {
+      return false;
+    }
+    if (value_present &&
+        !ReadRequiredBoundedString(key_value, reflection::KeyValue::VT_VALUE,
+                                   constant)) {
+      return false;
+    }
+    auto value = new Value();
+    if (value_present) value->constant = std::move(constant);
+    if (attributes.AddUnique(key, value)) {
+      delete value;
+      return false;
+    }
+    parser.known_attributes_[key];
+  }
+  return true;
+}
+
+static bool DeserializeDocBounded(std::vector<std::string>& doc,
+                                  const bounded::TableView& owner,
+                                  voffset_t field) {
+  bool present = false;
+  if (!owner.HasField(field, present)) return false;
+  if (!present) return true;
+  bounded::OffsetVectorView<bounded::StringView, uoffset_t> comments;
+  if (!owner.GetStringVector(field, comments)) return false;
+  for (size_t index = 0; index < comments.size(); ++index) {
+    bounded::StringView comment;
+    std::string text;
+    if (!comments.Get(index, comment) || !CopyBoundedString(comment, text))
+      return false;
+    doc.push_back(std::move(text));
+  }
+  return true;
+}
+
+bool EnumVal::Deserialize(Parser& parser,
+                          const bounded::TableView& bounded_value) {
+  if (!ReadRequiredBoundedString(bounded_value, reflection::EnumVal::VT_NAME,
+                                 name) ||
+      !bounded_value.GetScalar(reflection::EnumVal::VT_VALUE, int64_t(0),
+                               value)) {
+    return false;
+  }
+  bounded::TableView bounded_type;
+  if (!bounded_value.GetTable(reflection::EnumVal::VT_UNION_TYPE,
+                              bounded_type) ||
+      !union_type.Deserialize(parser, bounded_type) ||
+      !DeserializeAttributesBounded(attributes, parser, bounded_value,
+                                    reflection::EnumVal::VT_ATTRIBUTES)) {
+    return false;
+  }
+  return DeserializeDocBounded(doc_comment, bounded_value,
+                               reflection::EnumVal::VT_DOCUMENTATION);
+}
+
+bool EnumDef::Deserialize(Parser& parser,
+                          const bounded::TableView& bounded_enum) {
+  std::string qualified_name;
+  if (!ReadRequiredBoundedString(bounded_enum, reflection::Enum::VT_NAME,
+                                 qualified_name)) {
+    return false;
+  }
+  name = parser.UnqualifiedName(qualified_name);
+  parser.current_namespace_ = defined_namespace;
+
+  bounded::OffsetVectorView<bounded::TableView, uoffset_t> values;
+  if (!bounded_enum.GetTableVector(reflection::Enum::VT_VALUES, values)) {
+    return false;
+  }
+  for (size_t value_index = 0; value_index < values.size(); ++value_index) {
+    bounded::TableView bounded_value;
+    auto val = new EnumVal();
+    if (!values.Get(value_index, bounded_value) ||
+        !val->Deserialize(parser, bounded_value) ||
+        vals.AddUnique(val->name, val)) {
+      delete val;
+      return false;
+    }
+  }
+
+  uint8_t union_value = 0;
+  bounded::TableView bounded_underlying_type;
+  if (!bounded_enum.GetScalar(reflection::Enum::VT_IS_UNION, uint8_t(0),
+                              union_value) ||
+      !bounded_enum.GetTable(reflection::Enum::VT_UNDERLYING_TYPE,
+                             bounded_underlying_type) ||
+      !underlying_type.Deserialize(parser, bounded_underlying_type) ||
+      !DeserializeAttributesBounded(attributes, parser, bounded_enum,
+                                    reflection::Enum::VT_ATTRIBUTES)) {
+    return false;
+  }
+  is_union = union_value != 0;
+  return DeserializeDocBounded(doc_comment, bounded_enum,
+                               reflection::Enum::VT_DOCUMENTATION);
+}
+
+bool Type::Deserialize(const Parser& parser, const bounded::TableView& type) {
+  uint8_t raw_base_type = 0;
+  uint8_t raw_element = 0;
+  int32_t type_index = -1;
+  uint16_t raw_fixed_length = 0;
+  if (!type.GetScalar(reflection::Type::VT_BASE_TYPE, uint8_t(0),
+                      raw_base_type) ||
+      !type.GetScalar(reflection::Type::VT_ELEMENT, uint8_t(0), raw_element) ||
+      !type.GetScalar(reflection::Type::VT_INDEX, int32_t(-1), type_index) ||
+      !type.GetScalar(reflection::Type::VT_FIXED_LENGTH, uint16_t(0),
+                      raw_fixed_length)) {
+    return false;
+  }
+  if (!IsValidSerializedBaseType(raw_base_type) ||
+      !IsValidSerializedBaseType(raw_element)) {
+    return false;
+  }
+  this->base_type = static_cast<BaseType>(raw_base_type);
+  this->element = static_cast<BaseType>(raw_element);
+  this->fixed_length = raw_fixed_length;
+  if (type_index >= 0) {
+    const bool is_series = raw_base_type == reflection::Vector ||
+                           raw_base_type == reflection::Array;
+    if (raw_base_type == reflection::Obj ||
+        (is_series && raw_element == reflection::Obj)) {
+      if (static_cast<size_t>(type_index) >= parser.structs_.vec.size())
+        return false;
+      struct_def = parser.structs_.vec[static_cast<size_t>(type_index)];
+      struct_def->refcount++;
+    } else {
+      if (static_cast<size_t>(type_index) >= parser.enums_.vec.size())
+        return false;
+      enum_def = parser.enums_.vec[static_cast<size_t>(type_index)];
+    }
+  }
+  return true;
+}
+
+bool FieldDef::Deserialize(Parser& parser,
+                           const bounded::TableView& bounded_field) {
+  if (!ReadRequiredBoundedString(bounded_field, reflection::Field::VT_NAME,
+                                 name)) {
+    return false;
+  }
+  defined_namespace = parser.current_namespace_;
+  bounded::TableView bounded_type;
+  if (!bounded_field.GetTable(reflection::Field::VT_TYPE, bounded_type) ||
+      !value.type.Deserialize(parser, bounded_type)) {
+    return false;
+  }
+
+  uint16_t offset = 0;
+  int64_t default_integer = 0;
+  double default_real = 0.0;
+  uint8_t required = 0;
+  uint8_t optional = 0;
+  uint8_t key_value = 0;
+  uint16_t field_padding = 0;
+  uint8_t offset64_value = 0;
+  if (!bounded_field.GetScalar(reflection::Field::VT_OFFSET, uint16_t(0),
+                               offset) ||
+      !bounded_field.GetScalar(reflection::Field::VT_DEFAULT_INTEGER,
+                               int64_t(0), default_integer) ||
+      !bounded_field.GetScalar(reflection::Field::VT_DEFAULT_REAL, 0.0,
+                               default_real) ||
+      !bounded_field.GetScalar(reflection::Field::VT_REQUIRED, uint8_t(0),
+                               required) ||
+      !bounded_field.GetScalar(reflection::Field::VT_OPTIONAL, uint8_t(0),
+                               optional) ||
+      !bounded_field.GetScalar(reflection::Field::VT_KEY, uint8_t(0),
+                               key_value) ||
+      !bounded_field.GetScalar(reflection::Field::VT_PADDING, uint16_t(0),
+                               field_padding) ||
+      !bounded_field.GetScalar(reflection::Field::VT_OFFSET64, uint8_t(0),
+                               offset64_value)) {
+    return false;
+  }
+  value.offset = offset;
+  if (IsInteger(value.type.base_type)) {
+    value.constant = NumToString(default_integer);
+  } else if (IsFloat(value.type.base_type)) {
+    value.constant = FloatToString(default_real, 17);
+  }
+  presence = FieldDef::MakeFieldPresence(optional != 0, required != 0);
+  padding = field_padding;
+  key = key_value != 0;
+  offset64 = offset64_value != 0;
+  if (!DeserializeAttributesBounded(attributes, parser, bounded_field,
+                                    reflection::Field::VT_ATTRIBUTES)) {
+    return false;
+  }
+  if (attributes.Lookup("flexbuffer")) {
+    flexbuffer = true;
+    parser.uses_flexbuffers_ = true;
+    if (value.type.base_type != BASE_TYPE_VECTOR ||
+        value.type.element != BASE_TYPE_UCHAR) {
+      return false;
+    }
+  }
+  if (auto nested = attributes.Lookup("nested_flatbuffer")) {
+    auto nested_qualified_name =
+        parser.current_namespace_->GetFullyQualifiedName(nested->constant);
+    nested_flatbuffer = parser.LookupStruct(nested_qualified_name);
+    if (!nested_flatbuffer) return false;
+  }
+  shared = attributes.Lookup("shared") != nullptr;
+  return DeserializeDocBounded(doc_comment, bounded_field,
+                               reflection::Field::VT_DOCUMENTATION);
+}
+
+bool RPCCall::DeserializeBounded(Parser& parser,
+                                 const bounded::TableView& bounded_call) {
+  bounded::TableView request_view;
+  bounded::TableView response_view;
+  std::string request_name;
+  std::string response_name;
+  if (!ReadRequiredBoundedString(bounded_call, reflection::RPCCall::VT_NAME,
+                                 name) ||
+      !bounded_call.GetTable(reflection::RPCCall::VT_REQUEST, request_view) ||
+      !ReadRequiredBoundedString(request_view, reflection::Object::VT_NAME,
+                                 request_name) ||
+      !bounded_call.GetTable(reflection::RPCCall::VT_RESPONSE, response_view) ||
+      !ReadRequiredBoundedString(response_view, reflection::Object::VT_NAME,
+                                 response_name)) {
+    return false;
+  }
+  request = parser.structs_.Lookup(request_name);
+  response = parser.structs_.Lookup(response_name);
+  return request && response &&
+         DeserializeAttributesBounded(attributes, parser, bounded_call,
+                                      reflection::RPCCall::VT_ATTRIBUTES) &&
+         DeserializeDocBounded(doc_comment, bounded_call,
+                               reflection::RPCCall::VT_DOCUMENTATION);
+}
+
+bool ServiceDef::DeserializeBounded(Parser& parser,
+                                    const bounded::TableView& bounded_service) {
+  std::string qualified_name;
+  if (!ReadRequiredBoundedString(bounded_service, reflection::Service::VT_NAME,
+                                 qualified_name)) {
+    return false;
+  }
+  name = parser.UnqualifiedName(qualified_name);
+
+  bool calls_present = false;
+  if (!bounded_service.HasField(reflection::Service::VT_CALLS, calls_present)) {
+    return false;
+  }
+  if (calls_present) {
+    bounded::OffsetVectorView<bounded::TableView, uoffset_t> bounded_calls;
+    if (!bounded_service.GetTableVector(reflection::Service::VT_CALLS,
+                                        bounded_calls)) {
+      return false;
+    }
+    for (size_t index = 0; index < bounded_calls.size(); ++index) {
+      bounded::TableView bounded_call;
+      auto call = new RPCCall();
+      if (!bounded_calls.Get(index, bounded_call) ||
+          !call->DeserializeBounded(parser, bounded_call) ||
+          calls.AddUnique(call->name, call)) {
+        delete call;
+        return false;
+      }
+    }
+  }
+  return DeserializeAttributesBounded(attributes, parser, bounded_service,
+                                      reflection::Service::VT_ATTRIBUTES) &&
+         DeserializeDocBounded(doc_comment, bounded_service,
+                               reflection::Service::VT_DOCUMENTATION);
+}
+
 bool Parser::Deserialize(const uint8_t* buf, const size_t size) {
+  if (!buf || size < FLATBUFFERS_MIN_BUFFER_SIZE) return false;
   flatbuffers::Verifier verifier(reinterpret_cast<const uint8_t*>(buf), size);
   bool size_prefixed = false;
-  if (!reflection::SchemaBufferHasIdentifier(buf)) {
-    if (!flatbuffers::BufferHasIdentifier(buf, reflection::SchemaIdentifier(),
-                                          true))
+  const bounded::BufferView serialized(buf, size);
+  const bounded::BufferView schema_identifier(
+      reinterpret_cast<const uint8_t*>(reflection::SchemaIdentifier()),
+      kFileIdentifierLength);
+  if (!serialized.EqualBytes(sizeof(uoffset_t), schema_identifier, 0,
+                             kFileIdentifierLength)) {
+    if (!serialized.EqualBytes(2 * sizeof(uoffset_t), schema_identifier, 0,
+                               kFileIdentifierLength)) {
       return false;
-    else
-      size_prefixed = true;
+    }
+    size_prefixed = true;
   }
   const bool verified =
       size_prefixed ? reflection::VerifySizePrefixedSchemaBuffer(verifier)
@@ -4436,72 +5159,270 @@ bool Parser::Deserialize(const uint8_t* buf, const size_t size) {
   if (!verified) {
     return false;
   }
-  auto schema = size_prefixed ? reflection::GetSizePrefixedSchema(buf)
-                              : reflection::GetSchema(buf);
-  return Deserialize(schema);
+  // The verifier has validated the schema graph. Carry the caller-provided
+  // extent through root resolution before entering the legacy generated view.
+  // For size-prefixed buffers, preserve the historical behavior of using the
+  // full supplied extent after the prefix; the verifier only requires that the
+  // declared prefix fit within that extent.
+  bounded::BufferView schema_buffer = serialized;
+  if (size_prefixed &&
+      !serialized.Subview(sizeof(uoffset_t), size - sizeof(uoffset_t),
+                          schema_buffer)) {
+    return false;
+  }
+  bounded::TableView schema_root;
+  if (!schema_buffer.GetRoot(schema_root)) return false;
+  std::string file_identifier;
+  std::string file_extension;
+  uint64_t advanced_features = 0;
+  if (!ReadOptionalBoundedString(schema_root, reflection::Schema::VT_FILE_IDENT,
+                                 file_identifier) ||
+      !ReadOptionalBoundedString(schema_root, reflection::Schema::VT_FILE_EXT,
+                                 file_extension) ||
+      !schema_root.GetScalar(reflection::Schema::VT_ADVANCED_FEATURES,
+                             uint64_t(0), advanced_features)) {
+    return false;
+  }
+  size_t schema_offset;
+  const uint8_t* schema_address;
+  if (!schema_root.GetTableOffset(schema_offset) ||
+      !schema_buffer.GetSpan(schema_offset, sizeof(soffset_t),
+                             schema_address)) {
+    return false;
+  }
+  file_identifier_ = std::move(file_identifier);
+  file_extension_ = std::move(file_extension);
+  advanced_features_ =
+      static_cast<reflection::AdvancedFeatures>(advanced_features);
+  return DeserializeSchema(
+      reinterpret_cast<const reflection::Schema*>(schema_address),
+      &schema_root);
 }
 
 bool Parser::Deserialize(const reflection::Schema* schema) {
-  file_identifier_ = schema->file_ident() ? schema->file_ident()->str() : "";
-  file_extension_ = schema->file_ext() ? schema->file_ext()->str() : "";
+  return DeserializeSchema(schema, nullptr);
+}
+
+bool Parser::DeserializeSchema(const reflection::Schema* schema,
+                               const bounded::TableView* bounded_schema_root) {
+  if (!bounded_schema_root) {
+    file_identifier_ = schema->file_ident() ? schema->file_ident()->str() : "";
+    file_extension_ = schema->file_ext() ? schema->file_ext()->str() : "";
+  }
   std::map<std::string, Namespace*> namespaces_index;
 
-  // Create defs without deserializing so references from fields to structs and
-  // enums can be resolved.
-  for (auto it = schema->objects()->begin(); it != schema->objects()->end();
-       ++it) {
-    auto struct_def = new StructDef();
-    struct_def->bytesize = it->bytesize();
-    struct_def->fixed = it->is_struct();
-    struct_def->minalign = it->minalign();
-    if (structs_.Add(it->name()->str(), struct_def)) {
-      delete struct_def;
+  // Create defs without deserializing so references from fields and enums can
+  // be resolved. Use the bounded root vectors whenever the buffer extent is
+  // available; the pointer overload retains its generated-view behavior.
+  if (bounded_schema_root) {
+    bounded::OffsetVectorView<bounded::TableView, uoffset_t> objects;
+    if (!bounded_schema_root->GetTableVector(reflection::Schema::VT_OBJECTS,
+                                             objects)) {
       return false;
     }
-    auto type = new Type(BASE_TYPE_STRUCT, struct_def, nullptr);
-    if (types_.Add(it->name()->str(), type)) {
-      delete type;
+    for (size_t index = 0; index < objects.size(); ++index) {
+      bounded::TableView object;
+      std::string qualified_name;
+      uint8_t is_struct = 0;
+      int32_t minalign = 0;
+      int32_t bytesize = 0;
+      if (!objects.Get(index, object) ||
+          !ReadRequiredBoundedString(object, reflection::Object::VT_NAME,
+                                     qualified_name) ||
+          !object.GetScalar(reflection::Object::VT_IS_STRUCT, uint8_t(0),
+                            is_struct) ||
+          !object.GetScalar(reflection::Object::VT_MINALIGN, int32_t(0),
+                            minalign) ||
+          !object.GetScalar(reflection::Object::VT_BYTESIZE, int32_t(0),
+                            bytesize) ||
+          minalign < 0 || bytesize < 0 || (is_struct != 0 && minalign == 0)) {
+        return false;
+      }
+      auto struct_def = new StructDef();
+      struct_def->bytesize = bytesize;
+      struct_def->fixed = is_struct != 0;
+      struct_def->minalign = minalign;
+      struct_def->defined_namespace =
+          GetNamespace(qualified_name, namespaces_, namespaces_index);
+      const size_t name_separator = qualified_name.rfind('.');
+      struct_def->name = name_separator == std::string::npos
+                             ? qualified_name
+                             : qualified_name.substr(name_separator + 1);
+      if (structs_.AddUnique(qualified_name, struct_def)) {
+        delete struct_def;
+        return false;
+      }
+      auto type = new Type(BASE_TYPE_STRUCT, struct_def, nullptr);
+      if (types_.AddUnique(qualified_name, type)) {
+        delete type;
+        return false;
+      }
+    }
+
+    bounded::OffsetVectorView<bounded::TableView, uoffset_t> enums;
+    if (!bounded_schema_root->GetTableVector(reflection::Schema::VT_ENUMS,
+                                             enums)) {
       return false;
     }
-  }
-  for (auto it = schema->enums()->begin(); it != schema->enums()->end(); ++it) {
-    auto enum_def = new EnumDef();
-    if (enums_.Add(it->name()->str(), enum_def)) {
-      delete enum_def;
-      return false;
+    for (size_t index = 0; index < enums.size(); ++index) {
+      bounded::TableView enum_table;
+      std::string qualified_name;
+      if (!enums.Get(index, enum_table) ||
+          !ReadRequiredBoundedString(enum_table, reflection::Enum::VT_NAME,
+                                     qualified_name)) {
+        return false;
+      }
+      auto enum_def = new EnumDef();
+      enum_def->defined_namespace =
+          GetNamespace(qualified_name, namespaces_, namespaces_index);
+      if (enums_.AddUnique(qualified_name, enum_def)) {
+        delete enum_def;
+        return false;
+      }
+      auto type = new Type(BASE_TYPE_UNION, nullptr, enum_def);
+      if (types_.AddUnique(qualified_name, type)) {
+        delete type;
+        return false;
+      }
     }
-    auto type = new Type(BASE_TYPE_UNION, nullptr, enum_def);
-    if (types_.Add(it->name()->str(), type)) {
-      delete type;
-      return false;
+  } else {
+    for (auto it = schema->objects()->begin(); it != schema->objects()->end();
+         ++it) {
+      if (it->minalign() < 0 || it->bytesize() < 0 ||
+          (it->is_struct() && it->minalign() == 0)) {
+        return false;
+      }
+      auto struct_def = new StructDef();
+      struct_def->bytesize = static_cast<size_t>(it->bytesize());
+      struct_def->fixed = it->is_struct();
+      struct_def->minalign = it->minalign();
+      if (structs_.AddUnique(it->name()->str(), struct_def)) {
+        delete struct_def;
+        return false;
+      }
+      auto type = new Type(BASE_TYPE_STRUCT, struct_def, nullptr);
+      if (types_.AddUnique(it->name()->str(), type)) {
+        delete type;
+        return false;
+      }
+    }
+    for (auto it = schema->enums()->begin(); it != schema->enums()->end();
+         ++it) {
+      auto enum_def = new EnumDef();
+      if (enums_.AddUnique(it->name()->str(), enum_def)) {
+        delete enum_def;
+        return false;
+      }
+      auto type = new Type(BASE_TYPE_UNION, nullptr, enum_def);
+      if (types_.AddUnique(it->name()->str(), type)) {
+        delete type;
+        return false;
+      }
     }
   }
 
   // Now fields can refer to structs and enums by index.
-  for (auto it = schema->objects()->begin(); it != schema->objects()->end();
-       ++it) {
-    std::string qualified_name = it->name()->str();
-    auto struct_def = structs_.Lookup(qualified_name);
-    struct_def->defined_namespace =
-        GetNamespace(qualified_name, namespaces_, namespaces_index);
-    if (!struct_def->Deserialize(*this, *it)) {
+  if (bounded_schema_root) {
+    bounded::OffsetVectorView<bounded::TableView, uoffset_t> objects;
+    bool root_table_present = false;
+    size_t root_table_offset = 0;
+    if (!bounded_schema_root->GetTableVector(reflection::Schema::VT_OBJECTS,
+                                             objects) ||
+        objects.size() != structs_.vec.size() ||
+        !bounded_schema_root->HasField(reflection::Schema::VT_ROOT_TABLE,
+                                       root_table_present)) {
       return false;
     }
-    if (schema->root_table() == *it) {
-      root_struct_def_ = struct_def;
+    if (root_table_present) {
+      bounded::TableView root_table;
+      if (!bounded_schema_root->GetTable(reflection::Schema::VT_ROOT_TABLE,
+                                         root_table) ||
+          !root_table.GetTableOffset(root_table_offset)) {
+        return false;
+      }
     }
-  }
-  for (auto it = schema->enums()->begin(); it != schema->enums()->end(); ++it) {
-    std::string qualified_name = it->name()->str();
-    auto enum_def = enums_.Lookup(qualified_name);
-    enum_def->defined_namespace =
-        GetNamespace(qualified_name, namespaces_, namespaces_index);
-    if (!enum_def->Deserialize(*this, *it)) {
+    for (size_t index = 0; index < objects.size(); ++index) {
+      bounded::TableView object_view;
+      size_t object_offset = 0;
+      if (!objects.Get(index, object_view) ||
+          !object_view.GetTableOffset(object_offset) ||
+          index >= structs_.vec.size()) {
+        return false;
+      }
+      auto struct_def = structs_.vec[index];
+      if (!struct_def || !struct_def->Deserialize(*this, object_view)) {
+        return false;
+      }
+      if (root_table_present && object_offset == root_table_offset) {
+        root_struct_def_ = struct_def;
+      }
+    }
+
+    bounded::OffsetVectorView<bounded::TableView, uoffset_t> enums;
+    if (!bounded_schema_root->GetTableVector(reflection::Schema::VT_ENUMS,
+                                             enums) ||
+        enums.size() != enums_.vec.size()) {
       return false;
+    }
+    for (size_t index = 0; index < enums.size(); ++index) {
+      bounded::TableView enum_view;
+      auto enum_def = enums_.vec[index];
+      if (!enums.Get(index, enum_view) || !enum_def ||
+          !enum_def->Deserialize(*this, enum_view)) {
+        return false;
+      }
+    }
+  } else {
+    for (auto it = schema->objects()->begin(); it != schema->objects()->end();
+         ++it) {
+      std::string qualified_name = it->name()->str();
+      auto struct_def = structs_.Lookup(qualified_name);
+      struct_def->defined_namespace =
+          GetNamespace(qualified_name, namespaces_, namespaces_index);
+      if (!struct_def->Deserialize(*this, *it)) return false;
+      if (schema->root_table() == *it) root_struct_def_ = struct_def;
+    }
+    for (auto it = schema->enums()->begin(); it != schema->enums()->end();
+         ++it) {
+      std::string qualified_name = it->name()->str();
+      auto enum_def = enums_.Lookup(qualified_name);
+      enum_def->defined_namespace =
+          GetNamespace(qualified_name, namespaces_, namespaces_index);
+      if (!enum_def->Deserialize(*this, *it)) return false;
     }
   }
 
-  if (schema->services()) {
+  if (bounded_schema_root) {
+    bool services_present = false;
+    if (!bounded_schema_root->HasField(reflection::Schema::VT_SERVICES,
+                                       services_present)) {
+      return false;
+    }
+    if (services_present) {
+      bounded::OffsetVectorView<bounded::TableView, uoffset_t> services;
+      if (!bounded_schema_root->GetTableVector(reflection::Schema::VT_SERVICES,
+                                               services)) {
+        return false;
+      }
+      for (size_t index = 0; index < services.size(); ++index) {
+        bounded::TableView service_view;
+        std::string qualified_name;
+        if (!services.Get(index, service_view) ||
+            !ReadRequiredBoundedString(
+                service_view, reflection::Service::VT_NAME, qualified_name)) {
+          return false;
+        }
+        auto service_def = new ServiceDef();
+        service_def->defined_namespace =
+            GetNamespace(qualified_name, namespaces_, namespaces_index);
+        if (!service_def->DeserializeBounded(*this, service_view) ||
+            services_.AddUnique(qualified_name, service_def)) {
+          delete service_def;
+          return false;
+        }
+      }
+    }
+  } else if (schema->services()) {
     for (auto it = schema->services()->begin(); it != schema->services()->end();
          ++it) {
       std::string qualified_name = it->name()->str();
@@ -4509,15 +5430,64 @@ bool Parser::Deserialize(const reflection::Schema* schema) {
       service_def->defined_namespace =
           GetNamespace(qualified_name, namespaces_, namespaces_index);
       if (!service_def->Deserialize(*this, *it) ||
-          services_.Add(qualified_name, service_def)) {
+          services_.AddUnique(qualified_name, service_def)) {
         delete service_def;
         return false;
       }
     }
   }
-  advanced_features_ = schema->advanced_features();
+  if (!bounded_schema_root) advanced_features_ = schema->advanced_features();
 
-  if (schema->fbs_files())
+  if (bounded_schema_root) {
+    bool fbs_files_present = false;
+    if (!bounded_schema_root->HasField(reflection::Schema::VT_FBS_FILES,
+                                       fbs_files_present)) {
+      return false;
+    }
+    if (fbs_files_present) {
+      bounded::OffsetVectorView<bounded::TableView, uoffset_t> schema_files;
+      if (!bounded_schema_root->GetTableVector(reflection::Schema::VT_FBS_FILES,
+                                               schema_files)) {
+        return false;
+      }
+      for (size_t file_index = 0; file_index < schema_files.size();
+           ++file_index) {
+        bounded::TableView schema_file;
+        std::string schema_filename;
+        if (!schema_files.Get(file_index, schema_file) ||
+            !ReadRequiredBoundedString(schema_file,
+                                       reflection::SchemaFile::VT_FILENAME,
+                                       schema_filename)) {
+          return false;
+        }
+        bool included_filenames_present = false;
+        if (!schema_file.HasField(reflection::SchemaFile::VT_INCLUDED_FILENAMES,
+                                  included_filenames_present)) {
+          return false;
+        }
+        if (!included_filenames_present) continue;
+        bounded::OffsetVectorView<bounded::StringView, uoffset_t>
+            included_filenames;
+        if (!schema_file.GetStringVector(
+                reflection::SchemaFile::VT_INCLUDED_FILENAMES,
+                included_filenames)) {
+          return false;
+        }
+        for (size_t include_index = 0;
+             include_index < included_filenames.size(); ++include_index) {
+          bounded::StringView included_filename_view;
+          std::string included_filename;
+          if (!included_filenames.Get(include_index, included_filename_view) ||
+              !CopyBoundedString(included_filename_view, included_filename)) {
+            return false;
+          }
+          IncludedFile included_file;
+          included_file.filename = std::move(included_filename);
+          files_included_per_file_[schema_filename].insert(included_file);
+        }
+      }
+    }
+  } else if (schema->fbs_files()) {
     for (auto s = schema->fbs_files()->begin(); s != schema->fbs_files()->end();
          ++s) {
       for (auto f = s->included_filenames()->begin();
@@ -4527,6 +5497,7 @@ bool Parser::Deserialize(const reflection::Schema* schema) {
         files_included_per_file_[s->filename()->str()].insert(included_file);
       }
     }
+  }
 
   return true;
 }

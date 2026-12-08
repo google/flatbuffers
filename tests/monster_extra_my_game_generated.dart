@@ -108,7 +108,7 @@ class _MonsterExtraReader extends fb.TableReader<MonsterExtra> {
   const _MonsterExtraReader();
 
   @override
-  MonsterExtra createObject(fb.BufferContext bc, int offset) => 
+  MonsterExtra createObject(fb.BufferContext bc, int offset) =>
     MonsterExtra._(bc, offset);
 }
 

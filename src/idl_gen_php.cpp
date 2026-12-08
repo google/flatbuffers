@@ -910,7 +910,7 @@ class PhpGenerator : public BaseGenerator {
       case BASE_TYPE_LONG:
       case BASE_TYPE_ULONG:
         if (value.constant != "0") {
-          int64_t constant = StringToInt(value.constant.c_str());
+          int64_t constant = StringToInt(value.constant);
           return NumToString(constant);
         }
         return "0";

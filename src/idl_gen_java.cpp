@@ -393,7 +393,7 @@ class JavaGenerator : public BaseGenerator {
         return constant == "0" ? "false" : "true";
       case BASE_TYPE_ULONG: {
         // Converts the ulong into its bits signed equivalent
-        uint64_t defaultValue = StringToUInt(constant.c_str());
+        uint64_t defaultValue = StringToUInt(constant);
         return NumToString(static_cast<int64_t>(defaultValue)) + longSuffix;
       }
       case BASE_TYPE_UINT:

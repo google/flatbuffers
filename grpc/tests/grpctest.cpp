@@ -17,6 +17,7 @@
 #include <grpcpp/grpcpp.h>
 
 #include <condition_variable>
+#include <string>
 #include <thread>
 
 #include "monster_test.grpc.fb.h"
@@ -29,6 +30,22 @@ using flatbuffers::grpc::MessageBuilder;
 
 void message_builder_tests();
 
+template <typename T>
+bool GetBoundedString(const flatbuffers::grpc::Message<T>& message,
+                      flatbuffers::voffset_t field, std::string& value) {
+  value.clear();
+  flatbuffers::bounded::TableView root;
+  flatbuffers::bounded::StringView bounded_string;
+  const char* data = nullptr;
+  size_t size = 0;
+  if (!message.GetRootView(root) || !root.GetString(field, bounded_string) ||
+      !bounded_string.GetSpan(data, size)) {
+    return false;
+  }
+  value.assign(data, size);
+  return true;
+}
+
 // The callback implementation of our server, that derives from the generated
 // code. It implements all rpcs specified in the FlatBuffers schema.
 class ServiceImpl final : public MyGame::Example::MonsterStorage::Service {
@@ -36,10 +53,16 @@ class ServiceImpl final : public MyGame::Example::MonsterStorage::Service {
       ::grpc::ServerContext* context,
       const flatbuffers::grpc::Message<Monster>* request,
       flatbuffers::grpc::Message<Stat>* response) override {
-    // Create a response from the incoming request name.
+    // Read the request through its bounded view; Message retains the slice
+    // extent needed to validate the field and string bytes.
+    std::string request_name;
+    if (!GetBoundedString(*request, Monster::VT_NAME, request_name)) {
+      return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                          "Invalid FlatBuffer request");
+    }
     fbb_.Clear();
-    auto stat_offset = CreateStat(
-        fbb_, fbb_.CreateString("Hello, " + request->GetRoot()->name()->str()));
+    auto stat_offset =
+        CreateStat(fbb_, fbb_.CreateString("Hello, " + request_name));
     fbb_.Finish(stat_offset);
     // Transfer ownership of the message to gRPC
     *response = fbb_.ReleaseMessage<Stat>();
@@ -50,13 +73,17 @@ class ServiceImpl final : public MyGame::Example::MonsterStorage::Service {
       const flatbuffers::grpc::Message<Stat>* request,
       ::grpc::ServerWriter<flatbuffers::grpc::Message<Monster>>* writer)
       override {
+    std::string request_id;
+    if (!GetBoundedString(*request, Stat::VT_ID, request_id)) {
+      return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                          "Invalid FlatBuffer request");
+    }
     for (int i = 0; i < 5; i++) {
       fbb_.Clear();
-      // Create 5 monsters for resposne.
-      auto monster_offset =
-          CreateMonster(fbb_, 0, 0, 0,
-                        fbb_.CreateString(request->GetRoot()->id()->str() +
-                                          " No." + std::to_string(i)));
+      // Create 5 monsters for response.
+      auto monster_offset = CreateMonster(
+          fbb_, 0, 0, 0,
+          fbb_.CreateString(request_id + " No." + std::to_string(i)));
       fbb_.Finish(monster_offset);
 
       flatbuffers::grpc::Message<Monster> monster =
@@ -113,8 +140,9 @@ void StoreRPC(MonsterStorage::Stub* stub) {
   auto status = stub->Store(&context, request, &response);
 
   if (status.ok()) {
-    auto resp = response.GetRoot()->id();
-    std::cout << "RPC response: " << resp->str() << std::endl;
+    std::string response_id;
+    if (!GetBoundedString(response, Stat::VT_ID, response_id)) return;
+    std::cout << "RPC response: " << response_id << std::endl;
   } else {
     std::cout << "RPC failed" << std::endl;
   }
@@ -132,8 +160,9 @@ void RetrieveRPC(MonsterStorage::Stub* stub) {
   flatbuffers::grpc::Message<Monster> response;
   auto stream = stub->Retrieve(&context, request);
   while (stream->Read(&response)) {
-    auto resp = response.GetRoot()->name();
-    std::cout << "RPC Streaming response: " << resp->str() << std::endl;
+    std::string response_name;
+    if (!GetBoundedString(response, Monster::VT_NAME, response_name)) break;
+    std::cout << "RPC Streaming response: " << response_name << std::endl;
   }
 }
 

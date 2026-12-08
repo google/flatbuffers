@@ -66,7 +66,7 @@ static bool HasNonPositiveFieldId(const std::vector<FieldDef*>& fields) {
     const auto* id_attribute = field->attributes.Lookup(ID);
     if (id_attribute != nullptr && !id_attribute->constant.empty()) {
       voffset_t proto_id = 0;
-      bool done = StringToNumber(id_attribute->constant.c_str(), &proto_id);
+      bool done = StringToNumber(id_attribute->constant, &proto_id);
       if (!done) {
         return true;
       }
@@ -84,7 +84,7 @@ static bool HasFieldIdFromReservedIds(
     const auto* id_attribute = field->attributes.Lookup(ID);
     if (id_attribute != nullptr && !id_attribute->constant.empty()) {
       voffset_t proto_id = 0;
-      bool done = StringToNumber(id_attribute->constant.c_str(), &proto_id);
+      bool done = StringToNumber(id_attribute->constant, &proto_id);
       if (!done) {
         return true;
       }
@@ -106,7 +106,7 @@ static std::vector<voffset_t> ExtractProtobufIds(
     const auto* id_attribute = field->attributes.Lookup(ID);
     if (id_attribute != nullptr && !id_attribute->constant.empty()) {
       voffset_t proto_id = 0;
-      bool done = StringToNumber(id_attribute->constant.c_str(), &proto_id);
+      bool done = StringToNumber(id_attribute->constant, &proto_id);
       if (done) {
         used_proto_ids.push_back(proto_id);
       }
@@ -226,7 +226,7 @@ static ProtobufToFbsIdMap MapProtoIdsToFieldsId(
         proto_ids.emplace_back(UNION_ID, field->name);
       } else {
         voffset_t proto_id = 0;
-        StringToNumber(id_attribute->constant.c_str(), &proto_id);
+        StringToNumber(id_attribute->constant, &proto_id);
         proto_ids.emplace_back(proto_id, field->name);
       }
     } else {

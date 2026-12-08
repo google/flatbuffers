@@ -291,7 +291,7 @@ class _TestReader extends fb.StructReader<Test> {
   int get size => 4;
 
   @override
-  Test createObject(fb.BufferContext bc, int offset) => 
+  Test createObject(fb.BufferContext bc, int offset) =>
     Test._(bc, offset);
 }
 
@@ -388,7 +388,7 @@ class _TestSimpleTableWithEnumReader extends fb.TableReader<TestSimpleTableWithE
   const _TestSimpleTableWithEnumReader();
 
   @override
-  TestSimpleTableWithEnum createObject(fb.BufferContext bc, int offset) => 
+  TestSimpleTableWithEnum createObject(fb.BufferContext bc, int offset) =>
     TestSimpleTableWithEnum._(bc, offset);
 }
 
@@ -512,7 +512,7 @@ class _Vec3Reader extends fb.StructReader<Vec3> {
   int get size => 32;
 
   @override
-  Vec3 createObject(fb.BufferContext bc, int offset) => 
+  Vec3 createObject(fb.BufferContext bc, int offset) =>
     Vec3._(bc, offset);
 }
 
@@ -636,7 +636,7 @@ class _AbilityReader extends fb.StructReader<Ability> {
   int get size => 8;
 
   @override
-  Ability createObject(fb.BufferContext bc, int offset) => 
+  Ability createObject(fb.BufferContext bc, int offset) =>
     Ability._(bc, offset);
 }
 
@@ -739,7 +739,7 @@ class _StructOfStructsReader extends fb.StructReader<StructOfStructs> {
   int get size => 20;
 
   @override
-  StructOfStructs createObject(fb.BufferContext bc, int offset) => 
+  StructOfStructs createObject(fb.BufferContext bc, int offset) =>
     StructOfStructs._(bc, offset);
 }
 
@@ -837,7 +837,7 @@ class _StructOfStructsOfStructsReader extends fb.StructReader<StructOfStructsOfS
   int get size => 20;
 
   @override
-  StructOfStructsOfStructs createObject(fb.BufferContext bc, int offset) => 
+  StructOfStructsOfStructs createObject(fb.BufferContext bc, int offset) =>
     StructOfStructsOfStructs._(bc, offset);
 }
 
@@ -939,7 +939,7 @@ class _StatReader extends fb.TableReader<Stat> {
   const _StatReader();
 
   @override
-  Stat createObject(fb.BufferContext bc, int offset) => 
+  Stat createObject(fb.BufferContext bc, int offset) =>
     Stat._(bc, offset);
 }
 
@@ -1055,7 +1055,7 @@ class _ReferrableReader extends fb.TableReader<Referrable> {
   const _ReferrableReader();
 
   @override
-  Referrable createObject(fb.BufferContext bc, int offset) => 
+  Referrable createObject(fb.BufferContext bc, int offset) =>
     Referrable._(bc, offset);
 }
 
@@ -1541,7 +1541,7 @@ class _MonsterReader extends fb.TableReader<Monster> {
   const _MonsterReader();
 
   @override
-  Monster createObject(fb.BufferContext bc, int offset) => 
+  Monster createObject(fb.BufferContext bc, int offset) =>
     Monster._(bc, offset);
 }
 
@@ -2230,7 +2230,7 @@ class _TypeAliasesReader extends fb.TableReader<TypeAliases> {
   const _TypeAliasesReader();
 
   @override
-  TypeAliases createObject(fb.BufferContext bc, int offset) => 
+  TypeAliases createObject(fb.BufferContext bc, int offset) =>
     TypeAliases._(bc, offset);
 }
 

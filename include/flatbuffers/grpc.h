@@ -56,9 +56,63 @@ class Message {
     return verifier.VerifyBuffer<T>(nullptr);
   }
 
-  T* GetMutableRoot() { return flatbuffers::GetMutableRoot<T>(mutable_data()); }
+  // Creates a zero-copy table view bounded by the owned gRPC slice. This
+  // validates root metadata only; call Verify() to validate the full buffer.
+  bool GetRootView(bounded::TableView& root, bool size_prefixed = false) const {
+    return bounded::BufferView(data(), size()).GetRoot(root, size_prefixed);
+  }
 
-  const T* GetRoot() const { return flatbuffers::GetRoot<T>(data()); }
+  // Creates a generated bounded root view while retaining the slice extent.
+  template <typename BoundedView>
+  bool GetBoundedRootView(BoundedView& root, bool size_prefixed = false) const {
+    if (BoundedView::Create(bounded::BufferView(data(), size()), root,
+                            size_prefixed)) {
+      return true;
+    }
+    // Do not leave a view of a previous message after a failed creation.
+    root = BoundedView();
+    return false;
+  }
+
+  // Creates a verified mutable generated bounded view while preserving the
+  // gRPC slice extent. The view is zero-copy and avoids returning an
+  // unbounded Table pointer for mutation.
+  template <typename BoundedView>
+  bool GetVerifiedMutableBoundedRootView(BoundedView& root,
+                                         bool size_prefixed = false) {
+    if (BoundedView::CreateVerifiedMutable(const_cast<uint8_t*>(mutable_data()),
+                                           size(), root, size_prefixed)) {
+      return true;
+    }
+    root = BoundedView();
+    return false;
+  }
+
+  T* GetMutableRoot() {
+    const bounded::BufferView buffer(data(), size());
+    bounded::TableView root;
+    size_t root_offset;
+    uint8_t* root_address;
+    bounded::MutableBufferView mutable_buffer(
+        const_cast<uint8_t*>(mutable_data()), size());
+    if (!buffer.GetRoot(root) || !root.GetTableOffset(root_offset) ||
+        !mutable_buffer.GetSpan(root_offset, sizeof(soffset_t), root_address)) {
+      return nullptr;
+    }
+    return reinterpret_cast<T*>(root_address);
+  }
+
+  const T* GetRoot() const {
+    const bounded::BufferView buffer(data(), size());
+    bounded::TableView root;
+    size_t root_offset;
+    const uint8_t* root_address;
+    if (!buffer.GetRoot(root) || !root.GetTableOffset(root_offset) ||
+        !buffer.GetSpan(root_offset, sizeof(soffset_t), root_address)) {
+      return nullptr;
+    }
+    return reinterpret_cast<const T*>(root_address);
+  }
 
   // This is only intended for serializer use, or if you know what you're doing
   const ::grpc::Slice& BorrowSlice() const { return slice_; }
@@ -228,14 +282,14 @@ class MessageBuilder : private detail::SliceAllocatorMember,
     auto buf_size = buf_.capacity();      // size of memory
     auto msg_data = buf_.data();          // pointer to msg
     auto msg_size = buf_.size();          // size of msg
-    // Do some sanity checks on data/size
-    FLATBUFFERS_ASSERT(msg_data);
-    FLATBUFFERS_ASSERT(msg_size);
-    FLATBUFFERS_ASSERT(msg_data >= buf_data);
-    FLATBUFFERS_ASSERT(msg_data + msg_size <= buf_data + buf_size);
-    // Calculate offsets from the buffer start
-    auto begin = msg_data - buf_data;
-    auto end = begin + msg_size;
+    // Validate the message span against its owning allocation and calculate
+    // the slice range without forming unchecked pointer ends.
+    size_t begin = 0;
+    const bool message_in_buffer = bounded::BufferView(buf_data, buf_size)
+                                       .OffsetOf(msg_data, msg_size, begin);
+    FLATBUFFERS_ASSERT(message_in_buffer);
+    if (!message_in_buffer) return Message<T>();
+    const size_t end = begin + msg_size;
     // Get the slice we are working with (no refcount change)
     ::grpc::Slice slice = slice_allocator_.get_slice(buf_data, buf_size);
     // Extract a subslice of the existing slice (increment refcount)

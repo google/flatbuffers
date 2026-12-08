@@ -1,0 +1,45 @@
+namespace BoundedExample;
+
+struct Point {
+  x:int;
+  y:short;
+}
+
+struct Segment {
+  start:Point;
+  end:Point;
+}
+
+table Child {
+  value:int;
+}
+
+table Other { text:string; }
+
+union Payload { Child, Other }
+
+table Root {
+  count:uint;
+  payload:Payload;
+  optional_value:int = null;
+  name:string;
+  samples:[short];
+  child:Child;
+  children:[Child];
+  labels:[string];
+  point:Point;
+  points:[Point];
+  segment:Segment;
+  far_name:string (offset64);
+  far_samples:[short] (offset64);
+  big_samples:[int] (vector64);
+  far_points:[Point] (offset64);
+  big_points:[Point] (vector64);
+  payloads:[Payload];
+  flex:[ubyte] (flexbuffer);
+  nested_root:[ubyte] (nested_flatbuffer: "Root");
+}
+
+root_type Root;
+
+file_identifier "BDID";

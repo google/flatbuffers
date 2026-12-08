@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <cstdint>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <vector>
 
+#include "binary_annotator_buffer.h"
 #include "flatbuffers/base.h"
+#include "flatbuffers/bounded_access.h"
 #include "flatbuffers/reflection.h"
 #include "flatbuffers/util.h"
 #include "flatbuffers/verifier.h"
@@ -59,33 +62,65 @@ static BinarySection MakeSingleRegionBinarySection(const std::string& name,
 }
 
 static bool IsNonZeroRegion(const uint64_t offset, const uint64_t length,
-                            const uint8_t* const binary) {
-  for (uint64_t i = offset; i < offset + length; ++i) {
-    if (binary[i] != 0) {
-      return true;
-    }
+                            const uint8_t* const binary,
+                            const uint64_t binary_length) {
+  if (!length) return false;
+  if (!binary || offset > (std::numeric_limits<size_t>::max)() ||
+      length > (std::numeric_limits<size_t>::max)() ||
+      binary_length > (std::numeric_limits<size_t>::max)()) {
+    return true;
   }
-  return false;
+  const bounded::BufferView buffer(binary, static_cast<size_t>(binary_length));
+  bounded::BufferView region;
+  if (!buffer.Subview(static_cast<size_t>(offset), static_cast<size_t>(length),
+                      region)) {
+    return true;
+  }
+  if (region.size() >
+      static_cast<size_t>((std::numeric_limits<ptrdiff_t>::max)())) {
+    return true;
+  }
+  const uint8_t* bytes = nullptr;
+  if (!region.GetSpan(0, region.size(), bytes)) return true;
+  const uint8_t* end = std::next(bytes, static_cast<ptrdiff_t>(region.size()));
+  return std::find(bytes, end, uint8_t(0)) != end;
 }
 
 static bool IsPrintableRegion(const uint64_t offset, const uint64_t length,
-                              const uint8_t* const binary) {
-  for (uint64_t i = offset; i < offset + length; ++i) {
-    if (!isprint(binary[i])) {
-      return false;
-    }
+                              const uint8_t* const binary,
+                              const uint64_t binary_length) {
+  if (!length) return true;
+  if (!binary || offset > (std::numeric_limits<size_t>::max)() ||
+      length > (std::numeric_limits<size_t>::max)() ||
+      binary_length > (std::numeric_limits<size_t>::max)()) {
+    return false;
   }
-  return true;
+  const bounded::BufferView buffer(binary, static_cast<size_t>(binary_length));
+  bounded::BufferView region;
+  if (!buffer.Subview(static_cast<size_t>(offset), static_cast<size_t>(length),
+                      region)) {
+    return false;
+  }
+  if (region.size() >
+      static_cast<size_t>((std::numeric_limits<ptrdiff_t>::max)())) {
+    return false;
+  }
+  const uint8_t* bytes = nullptr;
+  if (!region.GetSpan(0, region.size(), bytes)) return false;
+  const uint8_t* end = std::next(bytes, static_cast<ptrdiff_t>(region.size()));
+  return std::find_if(bytes, end,
+                      [](uint8_t byte) { return !isprint(byte); }) == end;
 }
 
 static BinarySection GenerateMissingSection(const uint64_t offset,
                                             const uint64_t length,
-                                            const uint8_t* const binary) {
+                                            const uint8_t* const binary,
+                                            const uint64_t binary_length) {
   std::vector<BinaryRegion> regions;
 
   // Check if the region is all zeros or not, as that can tell us if it is
   // padding or not.
-  if (IsNonZeroRegion(offset, length, binary)) {
+  if (IsNonZeroRegion(offset, length, binary, binary_length)) {
     // Some of the padding bytes are non-zero, so this might be an unknown
     // section of the binary.
     // TODO(dbaileychess): We could be a bit smarter with different sized
@@ -124,15 +159,26 @@ static BinarySection GenerateMissingSection(const uint64_t offset,
 }  // namespace
 
 std::map<uint64_t, BinarySection> BinaryAnnotator::Annotate() {
-  if (bfbs_ != nullptr && bfbs_length_ != 0) {
-    flatbuffers::Verifier verifier(bfbs_, static_cast<size_t>(bfbs_length_));
-    if (!reflection::VerifySchemaBuffer(verifier)) {
+  if (bfbs_ != nullptr || bfbs_length_ != 0) {
+    if (!bfbs_ || bfbs_length_ == 0 ||
+        bfbs_length_ >
+            static_cast<uint64_t>((std::numeric_limits<size_t>::max)())) {
       return {};
     }
+    if (!BfbsView::Create(bfbs_, static_cast<size_t>(bfbs_length_),
+                          bfbs_view_)) {
+      return {};
+    }
+    schema_ = bfbs_view_.schema();
+    schema_access_valid_ = true;
   }
+  if (!schema_) return {};
 
-  // The binary is too short to read as a flatbuffers.
-  if (binary_length_ < FLATBUFFERS_MIN_BUFFER_SIZE) {
+  // A null pointer or an extent that cannot be represented by BufferView
+  // cannot be read safely. The binary is also too short to contain a root.
+  if (!binary_ || binary_length_ < FLATBUFFERS_MIN_BUFFER_SIZE ||
+      binary_length_ >
+          static_cast<uint64_t>((std::numeric_limits<size_t>::max)())) {
     return {};
   }
 
@@ -157,6 +203,7 @@ std::map<uint64_t, BinarySection> BinaryAnnotator::Annotate() {
   // implied.
   FixMissingSections();
 
+  if (!schema_access_valid_) return {};
   return sections_;
 }
 
@@ -169,28 +216,20 @@ uint64_t BinaryAnnotator::BuildHeader(const uint64_t header_offset) {
     BinaryRegionComment prefix_length_comment;
     prefix_length_comment.type = BinaryRegionCommentType::SizePrefix;
 
-    bool has_prefix_value = false;
-    const auto prefix_length = ReadScalar<uoffset64_t>(offset);
-    if (*prefix_length <= binary_length_) {
-      regions.push_back(MakeBinaryRegion(offset, sizeof(uoffset64_t),
-                                         BinaryRegionType::Uint64, 0, 0,
-                                         prefix_length_comment));
-      offset += sizeof(uoffset64_t);
-      has_prefix_value = true;
-    }
-
-    if (!has_prefix_value) {
-      const auto prefix_length = ReadScalar<uoffset_t>(offset);
-      if (*prefix_length <= binary_length_) {
-        regions.push_back(MakeBinaryRegion(offset, sizeof(uoffset_t),
-                                           BinaryRegionType::Uint32, 0, 0,
-                                           prefix_length_comment));
-        offset += sizeof(uoffset_t);
-        has_prefix_value = true;
-      }
-    }
-
-    if (!has_prefix_value) {
+    BinarySizePrefix prefix = {0};
+    const bounded::BufferView buffer(binary_,
+                                     static_cast<size_t>(binary_length_));
+    const bool offset_is_representable =
+        offset <= static_cast<uint64_t>((std::numeric_limits<size_t>::max)());
+    if (offset_is_representable &&
+        ReadBinarySizePrefix(buffer, static_cast<size_t>(offset), prefix)) {
+      const BinaryRegionType prefix_type = prefix.width == sizeof(uoffset64_t)
+                                               ? BinaryRegionType::Uint64
+                                               : BinaryRegionType::Uint32;
+      regions.push_back(MakeBinaryRegion(offset, prefix.width, prefix_type, 0,
+                                         0, prefix_length_comment));
+      offset += prefix.width;
+    } else {
       SetError(prefix_length_comment, BinaryRegionStatus::ERROR);
     }
   }
@@ -207,7 +246,17 @@ uint64_t BinaryAnnotator::BuildHeader(const uint64_t header_offset) {
 
   BinaryRegionComment root_offset_comment;
   root_offset_comment.type = BinaryRegionCommentType::RootTableOffset;
-  root_offset_comment.name = RootTable()->name()->str();
+  const reflection::Object* root_table = RootTable();
+  if (bfbs_view_.valid()) {
+    if (!root_table ||
+        !bfbs_view_.GetStringField(root_table, reflection::Object::VT_NAME,
+                                   root_offset_comment.name)) {
+      schema_access_valid_ = false;
+      return (std::numeric_limits<uint64_t>::max)();
+    }
+  } else {
+    root_offset_comment.name = root_table->name()->str();
+  }
 
   if (!IsValidOffset(root_table_loc)) {
     SetError(root_offset_comment,
@@ -220,7 +269,8 @@ uint64_t BinaryAnnotator::BuildHeader(const uint64_t header_offset) {
   offset += sizeof(uint32_t);
 
   if (IsValidRead(offset, flatbuffers::kFileIdentifierLength) &&
-      IsPrintableRegion(offset, flatbuffers::kFileIdentifierLength, binary_)) {
+      IsPrintableRegion(offset, flatbuffers::kFileIdentifierLength, binary_,
+                        binary_length_)) {
     BinaryRegionComment comment;
     comment.type = BinaryRegionCommentType::FileIdentifier;
     // Check if the file identifier region has non-zero data, and assume its
@@ -257,7 +307,7 @@ BinaryAnnotator::VTable* BinaryAnnotator::GetOrBuildVTable(
     return nullptr;
   }
 
-  const std::string referring_table_name = table->name()->str();
+  const std::string referring_table_name = GetSchemaObjectName(table);
 
   BinaryRegionComment vtable_size_comment;
   vtable_size_comment.type = BinaryRegionCommentType::VTableSize;
@@ -361,7 +411,10 @@ BinaryAnnotator::VTable* BinaryAnnotator::GetOrBuildVTable(
 
   // Loop over all the fields.
   ForAllFields(table, /*reverse=*/false, [&](const reflection::Field* field) {
-    const uint64_t field_offset = offset_start + field->id() * sizeof(uint16_t);
+    const uint16_t field_id = GetSchemaFieldId(field);
+    const reflection::Type* const field_type = GetSchemaFieldType(field);
+    const reflection::BaseType base_type = GetSchemaTypeBaseType(field_type);
+    const uint64_t field_offset = offset_start + field_id * sizeof(uint16_t);
 
     if (field_offset >= vtable_offset + vtable_size) {
       // This field_offset is too large for this vtable, so it must come from a
@@ -374,10 +427,11 @@ BinaryAnnotator::VTable* BinaryAnnotator::GetOrBuildVTable(
       return;
     }
 
+    const std::string field_name = GetSchemaFieldName(field);
     BinaryRegionComment field_comment;
     field_comment.type = BinaryRegionCommentType::VTableFieldOffset;
-    field_comment.name = std::string(field->name()->c_str()) +
-                         "` (id: " + std::to_string(field->id()) + ")";
+    field_comment.name =
+        field_name + "` (id: " + std::to_string(field_id) + ")";
 
     const auto offset_from_table = ReadScalar<uint16_t>(field_offset);
 
@@ -404,12 +458,12 @@ BinaryAnnotator::VTable* BinaryAnnotator::GetOrBuildVTable(
     VTable::Entry entry;
     entry.field = field;
     entry.offset_from_table = offset_from_table.value();
-    fields.insert(std::make_pair(field->id(), entry));
+    fields.insert(std::make_pair(field_id, entry));
 
     std::string default_label;
     if (offset_from_table.value() == 0) {
       // Not present, so could be default or be optional.
-      if (field->required()) {
+      if (GetSchemaFieldRequired(field)) {
         SetError(field_comment,
                  BinaryRegionStatus::ERROR_REQUIRED_FIELD_NOT_PRESENT);
         // If this is a required field, make it known this is an error.
@@ -420,17 +474,17 @@ BinaryAnnotator::VTable* BinaryAnnotator::GetOrBuildVTable(
       } else {
         // Its an optional field, so get the default value and interpret and
         // provided an annotation for it.
-        if (IsScalar(field->type()->base_type())) {
+        if (IsScalar(base_type)) {
           default_label += "<defaults to ";
-          default_label += IsFloat(field->type()->base_type())
-                               ? std::to_string(field->default_real())
-                               : std::to_string(field->default_integer());
+          default_label +=
+              IsFloat(base_type)
+                  ? std::to_string(GetSchemaFieldDefaultReal(field))
+                  : std::to_string(GetSchemaFieldDefaultInteger(field));
           default_label += "> (";
         } else {
           default_label += "<null> (";
         }
-        default_label +=
-            reflection::EnumNameBaseType(field->type()->base_type());
+        default_label += reflection::EnumNameBaseType(base_type);
         default_label += ")";
       }
     }
@@ -510,6 +564,7 @@ void BinaryAnnotator::BuildTable(const uint64_t table_offset,
     return;
   }
 
+  const std::string table_name = GetSchemaObjectName(table);
   BinaryRegionComment vtable_offset_comment;
   vtable_offset_comment.type = BinaryRegionCommentType::TableVTableOffset;
 
@@ -523,7 +578,7 @@ void BinaryAnnotator::BuildTable(const uint64_t table_offset,
     AddSection(
         table_offset,
         MakeSingleRegionBinarySection(
-            table->name()->str(), type,
+            table_name, type,
             MakeBinaryRegion(table_offset, remaining, BinaryRegionType::Unknown,
                              remaining, 0, vtable_offset_comment)));
 
@@ -541,7 +596,7 @@ void BinaryAnnotator::BuildTable(const uint64_t table_offset,
 
     AddSection(table_offset,
                MakeSingleRegionBinarySection(
-                   table->name()->str(), type,
+                   table_name, type,
                    MakeBinaryRegion(table_offset, sizeof(int32_t),
                                     BinaryRegionType::SOffset, 0, vtable_offset,
                                     vtable_offset_comment)));
@@ -660,17 +715,18 @@ void BinaryAnnotator::BuildTable(const uint64_t table_offset,
       continue;
     }
 
-    if (IsScalar(field->type()->base_type())) {
+    const reflection::Type* const field_type = GetSchemaFieldType(field);
+    const reflection::BaseType base_type = GetSchemaTypeBaseType(field_type);
+    const std::string field_name = GetSchemaFieldName(field);
+    if (IsScalar(base_type)) {
       // These are the raw values store in the table.
-      const uint64_t type_size = GetTypeSize(field->type()->base_type());
-      const BinaryRegionType region_type =
-          GetRegionType(field->type()->base_type());
+      const uint64_t type_size = GetTypeSize(base_type);
+      const BinaryRegionType region_type = GetRegionType(base_type);
 
       BinaryRegionComment scalar_field_comment;
       scalar_field_comment.type = BinaryRegionCommentType::TableField;
       scalar_field_comment.name =
-          std::string(field->name()->c_str()) + "` (" +
-          reflection::EnumNameBaseType(field->type()->base_type()) + ")";
+          field_name + "` (" + reflection::EnumNameBaseType(base_type) + ")";
 
       if (!IsValidRead(field_offset, type_size)) {
         const uint64_t remaining = RemainingBytes(field_offset);
@@ -710,7 +766,7 @@ void BinaryAnnotator::BuildTable(const uint64_t table_offset,
     uint64_t length = sizeof(uint32_t);
     BinaryRegionType region_type = BinaryRegionType::UOffset;
 
-    if (field->offset64()) {
+    if (GetSchemaFieldOffset64(field)) {
       length = sizeof(uint64_t);
       region_type = BinaryRegionType::UOffset64;
       offset = ReadScalar<uint64_t>(field_offset).value_or(0);
@@ -721,7 +777,7 @@ void BinaryAnnotator::BuildTable(const uint64_t table_offset,
     uint64_t offset_of_next_item = 0;
     BinaryRegionComment offset_field_comment;
     offset_field_comment.type = BinaryRegionCommentType::TableOffsetField;
-    offset_field_comment.name = field->name()->c_str();
+    offset_field_comment.name = field_name;
 
     // Validate any field that isn't inline (i.e., non-structs).
     if (!IsInlineField(field)) {
@@ -749,15 +805,14 @@ void BinaryAnnotator::BuildTable(const uint64_t table_offset,
       }
     }
 
-    switch (field->type()->base_type()) {
+    switch (base_type) {
       case reflection::BaseType::Obj: {
         const reflection::Object* next_object =
-            schema_->objects()->Get(field->type()->index());
+            GetObjectByIndex(GetSchemaTypeIndex(field_type));
 
-        if (next_object->is_struct()) {
+        if (GetSchemaObjectIsStruct(next_object)) {
           // Structs are stored inline.
-          BuildStruct(field_offset, regions, field->name()->c_str(),
-                      next_object);
+          BuildStruct(field_offset, regions, field_name, next_object);
         } else {
           offset_field_comment.default_value = "(table)";
 
@@ -799,7 +854,7 @@ void BinaryAnnotator::BuildTable(const uint64_t table_offset,
         const uint64_t union_offset = offset_of_next_item;
 
         // The union type field is always one less than the union itself.
-        const uint16_t union_type_id = field->id() - 1;
+        const uint16_t union_type_id = GetSchemaFieldId(field) - 1;
 
         auto vtable_field = vtable->fields.find(union_type_id);
         if (vtable_field == vtable->fields.end()) {
@@ -862,33 +917,35 @@ void BinaryAnnotator::BuildTable(const uint64_t table_offset,
   }
 
   AddSection(table_offset,
-             MakeBinarySection(table->name()->str(), type, std::move(regions)));
+             MakeBinarySection(table_name, type, std::move(regions)));
 }
 
 uint64_t BinaryAnnotator::BuildStruct(const uint64_t struct_offset,
                                       std::vector<BinaryRegion>& regions,
                                       const std::string referring_field_name,
                                       const reflection::Object* const object) {
-  if (!object->is_struct()) {
+  if (!GetSchemaObjectIsStruct(object)) {
     return struct_offset;
   }
+  const std::string object_name = GetSchemaObjectName(object);
   uint64_t offset = struct_offset;
 
   // Loop over all the fields in increasing order
   ForAllFields(object, /*reverse=*/false, [&](const reflection::Field* field) {
-    if (IsScalar(field->type()->base_type())) {
+    const reflection::Type* const field_type = GetSchemaFieldType(field);
+    const reflection::BaseType base_type = GetSchemaTypeBaseType(field_type);
+    const std::string field_name = GetSchemaFieldName(field);
+    if (IsScalar(base_type)) {
       // Structure Field value
-      const uint64_t type_size = GetTypeSize(field->type()->base_type());
-      const BinaryRegionType region_type =
-          GetRegionType(field->type()->base_type());
+      const uint64_t type_size = GetTypeSize(base_type);
+      const BinaryRegionType region_type = GetRegionType(base_type);
 
       BinaryRegionComment comment;
       comment.type = BinaryRegionCommentType::StructField;
-      comment.name = referring_field_name + "." + field->name()->str();
-      comment.default_value = "of '" + object->name()->str() + "' (" +
-                              std::string(reflection::EnumNameBaseType(
-                                  field->type()->base_type())) +
-                              ")";
+      comment.name = referring_field_name + "." + field_name;
+      comment.default_value =
+          "of '" + object_name + "' (" +
+          std::string(reflection::EnumNameBaseType(base_type)) + ")";
 
       if (!IsValidRead(offset, type_size)) {
         const uint64_t remaining = RemainingBytes(offset);
@@ -907,30 +964,29 @@ uint64_t BinaryAnnotator::BuildStruct(const uint64_t struct_offset,
       regions.push_back(
           MakeBinaryRegion(offset, type_size, region_type, 0, 0, comment));
       offset += type_size;
-    } else if (field->type()->base_type() == reflection::BaseType::Obj) {
+    } else if (base_type == reflection::BaseType::Obj) {
       // Structs are stored inline, even when nested.
-      offset = BuildStruct(offset, regions,
-                           referring_field_name + "." + field->name()->str(),
-                           schema_->objects()->Get(field->type()->index()));
-    } else if (field->type()->base_type() == reflection::BaseType::Array) {
-      const bool is_scalar = IsScalar(field->type()->element());
-      const uint64_t type_size = GetTypeSize(field->type()->element());
-      const BinaryRegionType region_type =
-          GetRegionType(field->type()->element());
+      offset =
+          BuildStruct(offset, regions, referring_field_name + "." + field_name,
+                      GetObjectByIndex(GetSchemaTypeIndex(field_type)));
+    } else if (base_type == reflection::BaseType::Array) {
+      const reflection::BaseType element_type =
+          GetSchemaTypeBaseType(field_type, true);
+      const uint16_t fixed_length = GetSchemaTypeFixedLength(field_type);
+      const bool is_scalar = IsScalar(element_type);
+      const uint64_t type_size = GetTypeSize(element_type);
+      const BinaryRegionType region_type = GetRegionType(element_type);
 
       // Arrays are just repeated structures.
-      for (uint16_t i = 0; i < field->type()->fixed_length(); ++i) {
+      for (uint16_t i = 0; i < fixed_length; ++i) {
         if (is_scalar) {
           BinaryRegionComment array_comment;
           array_comment.type = BinaryRegionCommentType::ArrayField;
-          array_comment.name =
-              referring_field_name + "." + field->name()->str();
+          array_comment.name = referring_field_name + "." + field_name;
           array_comment.index = i;
           array_comment.default_value =
-              "of '" + object->name()->str() + "' (" +
-              std::string(
-                  reflection::EnumNameBaseType(field->type()->element())) +
-              ")";
+              "of '" + object_name + "' (" +
+              std::string(reflection::EnumNameBaseType(element_type)) + ")";
 
           if (!IsValidRead(offset, type_size)) {
             const uint64_t remaining = RemainingBytes(offset);
@@ -959,16 +1015,15 @@ uint64_t BinaryAnnotator::BuildStruct(const uint64_t struct_offset,
           // TODO(dbaileychess): This works, but the comments on the fields lose
           // some context. Need to figure a way how to plumb the nested arrays
           // comments together that isn't too confusing.
-          offset =
-              BuildStruct(offset, regions,
-                          referring_field_name + "." + field->name()->str(),
-                          schema_->objects()->Get(field->type()->index()));
+          offset = BuildStruct(
+              offset, regions, referring_field_name + "." + field_name,
+              GetObjectByIndex(GetSchemaTypeIndex(field_type)));
         }
       }
     }
 
     // Insert any padding after this field.
-    const uint16_t padding = field->padding();
+    const uint16_t padding = GetSchemaFieldPadding(field);
     if (padding > 0 && IsValidOffset(offset + padding)) {
       BinaryRegionComment padding_comment;
       padding_comment.type = BinaryRegionCommentType::Padding;
@@ -1042,9 +1097,9 @@ void BinaryAnnotator::BuildString(const uint64_t string_offset,
     }
   }
 
+  const std::string field_name = GetSchemaFieldName(field);
   AddSection(string_offset,
-             MakeBinarySection(std::string(table->name()->c_str()) + "." +
-                                   field->name()->c_str(),
+             MakeBinarySection(GetSchemaObjectName(table) + "." + field_name,
                                BinarySectionType::String, std::move(regions)));
 }
 
@@ -1055,12 +1110,17 @@ void BinaryAnnotator::BuildVector(
   if (ContainsSection(vector_offset)) {
     return;
   }
+  const std::string field_name = GetSchemaFieldName(field);
+  const std::string table_name = GetSchemaObjectName(table);
+  const reflection::Type* const field_type = GetSchemaFieldType(field);
+  const reflection::BaseType base_type = GetSchemaTypeBaseType(field_type);
+  const reflection::BaseType element_type =
+      GetSchemaTypeBaseType(field_type, true);
 
   BinaryRegionComment vector_length_comment;
   vector_length_comment.type = BinaryRegionCommentType::VectorLength;
 
-  const bool is_64_bit_vector =
-      field->type()->base_type() == reflection::BaseType::Vector64;
+  const bool is_64_bit_vector = base_type == reflection::BaseType::Vector64;
 
   flatbuffers::Optional<uint64_t> vector_length;
   uint32_t vector_length_size_type = 0;
@@ -1090,14 +1150,12 @@ void BinaryAnnotator::BuildVector(
     SetError(vector_length_comment, BinaryRegionStatus::ERROR_INCOMPLETE_BINARY,
              "4");
 
-    AddSection(
-        vector_offset,
-        MakeSingleRegionBinarySection(
-            std::string(table->name()->c_str()) + "." + field->name()->c_str(),
-            BinarySectionType::Vector,
-            MakeBinaryRegion(vector_offset, remaining,
-                             BinaryRegionType::Unknown, remaining, 0,
-                             vector_length_comment)));
+    AddSection(vector_offset,
+               MakeSingleRegionBinarySection(
+                   table_name + "." + field_name, BinarySectionType::Vector,
+                   MakeBinaryRegion(vector_offset, remaining,
+                                    BinaryRegionType::Unknown, remaining, 0,
+                                    vector_length_comment)));
     return;
   }
 
@@ -1109,13 +1167,11 @@ void BinaryAnnotator::BuildVector(
 
   if (!IsValidOffset(last_item_offset - 1)) {
     SetError(vector_length_comment, BinaryRegionStatus::ERROR_LENGTH_TOO_LONG);
-    AddSection(
-        vector_offset,
-        MakeSingleRegionBinarySection(
-            std::string(table->name()->c_str()) + "." + field->name()->c_str(),
-            BinarySectionType::Vector,
-            MakeBinaryRegion(vector_offset, vector_length_size_type,
-                             region_type, 0, 0, vector_length_comment)));
+    AddSection(vector_offset,
+               MakeSingleRegionBinarySection(
+                   table_name + "." + field_name, BinarySectionType::Vector,
+                   MakeBinaryRegion(vector_offset, vector_length_size_type,
+                                    region_type, 0, 0, vector_length_comment)));
 
     return;
   }
@@ -1127,12 +1183,12 @@ void BinaryAnnotator::BuildVector(
   // Consume the vector length offset.
   uint64_t offset = vector_offset + vector_length_size_type;
 
-  switch (field->type()->element()) {
+  switch (element_type) {
     case reflection::BaseType::Obj: {
       const reflection::Object* object =
-          schema_->objects()->Get(field->type()->index());
+          GetObjectByIndex(GetSchemaTypeIndex(field_type));
 
-      if (object->is_struct()) {
+      if (GetSchemaObjectIsStruct(object)) {
         // Vector of structs
         for (size_t i = 0; i < vector_length.value(); ++i) {
           // Structs are inline to the vector.
@@ -1249,7 +1305,7 @@ void BinaryAnnotator::BuildVector(
       // Unions have both their realized type (uint8_t for now) that are
       // stored separately. These are stored in the field->index() - 1
       // location.
-      const uint16_t union_type_vector_id = field->id() - 1;
+      const uint16_t union_type_vector_id = GetSchemaFieldId(field) - 1;
 
       auto vtable_entry = vtable_fields.find(union_type_vector_id);
       if (vtable_entry == vtable_fields.end()) {
@@ -1324,7 +1380,9 @@ void BinaryAnnotator::BuildVector(
           continue;
         }
 
-        if (!IsValidUnionValue(vtable_entry->second.field->type()->index(),
+        const reflection::Type* const union_field_type =
+            GetSchemaFieldType(vtable_entry->second.field);
+        if (!IsValidUnionValue(GetSchemaTypeIndex(union_field_type),
                                realized_type.value())) {
           // We already export an error in the union type field, so just skip
           // building the union itself and it will default to an unreference
@@ -1345,11 +1403,10 @@ void BinaryAnnotator::BuildVector(
       }
     } break;
     default: {
-      if (IsScalar(field->type()->element())) {
-        const BinaryRegionType binary_region_type =
-            GetRegionType(field->type()->element());
+      if (IsScalar(element_type)) {
+        const BinaryRegionType binary_region_type = GetRegionType(element_type);
 
-        const uint64_t type_size = GetTypeSize(field->type()->element());
+        const uint64_t type_size = GetTypeSize(element_type);
 
         // TODO(dbaileychess): It might be nicer to user the
         // BinaryRegion.array_length field to indicate this.
@@ -1371,13 +1428,13 @@ void BinaryAnnotator::BuildVector(
             break;
           }
 
-          if (IsUnionType(field->type()->element())) {
+          if (IsUnionType(element_type)) {
             // This is a type for a union. Validate the value
             const auto enum_value = ReadScalar<uint8_t>(offset);
 
             // This should always have a value, due to the IsValidRead check
             // above.
-            if (!IsValidUnionValue(field->type()->index(),
+            if (!IsValidUnionValue(GetSchemaTypeIndex(field_type),
                                    enum_value.value())) {
               SetError(vector_scalar_comment,
                        BinaryRegionStatus::ERROR_INVALID_UNION_TYPE);
@@ -1398,39 +1455,54 @@ void BinaryAnnotator::BuildVector(
     } break;
   }
   AddSection(vector_offset,
-             MakeBinarySection(std::string(table->name()->c_str()) + "." +
-                                   field->name()->c_str(),
-                               section_type, std::move(regions)));
+             MakeBinarySection(table_name + "." + field_name, section_type,
+                               std::move(regions)));
 }
 
 std::string BinaryAnnotator::BuildUnion(const uint64_t union_offset,
                                         const uint8_t realized_type,
                                         const reflection::Field* const field) {
-  const reflection::Enum* next_enum =
-      schema_->enums()->Get(field->type()->index());
+  const std::string field_name = GetSchemaFieldName(field);
+  const reflection::Type* const field_type = GetSchemaFieldType(field);
+  const int32_t type_index = GetSchemaTypeIndex(field_type);
+  const reflection::Enum* next_enum = GetEnumByIndex(type_index);
 
-  const reflection::EnumVal* enum_val = next_enum->values()->Get(realized_type);
-
-  if (ContainsSection(union_offset)) {
-    return enum_val->name()->c_str();
+  const reflection::EnumVal* enum_val = nullptr;
+  std::string enum_value_name;
+  const reflection::Type* union_type = nullptr;
+  if (bfbs_view_.valid()) {
+    if (!bfbs_view_.GetEnumValueByIndex(next_enum, realized_type, enum_val) ||
+        !bfbs_view_.GetStringField(enum_val, reflection::EnumVal::VT_NAME,
+                                   enum_value_name) ||
+        !bfbs_view_.GetEnumValueUnionType(enum_val, union_type)) {
+      schema_access_valid_ = false;
+      return std::string();
+    }
+  } else {
+    enum_val = next_enum->values()->Get(realized_type);
+    enum_value_name = enum_val->name()->str();
+    union_type = enum_val->union_type();
   }
 
-  const reflection::Type* union_type = enum_val->union_type();
+  if (ContainsSection(union_offset)) {
+    return enum_value_name;
+  }
 
-  if (union_type->base_type() == reflection::BaseType::Obj) {
+  const reflection::BaseType union_base_type =
+      GetSchemaTypeBaseType(union_type);
+  if (union_base_type == reflection::BaseType::Obj) {
     const reflection::Object* object =
-        schema_->objects()->Get(union_type->index());
+        GetObjectByIndex(GetSchemaTypeIndex(union_type));
 
-    if (object->is_struct()) {
+    if (GetSchemaObjectIsStruct(object)) {
       // Union of vectors point to a new Binary section
       std::vector<BinaryRegion> regions;
 
-      BuildStruct(union_offset, regions, field->name()->c_str(), object);
+      BuildStruct(union_offset, regions, field_name, object);
 
       AddSection(
           union_offset,
-          MakeBinarySection(std::string(object->name()->c_str()) + "." +
-                                field->name()->c_str(),
+          MakeBinarySection(GetSchemaObjectName(object) + "." + field_name,
                             BinarySectionType::Union, std::move(regions)));
     } else {
       BuildTable(union_offset, BinarySectionType::Table, object);
@@ -1438,7 +1510,7 @@ std::string BinaryAnnotator::BuildUnion(const uint64_t union_offset,
   }
   // TODO(dbaileychess): handle the other union types.
 
-  return enum_val->name()->c_str();
+  return enum_value_name;
 }
 
 void BinaryAnnotator::FixMissingRegions() {
@@ -1466,7 +1538,7 @@ void BinaryAnnotator::FixMissingRegions() {
         BinaryRegionComment comment;
         comment.type = BinaryRegionCommentType::Padding;
 
-        if (IsNonZeroRegion(offset, padding_bytes, binary_)) {
+        if (IsNonZeroRegion(offset, padding_bytes, binary_, binary_length_)) {
           SetError(comment, BinaryRegionStatus::WARN_NO_REFERENCES);
           regions_to_insert.push_back(
               MakeBinaryRegion(offset, padding_bytes, BinaryRegionType::Unknown,
@@ -1505,8 +1577,8 @@ void BinaryAnnotator::FixMissingSections() {
       // We are at an offset that is less then the current section.
       const uint64_t pad_bytes = section_start_offset - offset + 1;
 
-      sections_to_insert.push_back(
-          GenerateMissingSection(offset - 1, pad_bytes, binary_));
+      sections_to_insert.push_back(GenerateMissingSection(
+          offset - 1, pad_bytes, binary_, binary_length_));
     }
     offset = section_end_offset + 1;
   }
@@ -1516,7 +1588,7 @@ void BinaryAnnotator::FixMissingSections() {
   if (offset < binary_length_) {
     const uint64_t pad_bytes = binary_length_ - offset + 1;
     sections_to_insert.push_back(
-        GenerateMissingSection(offset - 1, pad_bytes, binary_));
+        GenerateMissingSection(offset - 1, pad_bytes, binary_, binary_length_));
   }
 
   for (const BinarySection& section_to_insert : sections_to_insert) {
@@ -1547,9 +1619,89 @@ bool BinaryAnnotator::ContainsSection(const uint64_t offset) {
 
 const reflection::Object* BinaryAnnotator::RootTable() const {
   if (!root_table_.empty()) {
+    if (bfbs_view_.valid()) {
+      const reflection::Object* object = nullptr;
+      if (!bfbs_view_.FindObjectByName(root_table_, object) || !object) {
+        schema_access_valid_ = false;
+        return nullptr;
+      }
+      return object;
+    }
     return schema_->objects()->LookupByKey(root_table_);
   }
+  if (bfbs_view_.valid()) {
+    const reflection::Object* root = nullptr;
+    return bfbs_view_.GetRootTable(root) ? root : nullptr;
+  }
   return schema_->root_table();
+}
+
+const reflection::Object* BinaryAnnotator::GetObjectByIndex(
+    int32_t index) const {
+  if (bfbs_view_.valid()) {
+    const reflection::Object* object = nullptr;
+    if (!bfbs_view_.GetObjectByIndex(index, object)) {
+      schema_access_valid_ = false;
+      return nullptr;
+    }
+    return object;
+  }
+  return index >= 0 && static_cast<size_t>(index) < schema_->objects()->size()
+             ? schema_->objects()->Get(static_cast<uoffset_t>(index))
+             : nullptr;
+}
+
+bool BinaryAnnotator::GetSchemaObjectIsStruct(
+    const reflection::Object* object) {
+  if (!bfbs_view_.valid()) return object->is_struct();
+  uint8_t value = 0;
+  if (!object ||
+      !bfbs_view_.GetScalarField(object, reflection::Object::VT_IS_STRUCT,
+                                 uint8_t{0}, value)) {
+    schema_access_valid_ = false;
+    return false;
+  }
+  return value != 0;
+}
+
+uint64_t BinaryAnnotator::GetSchemaObjectByteSize(
+    const reflection::Object* object) {
+  if (!bfbs_view_.valid()) return object->bytesize();
+  int32_t value = 0;
+  if (!object ||
+      !bfbs_view_.GetScalarField(object, reflection::Object::VT_BYTESIZE,
+                                 int32_t{0}, value) ||
+      value < 0) {
+    schema_access_valid_ = false;
+    return 0;
+  }
+  return static_cast<uint64_t>(value);
+}
+
+const reflection::Enum* BinaryAnnotator::GetEnumByIndex(int32_t index) const {
+  if (bfbs_view_.valid()) {
+    const reflection::Enum* enum_def = nullptr;
+    if (!bfbs_view_.GetEnumByIndex(index, enum_def)) {
+      schema_access_valid_ = false;
+      return nullptr;
+    }
+    return enum_def;
+  }
+  return index >= 0 && static_cast<size_t>(index) < schema_->enums()->size()
+             ? schema_->enums()->Get(static_cast<uoffset_t>(index))
+             : nullptr;
+}
+
+void BinaryAnnotator::ForAllFields(
+    const reflection::Object* object, bool reverse,
+    std::function<void(const reflection::Field*)> func) {
+  if (bfbs_view_.valid()) {
+    if (!bfbs_view_.ForAllFields(object, reverse, func)) {
+      schema_access_valid_ = false;
+    }
+  } else {
+    flatbuffers::ForAllFields(object, reverse, func);
+  }
 }
 
 }  // namespace flatbuffers

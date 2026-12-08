@@ -18,6 +18,7 @@
 #define FLATBUFFERS_REGISTRY_H_
 
 #include "flatbuffers/base.h"
+#include "flatbuffers/bounded_access.h"
 #include "flatbuffers/idl.h"
 
 namespace flatbuffers {
@@ -45,14 +46,22 @@ class Registry {
       lasterror_ = "buffer truncated";
       return false;
     }
-    std::string ident(
-        reinterpret_cast<const char*>(flatbuf) + sizeof(uoffset_t),
-        kFileIdentifierLength);
+    bounded::BufferView buffer(flatbuf, len);
+    bounded::BufferView identifier_view;
+    const uint8_t* identifier_data = nullptr;
+    if (!buffer.Subview(sizeof(uoffset_t), kFileIdentifierLength,
+                        identifier_view) ||
+        !identifier_view.GetSpan(0, kFileIdentifierLength, identifier_data)) {
+      lasterror_ = "buffer truncated";
+      return false;
+    }
+    std::string ident(reinterpret_cast<const char*>(identifier_data),
+                      kFileIdentifierLength);
     // Load and parse the schema.
     Parser parser;
     if (!LoadSchema(ident, &parser)) return false;
     // Now we're ready to generate text.
-    auto err = GenText(parser, flatbuf, dest);
+    auto err = GenText(parser, flatbuf, len, dest);
     if (err) {
       lasterror_ =
           "unable to generate text for FlatBuffer binary: " + std::string(err);

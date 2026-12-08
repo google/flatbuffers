@@ -70,6 +70,17 @@ static void BM_Flatbuffers_Use(benchmark::State& state) {
 }
 BENCHMARK(BM_Flatbuffers_Use);
 
+static void BM_Flatbuffers_Bounded_Use(benchmark::State& state) {
+  const int64_t kBufferLength = 1024;
+  uint8_t buffer[kBufferLength];
+
+  StaticAllocator allocator(&buffer[0]);
+  std::unique_ptr<Bench> bench =
+      NewBoundedFlatBuffersBench(kBufferLength, &allocator);
+  Use(state, bench, buffer, 218812692406581874);
+}
+BENCHMARK(BM_Flatbuffers_Bounded_Use);
+
 static void BM_Raw_Encode(benchmark::State& state) {
   const int64_t kBufferLength = 1024;
   uint8_t buffer[kBufferLength];

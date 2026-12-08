@@ -804,7 +804,7 @@ class DartGenerator : public BaseGenerator {
     }
     code += "  @override\n";
     code += "  " + struct_type +
-            " createObject(fb.BufferContext bc, int offset) => \n    " +
+            " createObject(fb.BufferContext bc, int offset) =>\n    " +
             struct_type + "._(bc, offset);\n";
     code += "}\n\n";
   }

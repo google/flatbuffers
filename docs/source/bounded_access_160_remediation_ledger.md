@@ -1,0 +1,7 @@
+# Shared-header diagnostic disposition ledger
+
+This CSV preserves the source-site audit of the earlier 160-instance shared-header inventory. It groups repeated compiler emissions under 70 unique source sites and records the function, unsafe expression and pattern, extent or API limitation, production caller and available bounded route, disposition, and supporting evidence. The 160 emitted rows are not 160 independent defects.
+
+At the ledger checkpoint, 66 sites were marked `unresolved with compatibility blocker`; four were marked `implemented but unverified`. A caller migration does not by itself make the legacy header operation safe or remove its diagnostic. The per-site status and rationale in the CSV are the source of truth for that snapshot. The 66 count is historical, not the current compiler warning total.
+
+The final strict Clang probe reported 140 included-header diagnostic instances at 63 source locations. Those latest counts are reported separately in the pull request. Because later migrations changed the source and consumer set, do not assume that the historical 66 sites map one-to-one to the final 63 locations. Unsafe-buffer warnings identify programming patterns; they do not establish that every site is exploitable. The contribution does not claim a confirmed vulnerability.

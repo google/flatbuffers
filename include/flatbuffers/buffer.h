@@ -18,8 +18,10 @@
 #define FLATBUFFERS_BUFFER_H_
 
 #include <algorithm>
+#include <iterator>
 
 #include "flatbuffers/base.h"
+#include "flatbuffers/bounded_access.h"
 #include "flatbuffers/stl_emulation.h"
 
 namespace flatbuffers {
@@ -92,7 +94,8 @@ FLATBUFFERS_CONSTEXPR size_t AlignOf() {
 // return true if the first is less than the second.
 static inline bool StringLessThan(const char* a_data, uoffset_t a_size,
                                   const char* b_data, uoffset_t b_size) {
-  const auto cmp = memcmp(a_data, b_data, (std::min)(a_size, b_size));
+  const size_t common_size = (std::min)(a_size, b_size);
+  const auto cmp = std::char_traits<char>::compare(a_data, b_data, common_size);
   return cmp == 0 ? a_size < b_size : cmp < 0;
 }
 
@@ -193,6 +196,36 @@ inline bool BufferHasIdentifier(const void* buf, const char* identifier,
                                 bool size_prefixed = false) {
   return strncmp(GetBufferIdentifier(buf, size_prefixed), identifier,
                  flatbuffers::kFileIdentifierLength) == 0;
+}
+
+// Size-aware overload for callers that have the complete input extent.
+// identifier must point to at least kFileIdentifierLength bytes.
+inline bool BufferHasIdentifier(const void* buf, size_t buf_size,
+                                const char* identifier,
+                                bool size_prefixed = false) {
+  const size_t identifier_offset =
+      size_prefixed ? 2 * sizeof(uoffset_t) : sizeof(uoffset_t);
+  return bounded::BufferView(static_cast<const uint8_t*>(buf), buf_size)
+      .EqualBytes(
+          identifier_offset,
+          bounded::BufferView(reinterpret_cast<const uint8_t*>(identifier),
+                              kFileIdentifierLength),
+          0, kFileIdentifierLength);
+}
+
+// Extent-aware identifier check for callers that retain both input lengths.
+inline bool BufferHasIdentifier(const void* buf, size_t buf_size,
+                                span<const char> identifier,
+                                bool size_prefixed = false) {
+  if (identifier.size() != kFileIdentifierLength) return false;
+  const size_t identifier_offset =
+      size_prefixed ? 2 * sizeof(uoffset_t) : sizeof(uoffset_t);
+  return bounded::BufferView(static_cast<const uint8_t*>(buf), buf_size)
+      .EqualBytes(identifier_offset,
+                  bounded::BufferView(
+                      reinterpret_cast<const uint8_t*>(identifier.data()),
+                      identifier.size()),
+                  0, identifier.size());
 }
 
 /// @cond FLATBUFFERS_INTERNAL

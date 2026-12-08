@@ -107,7 +107,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       if (parser.root_struct_def_) {
         std::string json_output;
         flatbuffers::GenText(parser, parser.builder_.GetBufferPointer(),
-                             &json_output);
+                             parser.builder_.GetSize(), &json_output);
       }
     }
 

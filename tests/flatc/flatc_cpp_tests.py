@@ -17,6 +17,38 @@ from flatc_test import *
 
 class CppTests:
 
+  def RejectTextInputWithEmbeddedNul(self):
+    input_path = Path(".tmp", "embedded_nul.json")
+    input_path.parent.mkdir(exist_ok=True)
+    input_path.write_bytes(b"{}\0")
+    result = subprocess.run(
+        [str(flatc_path), "--json", "-o", ".tmp", str(input_path)],
+        cwd=str(script_path),
+        capture_output=True,
+        text=True,
+    )
+    input_path.unlink()
+    assert result.returncode != 0
+    assert "input file appears to be binary" in result.stderr
+
+  def FlexBuffersJsonUsesBoundedInput(self):
+    flatc([
+        "--json",
+        "--flexbuffers",
+        "-o",
+        ".tmp",
+        "../gold_flexbuffer_example.bin",
+    ])
+    output = assert_file_exists(".tmp/gold_flexbuffer_example.json")
+    expected = (
+        '{ bar: [ 1, 2, 3 ], bar3: [ 1, 2, 3 ], bool: true, '
+        'bools: [ true, false, true, false ], foo: 100.0, '
+        'mymap: { foo: "Fred" }, '
+        'vec: [ -100, "Fred", 4.0, "M", false, 4.0 ] }'
+    )
+    assert output.read_text() == expected
+    output.unlink()
+
   def Flatten(self):
     # Generate just foo with a "flatten" import of bar.
     flatc(["--cpp", "foo.fbs"])

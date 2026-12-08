@@ -178,7 +178,7 @@ class _KeywordsInTableReader extends fb.TableReader<KeywordsInTable> {
   const _KeywordsInTableReader();
 
   @override
-  KeywordsInTable createObject(fb.BufferContext bc, int offset) => 
+  KeywordsInTable createObject(fb.BufferContext bc, int offset) =>
     KeywordsInTable._(bc, offset);
 }
 
@@ -312,7 +312,7 @@ class _Table2Reader extends fb.TableReader<Table2> {
   const _Table2Reader();
 
   @override
-  Table2 createObject(fb.BufferContext bc, int offset) => 
+  Table2 createObject(fb.BufferContext bc, int offset) =>
     Table2._(bc, offset);
 }
 

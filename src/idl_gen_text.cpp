@@ -20,6 +20,7 @@
 #include <algorithm>
 
 #include "flatbuffers/base.h"
+#include "flatbuffers/bounded_flexbuffers.h"
 #include "flatbuffers/code_generator.h"
 #include "flatbuffers/flatbuffers.h"
 #include "flatbuffers/flexbuffers.h"
@@ -27,6 +28,17 @@
 #include "flatbuffers/util.h"
 
 namespace flatbuffers {
+
+namespace bounded {
+struct FlexBufferBuilderViewAccess {
+  static bool Create(const flexbuffers::Builder& builder,
+                     FlexBufferView& output) {
+    const auto& bytes = builder.GetBuffer();
+    return FlexBufferView::CreateFromBuilderBuffer(
+        BufferView(bytes.data(), bytes.size()), output);
+  }
+};
+}  // namespace bounded
 
 struct PrintScalarTag {};
 struct PrintPointerTag {};
@@ -40,6 +52,7 @@ struct PrintTag<const void*> {
 };
 
 struct JsonPrinter {
+  enum class BoundedUnionTag : uint8_t {};
   // If indentation is less than 0, that indicates we don't want any newlines
   // either.
   void AddNewLine() {
@@ -251,7 +264,7 @@ struct JsonPrinter {
   template <typename T>
   static T GetFieldDefault(const FieldDef& fd) {
     T val{};
-    auto check = StringToNumber(fd.value.constant.c_str(), &val);
+    auto check = StringToNumber(fd.value.constant, &val);
     (void)check;
     FLATBUFFERS_ASSERT(check);
     return val;
@@ -259,8 +272,33 @@ struct JsonPrinter {
 
   // Generate text for a scalar field.
   template <typename T>
-  void GenField(const FieldDef& fd, const Table* table, bool fixed,
-                int indent) {
+  const char* GenField(const FieldDef& fd, const Table* table, bool fixed,
+                       int indent) {
+    if (!source_buffer.empty() && !fixed) {
+      bounded::TableView bounded_table;
+      T value{};
+      bool present = false;
+      if (!GetBoundedTableView(table, bounded_table))
+        return "invalid FlatBuffer table";
+      if (fd.IsOptional()) {
+        if (!bounded_table.GetScalarIfPresent(fd.value.offset, value,
+                                              present)) {
+          return "invalid FlatBuffer scalar";
+        }
+        if (present) {
+          PrintScalar(value, fd.value.type, indent);
+        } else {
+          text += "null";
+        }
+      } else {
+        if (!bounded_table.GetScalar(fd.value.offset, GetFieldDefault<T>(fd),
+                                     value)) {
+          return "invalid FlatBuffer scalar";
+        }
+        PrintScalar(value, fd.value.type, indent);
+      }
+      return nullptr;
+    }
     if (fixed) {
       PrintScalar(
           reinterpret_cast<const Struct*>(table)->GetField<T>(fd.value.offset),
@@ -276,6 +314,603 @@ struct JsonPrinter {
       PrintScalar(table->GetField<T>(fd.value.offset, GetFieldDefault<T>(fd)),
                   fd.value.type, indent);
     }
+    return nullptr;
+  }
+
+  void InvalidateBoundedTableCache() const { has_cached_table_ = false; }
+
+  bool GetBoundedTableView(const Table* table,
+                           bounded::TableView& bounded_table) const {
+    if (source_buffer.empty()) return false;
+    if (has_cached_table_ && cached_table_ == table) {
+      bounded_table = cached_bounded_table_;
+      return true;
+    }
+    size_t table_offset;
+    if (!source_buffer.OffsetOf(reinterpret_cast<const uint8_t*>(table),
+                                sizeof(soffset_t), table_offset) ||
+        !source_buffer.GetTableAt(table_offset, bounded_table)) {
+      return false;
+    }
+    cached_table_ = table;
+    cached_bounded_table_ = bounded_table;
+    has_cached_table_ = true;
+    return true;
+  }
+
+  // Resolve byte-vector fields through the source extent when available.
+  // Legacy pointer-only callers retain their existing access path.
+  bool GetByteVectorView(const FieldDef& fd, const Table* table,
+                         bounded::BufferView& bytes) const {
+    if (source_buffer.empty()) {
+      auto vec = table->GetPointer<const Vector<uint8_t>*>(fd.value.offset);
+      bytes = bounded::BufferView(vec->data(), vec->size());
+      return true;
+    }
+    bounded::TableView bounded_table;
+    bounded::VectorView<uint8_t, uoffset_t> byte_vector;
+    return GetBoundedTableView(table, bounded_table) &&
+           bounded_table.GetScalarVector(fd.value.offset, byte_vector) &&
+           byte_vector.GetBufferView(bytes);
+  }
+
+  bool ValidateVectorField(const FieldDef& fd, const Table* table) const {
+    bounded::TableView bounded_table;
+    if (!GetBoundedTableView(table, bounded_table)) return false;
+    const Type element = fd.value.type.VectorType();
+    if (element.base_type == BASE_TYPE_STRING) {
+      bounded::OffsetVectorView<bounded::StringView> strings;
+      if (!(fd.offset64
+                ? bounded_table.GetStringVector64(fd.value.offset, strings)
+                : bounded_table.GetStringVector(fd.value.offset, strings))) {
+        return false;
+      }
+      bounded::StringView value;
+      for (size_t i = 0; i < strings.size(); ++i) {
+        if (!strings.Get(i, value)) return false;
+      }
+      return true;
+    }
+    if (element.base_type == BASE_TYPE_STRUCT && element.struct_def) {
+      if (element.struct_def->fixed) {
+        bounded::StructVectorView<> values;
+        return fd.offset64
+                   ? bounded_table.GetStructVector64(
+                         fd.value.offset, element.struct_def->bytesize, values)
+                   : bounded_table.GetStructVector(
+                         fd.value.offset, element.struct_def->bytesize, values);
+      }
+      bounded::OffsetVectorView<bounded::TableView> tables;
+      if (!(fd.offset64
+                ? bounded_table.GetTableVector64(fd.value.offset, tables)
+                : bounded_table.GetTableVector(fd.value.offset, tables))) {
+        return false;
+      }
+      bounded::TableView value;
+      for (size_t i = 0; i < tables.size(); ++i) {
+        if (!tables.Get(i, value)) return false;
+      }
+      return true;
+    }
+    if (element.base_type == BASE_TYPE_UNION) {
+      if (!fd.sibling_union_field) return false;
+      bounded::UnionVectorView<BoundedUnionTag> values;
+      if (!bounded_table.GetUnionVector(fd.sibling_union_field->value.offset,
+                                        fd.value.offset, values)) {
+        return false;
+      }
+      bounded::UnionView value;
+      for (size_t i = 0; i < values.size(); ++i) {
+        if (!values.Get(i, value)) return false;
+        if (!value.has_value()) continue;
+        const EnumVal* union_type = element.enum_def->ReverseLookup(
+            static_cast<uint8_t>(value.type()), true);
+        if (!union_type) continue;
+        if (union_type->union_type.base_type == BASE_TYPE_STRUCT) {
+          if (union_type->union_type.struct_def->fixed) {
+            bounded::StructView union_struct;
+            if (!value.AsStruct(union_type->union_type.struct_def->bytesize,
+                                union_struct)) {
+              return false;
+            }
+          } else {
+            bounded::TableView union_table;
+            if (!value.AsTable(union_table)) return false;
+          }
+        } else if (union_type->union_type.base_type == BASE_TYPE_STRING) {
+          bounded::StringView union_string;
+          if (!value.AsString(union_string)) return false;
+        } else {
+          return false;
+        }
+      }
+      return true;
+    }
+    switch (element.base_type) {
+#define FLATBUFFERS_TD(ENUM, IDLTYPE, CTYPE, ...)                          \
+  case BASE_TYPE_##ENUM: {                                                 \
+    bounded::VectorView<CTYPE> values;                                     \
+    if (!(fd.offset64                                                      \
+              ? bounded_table.GetScalarVector64(fd.value.offset, values)   \
+              : bounded_table.GetScalarVector(fd.value.offset, values))) { \
+      return false;                                                        \
+    }                                                                      \
+    return true;                                                           \
+  }
+      FLATBUFFERS_GEN_TYPES_SCALAR(FLATBUFFERS_TD)
+#undef FLATBUFFERS_TD
+      default:
+        return false;
+    }
+  }
+
+  template <typename T, typename SizeT>
+  const char* PrintBoundedScalarVector(
+      const bounded::VectorView<T, SizeT>& values, const Type& type,
+      int indent) {
+    const auto elem_indent = indent + Indent();
+    text += '[';
+    AddNewLine();
+    const bool valid = values.ForEach([&](size_t i, T value) {
+      if (i) {
+        AddComma();
+        AddNewLine();
+      }
+      AddIndent(elem_indent);
+      PrintScalar(value, type, elem_indent);
+      return true;
+    });
+    if (!valid) return "invalid FlatBuffer scalar vector";
+    AddNewLine();
+    AddIndent(indent);
+    text += ']';
+    return nullptr;
+  }
+
+  const char* PrintBoundedScalarVectorField(const FieldDef& fd,
+                                            const Table* table, int indent) {
+    bounded::TableView bounded_table;
+    if (!GetBoundedTableView(table, bounded_table))
+      return "invalid FlatBuffer table";
+    const Type element = fd.value.type.VectorType();
+    switch (element.base_type) {
+#define FLATBUFFERS_TD(ENUM, IDLTYPE, CTYPE, ...)                              \
+  case BASE_TYPE_##ENUM: {                                                     \
+    bounded::VectorView<CTYPE> values;                                         \
+    const bool valid =                                                         \
+        fd.offset64 ? bounded_table.GetScalarVector64(fd.value.offset, values) \
+                    : bounded_table.GetScalarVector(fd.value.offset, values);  \
+    return valid ? PrintBoundedScalarVector(values, element, indent)           \
+                 : "invalid FlatBuffer scalar vector";                         \
+  }
+      FLATBUFFERS_GEN_TYPES_SCALAR(FLATBUFFERS_TD)
+#undef FLATBUFFERS_TD
+      default:
+        return "invalid FlatBuffer scalar vector";
+    }
+  }
+
+  template <typename OffsetT>
+  const char* PrintBoundedStringVector(
+      const bounded::OffsetVectorView<bounded::StringView, OffsetT>& values,
+      int indent) {
+    const auto elem_indent = indent + Indent();
+    text += '[';
+    AddNewLine();
+    for (size_t i = 0; i < values.size(); ++i) {
+      if (i) {
+        AddComma();
+        AddNewLine();
+      }
+      AddIndent(elem_indent);
+      bounded::StringView value;
+      const char* data = nullptr;
+      size_t length = 0;
+      if (!values.Get(i, value) || !value.GetSpan(data, length)) {
+        return "invalid FlatBuffer string vector";
+      }
+      if (!EscapeString(data, length, &text, opts.allow_non_utf8,
+                        opts.natural_utf8)) {
+        return "string contains non-utf8 bytes";
+      }
+    }
+    AddNewLine();
+    AddIndent(indent);
+    text += ']';
+    return nullptr;
+  }
+
+  const char* PrintBoundedStringVectorField(const FieldDef& fd,
+                                            const Table* table, int indent) {
+    bounded::TableView bounded_table;
+    if (!GetBoundedTableView(table, bounded_table))
+      return "invalid FlatBuffer table";
+    if (fd.offset64) {
+      bounded::OffsetVectorView<bounded::StringView, uoffset64_t> values;
+      return bounded_table.GetStringVector64(fd.value.offset, values)
+                 ? PrintBoundedStringVector(values, indent)
+                 : "invalid FlatBuffer string vector";
+    }
+    bounded::OffsetVectorView<bounded::StringView> values;
+    return bounded_table.GetStringVector(fd.value.offset, values)
+               ? PrintBoundedStringVector(values, indent)
+               : "invalid FlatBuffer string vector";
+  }
+
+  const char* PrintBoundedTableValue(const StructDef& struct_def,
+                                     const bounded::TableView& value,
+                                     int indent) {
+    const uint8_t* address = nullptr;
+    if (!value.GetTableAddress(address)) return "invalid FlatBuffer table";
+    const Table* table = reinterpret_cast<const Table*>(address);
+    const Table* previous_table = cached_table_;
+    const bounded::TableView previous_view = cached_bounded_table_;
+    const bool previous_valid = has_cached_table_;
+    cached_table_ = table;
+    cached_bounded_table_ = value;
+    has_cached_table_ = true;
+    const char* error = GenStruct(struct_def, table, indent);
+    cached_table_ = previous_table;
+    cached_bounded_table_ = previous_view;
+    has_cached_table_ = previous_valid;
+    return error;
+  }
+
+  template <typename OffsetT>
+  const char* PrintBoundedTableVector(
+      const bounded::OffsetVectorView<bounded::TableView, OffsetT>& values,
+      const StructDef& struct_def, int indent) {
+    const auto elem_indent = indent + Indent();
+    text += '[';
+    AddNewLine();
+    for (size_t i = 0; i < values.size(); ++i) {
+      if (i) {
+        AddComma();
+        AddNewLine();
+      }
+      AddIndent(elem_indent);
+      bounded::TableView value;
+      if (!values.Get(i, value)) return "invalid FlatBuffer table vector";
+      const char* error =
+          PrintBoundedTableValue(struct_def, value, elem_indent);
+      if (error) return error;
+    }
+    AddNewLine();
+    AddIndent(indent);
+    text += ']';
+    return nullptr;
+  }
+
+  const char* PrintBoundedTableVectorField(const FieldDef& fd,
+                                           const Table* table, int indent) {
+    const Type element = fd.value.type.VectorType();
+    if (!IsTable(element)) {
+      return "unsupported bounded FlatBuffer vector element";
+    }
+    bounded::TableView bounded_table;
+    if (!GetBoundedTableView(table, bounded_table))
+      return "invalid FlatBuffer table";
+    if (fd.offset64) {
+      bounded::OffsetVectorView<bounded::TableView, uoffset64_t> values;
+      return bounded_table.GetTableVector64(fd.value.offset, values)
+                 ? PrintBoundedTableVector(values, *element.struct_def, indent)
+                 : "invalid FlatBuffer table vector";
+    }
+    bounded::OffsetVectorView<bounded::TableView> values;
+    return bounded_table.GetTableVector(fd.value.offset, values)
+               ? PrintBoundedTableVector(values, *element.struct_def, indent)
+               : "invalid FlatBuffer table vector";
+  }
+
+  const char* PrintBoundedUnionValue(const bounded::UnionView& value,
+                                     const Type& union_type, int indent) {
+    if (!value.has_value()) {
+      text += "null";
+      return nullptr;
+    }
+    const EnumVal* enum_value = union_type.enum_def->ReverseLookup(
+        static_cast<uint8_t>(value.type()), true);
+    if (!enum_value) {
+      text += "unknown enum value";
+      return nullptr;
+    }
+    const Type& member_type = enum_value->union_type;
+    if (member_type.base_type == BASE_TYPE_STRING) {
+      bounded::StringView string;
+      const char* data = nullptr;
+      size_t length = 0;
+      if (!value.AsString(string) || !string.GetSpan(data, length))
+        return "invalid FlatBuffer union string";
+      return EscapeString(data, length, &text, opts.allow_non_utf8,
+                          opts.natural_utf8)
+                 ? nullptr
+                 : "string contains non-utf8 bytes";
+    }
+    if (member_type.base_type == BASE_TYPE_STRUCT) {
+      if (member_type.struct_def->fixed) {
+        bounded::StructView structure;
+        if (!value.AsStruct(member_type.struct_def->bytesize, structure)) {
+          return "invalid inline FlatBuffer union struct";
+        }
+        if (CanPrintBoundedFixedStruct(*member_type.struct_def)) {
+          return PrintBoundedFixedStruct(*member_type.struct_def, structure,
+                                         indent);
+        }
+        // Do not discard the verified extent and re-enter the legacy pointer
+        // printer for a bounded value we do not support.
+        return "unsupported bounded inline FlatBuffer union struct";
+      }
+      bounded::TableView table;
+      if (!value.AsTable(table)) return "invalid FlatBuffer union table";
+      return PrintBoundedTableValue(*member_type.struct_def, table, indent);
+    }
+    return "unsupported bounded FlatBuffer union member";
+  }
+
+  template <typename EnumT, typename SizeT, typename OffsetT>
+  const char* PrintBoundedUnionVector(
+      const bounded::UnionVectorView<EnumT, SizeT, OffsetT>& values,
+      const Type& type, int indent) {
+    const auto elem_indent = indent + Indent();
+    text += '[';
+    AddNewLine();
+    for (size_t i = 0; i < values.size(); ++i) {
+      if (i) {
+        AddComma();
+        AddNewLine();
+      }
+      AddIndent(elem_indent);
+      bounded::UnionView value;
+      if (!values.Get(i, value)) return "invalid FlatBuffer union vector";
+      const char* error = PrintBoundedUnionValue(value, type, elem_indent);
+      if (error) return error;
+    }
+    AddNewLine();
+    AddIndent(indent);
+    text += ']';
+    return nullptr;
+  }
+
+  const char* PrintBoundedUnionVectorField(const FieldDef& fd,
+                                           const Table* table, int indent) {
+    if (!fd.sibling_union_field) return "invalid FlatBuffer union vector";
+    bounded::TableView bounded_table;
+    if (!GetBoundedTableView(table, bounded_table))
+      return "invalid FlatBuffer table";
+    const Type element = fd.value.type.VectorType();
+    if (fd.offset64) {
+      bounded::UnionVectorView<BoundedUnionTag, uoffset64_t, uoffset64_t>
+          values;
+      return bounded_table
+                     .GetUnionVector<BoundedUnionTag, uoffset64_t, uoffset64_t,
+                                     uoffset64_t, uoffset64_t>(
+                         fd.sibling_union_field->value.offset, fd.value.offset,
+                         values)
+                 ? PrintBoundedUnionVector(values, element, indent)
+                 : "invalid FlatBuffer union vector";
+    }
+    bounded::UnionVectorView<BoundedUnionTag> values;
+    return bounded_table.GetUnionVector(fd.sibling_union_field->value.offset,
+                                        fd.value.offset, values)
+               ? PrintBoundedUnionVector(values, element, indent)
+               : "invalid FlatBuffer union vector";
+  }
+
+  bool CanPrintBoundedFixedStruct(const StructDef& struct_def) const {
+    for (auto it = struct_def.fields.vec.begin();
+         it != struct_def.fields.vec.end(); ++it) {
+      const Type& type = (**it).value.type;
+      if (IsScalar(type.base_type)) continue;
+      if (type.base_type == BASE_TYPE_STRUCT && type.struct_def->fixed &&
+          CanPrintBoundedFixedStruct(*type.struct_def))
+        continue;
+      if (IsArray(type) && type.VectorType().base_type == BASE_TYPE_STRUCT &&
+          type.VectorType().struct_def->fixed &&
+          CanPrintBoundedFixedStruct(*type.VectorType().struct_def))
+        continue;
+      if (!IsArray(type) || !IsScalar(type.VectorType().base_type))
+        return false;
+    }
+    return true;
+  }
+
+  template <typename T>
+  const char* PrintBoundedStructScalar(const FieldDef& fd,
+                                       const bounded::StructView& value,
+                                       int indent, int& fieldout) {
+    T scalar{};
+    if (!value.GetScalar(fd.value.offset, scalar))
+      return "invalid inline FlatBuffer scalar";
+    BeginBoundedStructField(fd, indent, fieldout);
+    PrintScalar(scalar, fd.value.type, indent);
+    return nullptr;
+  }
+
+  void BeginBoundedStructField(const FieldDef& fd, int indent, int& fieldout) {
+    if (fieldout++) AddComma();
+    AddNewLine();
+    AddIndent(indent);
+    OutputIdentifier(fd.name);
+    if (!opts.protobuf_ascii_alike ||
+        (fd.value.type.base_type != BASE_TYPE_STRUCT &&
+         fd.value.type.base_type != BASE_TYPE_VECTOR)) {
+      text += ':';
+    }
+    text += ' ';
+  }
+
+  const char* PrintBoundedNestedStruct(const FieldDef& fd,
+                                       const bounded::StructView& value,
+                                       int indent, int& fieldout) {
+    const StructDef& nested_def = *fd.value.type.struct_def;
+    bounded::StructView nested_value;
+    if (!nested_def.fixed ||
+        !value.GetStruct(fd.value.offset, nested_def.bytesize, nested_value)) {
+      return "invalid nested inline FlatBuffer struct";
+    }
+    BeginBoundedStructField(fd, indent, fieldout);
+    return PrintBoundedFixedStruct(nested_def, nested_value, indent);
+  }
+
+  const char* PrintBoundedNestedStructArray(const FieldDef& fd,
+                                            const bounded::StructView& value,
+                                            int indent, int& fieldout) {
+    const StructDef& nested_def = *fd.value.type.VectorType().struct_def;
+    const size_t element_size = nested_def.bytesize;
+    const size_t field_offset = fd.value.offset;
+    if (!nested_def.fixed || !element_size || field_offset > value.size() ||
+        fd.value.type.fixed_length >
+            (value.size() - field_offset) / element_size) {
+      return "invalid inline FlatBuffer struct array";
+    }
+    BeginBoundedStructField(fd, indent, fieldout);
+    const int element_indent = indent + Indent();
+    text += '[';
+    AddNewLine();
+    for (size_t i = 0; i < fd.value.type.fixed_length; ++i) {
+      if (i) {
+        AddComma();
+        AddNewLine();
+      }
+      AddIndent(element_indent);
+      bounded::StructView element;
+      if (!value.GetStruct(field_offset + i * element_size, element_size,
+                           element)) {
+        return "invalid inline FlatBuffer struct array";
+      }
+      const char* error =
+          PrintBoundedFixedStruct(nested_def, element, element_indent);
+      if (error) return error;
+    }
+    AddNewLine();
+    AddIndent(indent);
+    text += ']';
+    return nullptr;
+  }
+
+  template <typename T>
+  const char* PrintBoundedStructArray(const FieldDef& fd,
+                                      const bounded::StructView& value,
+                                      int indent, int& fieldout) {
+    const size_t field_offset = fd.value.offset;
+    if (field_offset > value.size() ||
+        fd.value.type.fixed_length >
+            (value.size() - field_offset) / sizeof(T)) {
+      return "invalid inline FlatBuffer array";
+    }
+    BeginBoundedStructField(fd, indent, fieldout);
+    const auto elem_indent = indent + Indent();
+    text += '[';
+    AddNewLine();
+    for (size_t i = 0; i < fd.value.type.fixed_length; ++i) {
+      if (i) {
+        AddComma();
+        AddNewLine();
+      }
+      AddIndent(elem_indent);
+      T scalar{};
+      if (!value.GetScalar(field_offset + i * sizeof(T), scalar))
+        return "invalid inline FlatBuffer array";
+      PrintScalar(scalar, fd.value.type.VectorType(), elem_indent);
+    }
+    AddNewLine();
+    AddIndent(indent);
+    text += ']';
+    return nullptr;
+  }
+
+  const char* PrintBoundedFixedStruct(const StructDef& struct_def,
+                                      const bounded::StructView& value,
+                                      int indent) {
+    text += '{';
+    int fieldout = 0;
+    const auto elem_indent = indent + Indent();
+    for (auto it = struct_def.fields.vec.begin();
+         it != struct_def.fields.vec.end(); ++it) {
+      const FieldDef& fd = **it;
+      const char* error = nullptr;
+      switch (fd.value.type.base_type) {
+        case BASE_TYPE_STRUCT:
+          error = PrintBoundedNestedStruct(fd, value, elem_indent, fieldout);
+          break;
+#define FLATBUFFERS_TD(ENUM, IDLTYPE, CTYPE, ...)                              \
+  case BASE_TYPE_##ENUM:                                                       \
+    error = PrintBoundedStructScalar<CTYPE>(fd, value, elem_indent, fieldout); \
+    break;
+          FLATBUFFERS_GEN_TYPES_SCALAR(FLATBUFFERS_TD)
+#undef FLATBUFFERS_TD
+        case BASE_TYPE_ARRAY:
+          if (fd.value.type.VectorType().base_type == BASE_TYPE_STRUCT) {
+            error =
+                PrintBoundedNestedStructArray(fd, value, elem_indent, fieldout);
+            break;
+          }
+          switch (fd.value.type.VectorType().base_type) {
+#define FLATBUFFERS_ARRAY_TD(ENUM, IDLTYPE, CTYPE, ...)                       \
+  case BASE_TYPE_##ENUM:                                                      \
+    error = PrintBoundedStructArray<CTYPE>(fd, value, elem_indent, fieldout); \
+    break;
+            FLATBUFFERS_GEN_TYPES_SCALAR(FLATBUFFERS_ARRAY_TD)
+#undef FLATBUFFERS_ARRAY_TD
+            default:
+              return "unsupported bounded inline FlatBuffer array";
+          }
+          break;
+        default:
+          return "unsupported bounded inline FlatBuffer field";
+      }
+      if (error) return error;
+    }
+    AddNewLine();
+    AddIndent(indent);
+    text += '}';
+    return nullptr;
+  }
+
+  template <typename SizeT>
+  const char* PrintBoundedFixedStructVector(
+      const bounded::StructVectorView<SizeT>& values,
+      const StructDef& struct_def, int indent) {
+    const auto elem_indent = indent + Indent();
+    text += '[';
+    AddNewLine();
+    for (size_t i = 0; i < values.size(); ++i) {
+      if (i) {
+        AddComma();
+        AddNewLine();
+      }
+      AddIndent(elem_indent);
+      bounded::StructView value;
+      if (!values.Get(i, value)) return "invalid inline FlatBuffer vector";
+      const char* error =
+          PrintBoundedFixedStruct(struct_def, value, elem_indent);
+      if (error) return error;
+    }
+    AddNewLine();
+    AddIndent(indent);
+    text += ']';
+    return nullptr;
+  }
+
+  const char* PrintBoundedFixedStructVectorField(const FieldDef& fd,
+                                                 const Table* table,
+                                                 int indent) {
+    const StructDef& struct_def = *fd.value.type.VectorType().struct_def;
+    bounded::TableView bounded_table;
+    if (!GetBoundedTableView(table, bounded_table))
+      return "invalid FlatBuffer table";
+    if (fd.offset64) {
+      bounded::StructVectorView<uoffset64_t> values;
+      return bounded_table.GetStructVector64(fd.value.offset,
+                                             struct_def.bytesize, values)
+                 ? PrintBoundedFixedStructVector(values, struct_def, indent)
+                 : "invalid inline FlatBuffer vector";
+    }
+    bounded::StructVectorView<> values;
+    return bounded_table.GetStructVector(fd.value.offset, struct_def.bytesize,
+                                         values)
+               ? PrintBoundedFixedStructVector(values, struct_def, indent)
+               : "invalid inline FlatBuffer vector";
   }
 
   // Generate text for non-scalar field.
@@ -287,27 +922,163 @@ struct JsonPrinter {
       FLATBUFFERS_ASSERT(IsStruct(fd.value.type) || IsArray(fd.value.type));
       val = reinterpret_cast<const Struct*>(table)->GetStruct<const void*>(
           fd.value.offset);
+    } else if (!source_buffer.empty() && IsStruct(fd.value.type) &&
+               fd.value.type.struct_def->fixed) {
+      bounded::TableView bounded_table;
+      bounded::StructView bounded_struct;
+      const uint8_t* struct_data;
+      if (!GetBoundedTableView(table, bounded_table) ||
+          !bounded_table.GetStruct(fd.value.offset,
+                                   fd.value.type.struct_def->bytesize,
+                                   bounded_struct)) {
+        return "invalid inline FlatBuffer struct";
+      }
+      if (CanPrintBoundedFixedStruct(*fd.value.type.struct_def)) {
+        return PrintBoundedFixedStruct(*fd.value.type.struct_def,
+                                       bounded_struct, indent);
+      }
+      if (!bounded_struct.GetSpan(struct_data))
+        return "invalid inline FlatBuffer struct";
+      val = struct_data;
+    } else if (!source_buffer.empty() &&
+               fd.value.type.base_type == BASE_TYPE_STRING) {
+      bounded::TableView bounded_table;
+      bounded::StringView bounded_string;
+      const char* string_data;
+      size_t string_length;
+      if (!GetBoundedTableView(table, bounded_table) ||
+          !bounded_table.GetString(fd.value.offset, bounded_string) ||
+          !bounded_string.GetSpan(string_data, string_length)) {
+        return "invalid FlatBuffer string";
+      }
+      bool ok = EscapeString(string_data, string_length, &text,
+                             opts.allow_non_utf8, opts.natural_utf8);
+      return ok ? nullptr : "string contains non-utf8 bytes";
     } else if (fd.flexbuffer && opts.json_nested_flexbuffers) {
-      // We could verify this FlexBuffer before access, but since this sits
-      // inside a FlatBuffer that we don't know wether it has been verified or
-      // not, there is little point making this part safer than the parent..
-      // The caller should really be verifying the whole.
-      // If the whole buffer is corrupt, we likely crash before we even get
-      // here.
-      auto vec = table->GetPointer<const Vector<uint8_t>*>(fd.value.offset);
-      auto root = flexbuffers::GetRoot(vec->data(), vec->size());
-      root.ToString(true, opts.strict_json, text);
+      bounded::BufferView flex_buffer;
+      if (!GetByteVectorView(fd, table, flex_buffer)) {
+        return "invalid nested FlexBuffer";
+      }
+      bounded::FlexBufferView root;
+      if (!bounded::FlexBufferView::Create(flex_buffer, root) ||
+          !root.ToString(true, opts.strict_json, text)) {
+        return "invalid nested FlexBuffer";
+      }
       return nullptr;
+    } else if (!source_buffer.empty() &&
+               (fd.value.type.base_type == BASE_TYPE_VECTOR ||
+                fd.value.type.base_type == BASE_TYPE_VECTOR64) &&
+               fd.value.type.VectorType().base_type == BASE_TYPE_STRING) {
+      return PrintBoundedStringVectorField(fd, table, indent);
+    } else if (!source_buffer.empty() &&
+               (fd.value.type.base_type == BASE_TYPE_VECTOR ||
+                fd.value.type.base_type == BASE_TYPE_VECTOR64) &&
+               IsStruct(fd.value.type.VectorType())) {
+      return PrintBoundedFixedStructVectorField(fd, table, indent);
+    } else if (!source_buffer.empty() &&
+               (fd.value.type.base_type == BASE_TYPE_VECTOR ||
+                fd.value.type.base_type == BASE_TYPE_VECTOR64) &&
+               IsTable(fd.value.type.VectorType())) {
+      return PrintBoundedTableVectorField(fd, table, indent);
+    } else if (!source_buffer.empty() &&
+               (fd.value.type.base_type == BASE_TYPE_VECTOR ||
+                fd.value.type.base_type == BASE_TYPE_VECTOR64) &&
+               fd.value.type.VectorType().base_type == BASE_TYPE_UNION) {
+      return PrintBoundedUnionVectorField(fd, table, indent);
+    } else if (!source_buffer.empty() &&
+               (fd.value.type.base_type == BASE_TYPE_VECTOR ||
+                fd.value.type.base_type == BASE_TYPE_VECTOR64) &&
+               IsScalar(fd.value.type.VectorType().base_type) &&
+               !(fd.nested_flatbuffer && opts.json_nested_flatbuffers)) {
+      return PrintBoundedScalarVectorField(fd, table, indent);
+    } else if (!source_buffer.empty() &&
+               fd.value.type.base_type == BASE_TYPE_UNION) {
+      bounded::TableView bounded_table;
+      bounded::UnionView union_value;
+      if (!fd.sibling_union_field ||
+          !GetBoundedTableView(table, bounded_table) ||
+          !bounded_table.GetUnion<BoundedUnionTag>(
+              fd.sibling_union_field->value.offset, fd.value.offset,
+              union_value)) {
+        return "invalid FlatBuffer union";
+      }
+      return PrintBoundedUnionValue(union_value, fd.value.type, indent);
     } else if (fd.nested_flatbuffer && opts.json_nested_flatbuffers) {
-      auto vec = table->GetPointer<const Vector<uint8_t>*>(fd.value.offset);
-      auto root = GetRoot<Table>(vec->data());
-      return GenStruct(*fd.nested_flatbuffer, root, indent);
+      bounded::BufferView nested_buffer;
+      bounded::TableView bounded_root;
+      if (!GetByteVectorView(fd, table, nested_buffer) ||
+          !nested_buffer.GetRoot(bounded_root)) {
+        return "invalid nested FlatBuffer";
+      }
+      // Continue from the bounded nested byte span. The outer Table pointer
+      // path would re-read the offset and derive a vector data pointer without
+      // carrying its extent, even though GetByteVectorView already validated
+      // the vector and supplied its bounded subview.
+      const bounded::BufferView parent_buffer = source_buffer;
+      source_buffer = nested_buffer;
+      InvalidateBoundedTableCache();
+      const char* error =
+          PrintBoundedTableValue(*fd.nested_flatbuffer, bounded_root, indent);
+      source_buffer = parent_buffer;
+      InvalidateBoundedTableCache();
+      return error;
+    } else if (!source_buffer.empty() &&
+               (fd.value.type.base_type == BASE_TYPE_VECTOR ||
+                fd.value.type.base_type == BASE_TYPE_VECTOR64)) {
+      if (!ValidateVectorField(fd, table)) return "invalid FlatBuffer vector";
+      val = table->GetPointer<const void*>(fd.value.offset);
+    } else if (!source_buffer.empty() && IsTable(fd.value.type)) {
+      bounded::TableView bounded_table;
+      bounded::TableView child_table;
+      if (!GetBoundedTableView(table, bounded_table) ||
+          !(fd.offset64
+                ? bounded_table.GetTable64(fd.value.offset, child_table)
+                : bounded_table.GetTable(fd.value.offset, child_table))) {
+        return "invalid nested FlatBuffer table";
+      }
+      return PrintBoundedTableValue(*fd.value.type.struct_def, child_table,
+                                    indent);
+    } else if (!source_buffer.empty() && !IsStruct(fd.value.type)) {
+      // Sized input must never fall through to an unchecked pointer lookup.
+      return "unsupported bounded FlatBuffer field";
     } else {
       val = IsStruct(fd.value.type)
                 ? table->GetStruct<const void*>(fd.value.offset)
                 : table->GetPointer<const void*>(fd.value.offset);
     }
     return PrintOffset(val, fd.value.type, indent, prev_val, -1);
+  }
+
+  template <typename T>
+  const char* GenBoundedScalarField(const FieldDef& fd, const Table* table,
+                                    int indent, int& fieldout) {
+    bounded::TableView bounded_table;
+    T value{};
+    bool present = false;
+    if (!GetBoundedTableView(table, bounded_table) ||
+        !bounded_table.GetScalarIfPresent(fd.value.offset, value, present)) {
+      return "invalid FlatBuffer scalar";
+    }
+    const bool output_anyway =
+        (opts.output_default_scalars_in_json || fd.key) && !fd.deprecated;
+    if (!present && !output_anyway) return nullptr;
+    if (fieldout++) AddComma();
+    AddNewLine();
+    AddIndent(indent);
+    OutputIdentifier(fd.name);
+    if (!opts.protobuf_ascii_alike ||
+        (fd.value.type.base_type != BASE_TYPE_STRUCT &&
+         fd.value.type.base_type != BASE_TYPE_VECTOR)) {
+      text += ':';
+    }
+    text += ' ';
+    if (!present && fd.IsOptional()) {
+      text += "null";
+    } else {
+      if (!present) value = GetFieldDefault<T>(fd);
+      PrintScalar(value, fd.value.type, indent);
+    }
+    return nullptr;
   }
 
   // Generate text for a struct or table, values separated by commas, indented,
@@ -321,7 +1092,34 @@ struct JsonPrinter {
     for (auto it = struct_def.fields.vec.begin();
          it != struct_def.fields.vec.end(); ++it) {
       FieldDef& fd = **it;
-      auto is_present = struct_def.fixed || table->CheckField(fd.value.offset);
+      if (!struct_def.fixed && !source_buffer.empty() &&
+          IsScalar(fd.value.type.base_type)) {
+        const char* error = nullptr;
+        switch (fd.value.type.base_type) {
+#define FLATBUFFERS_TD(ENUM, IDLTYPE, CTYPE, ...)                           \
+  case BASE_TYPE_##ENUM:                                                    \
+    error = GenBoundedScalarField<CTYPE>(fd, table, elem_indent, fieldout); \
+    break;
+          FLATBUFFERS_GEN_TYPES_SCALAR(FLATBUFFERS_TD)
+#undef FLATBUFFERS_TD
+          default:
+            return "unsupported bounded FlatBuffer scalar";
+        }
+        if (error) return error;
+        continue;
+      }
+      bool is_present = struct_def.fixed;
+      if (!struct_def.fixed) {
+        if (source_buffer.empty()) {
+          is_present = table->CheckField(fd.value.offset);
+        } else {
+          bounded::TableView bounded_table;
+          if (!GetBoundedTableView(table, bounded_table) ||
+              !bounded_table.HasField(fd.value.offset, is_present)) {
+            return "invalid FlatBuffer table";
+          }
+        }
+      }
       auto output_anyway = (opts.output_default_scalars_in_json || fd.key) &&
                            IsScalar(fd.value.type.base_type) && !fd.deprecated;
       if (is_present || output_anyway) {
@@ -340,7 +1138,8 @@ struct JsonPrinter {
         switch (fd.value.type.base_type) {
         #define FLATBUFFERS_TD(ENUM, IDLTYPE, CTYPE, ...) \
           case BASE_TYPE_ ## ENUM: { \
-            GenField<CTYPE>(fd, table, struct_def.fixed, elem_indent); \
+            auto err = GenField<CTYPE>(fd, table, struct_def.fixed, elem_indent); \
+            if (err) return err; \
             break; }
             FLATBUFFERS_GEN_TYPES_SCALAR(FLATBUFFERS_TD)
         #undef FLATBUFFERS_TD
@@ -358,8 +1157,12 @@ struct JsonPrinter {
         }
         // clang-format on
         // Track prev val for use with union types.
-        if (struct_def.fixed) {
+        if (struct_def.fixed && source_buffer.empty()) {
           prev_val = reinterpret_cast<const uint8_t*>(table) + fd.value.offset;
+        } else if (!source_buffer.empty()) {
+          // Bounded union fields read their discriminator from TableView; do
+          // not derive an unbounded member pointer when the source has bounds.
+          prev_val = nullptr;
         } else {
           prev_val = table->GetAddressOf(fd.value.offset);
         }
@@ -371,20 +1174,35 @@ struct JsonPrinter {
     return nullptr;
   }
 
-  JsonPrinter(const Parser& parser, std::string& dest)
-      : opts(parser.opts), text(dest) {
+  JsonPrinter(const Parser& parser, std::string& dest,
+              bounded::BufferView source, const Table* root_table,
+              const bounded::TableView* root_view)
+      : opts(parser.opts),
+        text(dest),
+        source_buffer(source),
+        cached_table_(root_view ? root_table : nullptr),
+        cached_bounded_table_(root_view ? *root_view : bounded::TableView()),
+        has_cached_table_(root_view != nullptr) {
     text.reserve(1024);  // Reduce amount of inevitable reallocs.
   }
 
   const IDLOptions& opts;
   std::string& text;
+  bounded::BufferView source_buffer;
+  mutable const Table* cached_table_;
+  mutable bounded::TableView cached_bounded_table_;
+  mutable bool has_cached_table_;
 };
 
-static const char* GenerateTextImpl(const Parser& parser, const Table* table,
-                                    const StructDef& struct_def,
-                                    std::string* _text) {
-  JsonPrinter printer(parser, *_text);
-  auto err = printer.GenStruct(struct_def, table, 0);
+static const char* GenerateTextImpl(
+    const Parser& parser, const Table* table, const StructDef& struct_def,
+    std::string* _text,
+    bounded::BufferView source_buffer = bounded::BufferView(),
+    const bounded::TableView* bounded_table = nullptr) {
+  JsonPrinter printer(parser, *_text, source_buffer, table, bounded_table);
+  auto err = bounded_table
+                 ? printer.PrintBoundedTableValue(struct_def, *bounded_table, 0)
+                 : printer.GenStruct(struct_def, table, 0);
   if (err) return err;
   printer.AddNewLine();
   return nullptr;
@@ -409,6 +1227,26 @@ const char* GenTextFromTable(const Parser& parser, const void* table,
   return GenerateTextImpl(parser, root, *struct_def, _text);
 }
 
+const char* GenTextFromTable(const Parser& parser, const void* buffer,
+                             size_t length, const void* table,
+                             const std::string& table_name,
+                             std::string* _text) {
+  const StructDef* struct_def = parser.LookupStruct(table_name);
+  if (struct_def == nullptr) return "unknown struct";
+  bounded::BufferView source(static_cast<const uint8_t*>(buffer), length);
+  size_t table_offset = 0;
+  bounded::TableView bounded_table;
+  if (!source.OffsetOf(static_cast<const uint8_t*>(table), sizeof(soffset_t),
+                       table_offset) ||
+      !source.GetTableAt(table_offset, bounded_table)) {
+    return "invalid FlatBuffer table";
+  }
+  // The bounded path reads table fields through `bounded_table`; do not keep
+  // a raw table pointer in the printer after the address has been validated.
+  return GenerateTextImpl(parser, nullptr, *struct_def, _text, source,
+                          &bounded_table);
+}
+
 // Deprecated: please use `GenText`
 const char* GenerateText(const Parser& parser, const void* flatbuffer,
                          std::string* _text) {
@@ -424,6 +1262,20 @@ const char* GenText(const Parser& parser, const void* flatbuffer,
   return GenerateTextImpl(parser, root, *parser.root_struct_def_, _text);
 }
 
+const char* GenText(const Parser& parser, const void* flatbuffer, size_t length,
+                    std::string* _text) {
+  FLATBUFFERS_ASSERT(parser.root_struct_def_);  // call SetRootType()
+  bounded::TableView bounded_root;
+  if (!bounded::BufferView(static_cast<const uint8_t*>(flatbuffer), length)
+           .GetRoot(bounded_root, parser.opts.size_prefixed)) {
+    return "invalid FlatBuffer root";
+  }
+  return GenerateTextImpl(
+      parser, nullptr, *parser.root_struct_def_, _text,
+      bounded::BufferView(static_cast<const uint8_t*>(flatbuffer), length),
+      &bounded_root);
+}
+
 static std::string TextFileName(const std::string& path,
                                 const std::string& file_name) {
   return path + file_name + ".json";
@@ -436,10 +1288,28 @@ const char* GenerateTextFile(const Parser& parser, const std::string& path,
 }
 
 const char* GenTextFile(const Parser& parser, const std::string& path,
+                        const std::string& file_name,
+                        const bounded::FlexBufferView& flexbuffer) {
+  std::string json;
+  if (!flexbuffer.ToString(true, parser.opts.strict_json, json)) {
+    return "invalid FlexBuffer";
+  }
+  return parser.opts.file_saver->SaveFile(TextFileName(path, file_name).c_str(),
+                                          json.c_str(), json.size(), true)
+             ? nullptr
+             : "SaveFile failed";
+}
+
+const char* GenTextFile(const Parser& parser, const std::string& path,
                         const std::string& file_name) {
   if (parser.opts.use_flexbuffers) {
     std::string json;
-    parser.flex_root_.ToString(true, parser.opts.strict_json, json);
+    bounded::FlexBufferView flexbuffer;
+    if (!bounded::FlexBufferBuilderViewAccess::Create(parser.flex_builder_,
+                                                      flexbuffer) ||
+        !flexbuffer.ToString(true, parser.opts.strict_json, json)) {
+      return "invalid FlexBuffer";
+    }
     return parser.opts.file_saver->SaveFile(
                TextFileName(path, file_name).c_str(), json.c_str(), json.size(),
                true)
@@ -448,7 +1318,8 @@ const char* GenTextFile(const Parser& parser, const std::string& path,
   }
   if (!parser.builder_.GetSize() || !parser.root_struct_def_) return nullptr;
   std::string text;
-  auto err = GenText(parser, parser.builder_.GetBufferPointer(), &text);
+  auto err = GenText(parser, parser.builder_.GetBufferPointer(),
+                     parser.builder_.GetSize(), &text);
   if (err) return err;
   return parser.opts.file_saver->SaveFile(TextFileName(path, file_name).c_str(),
                                           text, false)

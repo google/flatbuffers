@@ -95,18 +95,21 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
         flatc_version_(flatc_version),
         namer_(NimDefaultConfig(), NimKeywords()) {}
 
-  Status GenerateFromSchema(const r::Schema* schema,
-                            const CodeGenOptions& options)
+  Status GenerateFromBfbsView(const BfbsView& schema_view,
+                              const CodeGenOptions& options)
       FLATBUFFERS_OVERRIDE {
+    (void)schema_view;
     options_ = options;
-    ForAllEnums(schema->enums(), [&](const r::Enum* enum_def) {
-      StartCodeBlock(enum_def);
-      GenerateEnum(enum_def);
-    });
-    ForAllObjects(schema->objects(), [&](const r::Object* object) {
-      StartCodeBlock(object);
-      GenerateObject(object);
-    });
+    if (!ForAllSchemaEnums([&](const r::Enum* enum_def) {
+          StartCodeBlock(enum_def);
+          GenerateEnum(enum_def);
+        }) ||
+        !ForAllSchemaObjects([&](const r::Object* object) {
+          StartCodeBlock(object);
+          GenerateObject(object);
+        })) {
+      return FAILED_VERIFICATION;
+    }
     return OK;
   }
 
@@ -165,20 +168,31 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
     std::string code;
 
     std::string ns;
-    const std::string enum_name = namer_.Type(namer_.Denamespace(enum_def, ns));
+    const std::string enum_name =
+        namer_.Type(namer_.Denamespace(ReadSchemaEnumName(enum_def), ns));
     const std::string enum_type =
-        GenerateTypeBasic(enum_def->underlying_type());
+        GenerateType(GetSchemaEnumUnderlyingType(enum_def));
 
-    GenerateDocumentation(enum_def->documentation(), "", code);
+    GenerateDocumentation(enum_def, reflection::Enum::VT_DOCUMENTATION, "",
+                          code);
     code += "type " + enum_name + Export + "{.pure.} = enum\n";
 
-    ForAllEnumValues(enum_def, [&](const reflection::EnumVal* enum_val) {
-      GenerateDocumentation(enum_val->documentation(), "  ", code);
-      code += "  " + namer_.Variant(enum_val->name()->str()) + " = " +
-              NumToString(enum_val->value()) + "." + enum_type + ",\n";
+    ForAllSchemaEnumValues(enum_def, [&](const reflection::EnumVal* enum_val) {
+      GenerateDocumentation(enum_val, reflection::EnumVal::VT_DOCUMENTATION,
+                            "  ", code);
+      std::string enum_value_name;
+      int64_t enum_value = 0;
+      GetSchemaStringField(enum_val, reflection::EnumVal::VT_NAME,
+                           enum_value_name);
+      GetSchemaScalarField(enum_val, reflection::EnumVal::VT_VALUE, int64_t{0},
+                           enum_value);
+      code += "  " + namer_.Variant(enum_value_name) + " = " +
+              NumToString(enum_value) + "." + enum_type + ",\n";
     });
 
-    EmitCodeBlock(code, enum_name, ns, enum_def->declaration_file()->str());
+    EmitCodeBlock(
+        code, enum_name, ns,
+        ReadSchemaStringField(enum_def, reflection::Enum::VT_DECLARATION_FILE));
   }
 
   void GenerateObject(const r::Object* object) {
@@ -187,34 +201,44 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
     std::string code;
 
     std::string ns;
-    const std::string object_name = namer_.Type(namer_.Denamespace(object, ns));
+    const std::string object_name =
+        namer_.Type(namer_.Denamespace(ReadSchemaObjectName(object), ns));
 
-    GenerateDocumentation(object->documentation(), "", code);
+    GenerateDocumentation(object, reflection::Object::VT_DOCUMENTATION, "",
+                          code);
     code += "type " + object_name + "* = object of FlatObj\n";
 
     // Create all the field accessors.
     ForAllFields(object, /*reverse=*/false, [&](const r::Field* field) {
       // Skip writing deprecated fields altogether.
-      if (field->deprecated()) {
+      if (ReadSchemaScalarField(field, reflection::Field::VT_DEPRECATED,
+                                uint8_t{0}) != 0) {
         return;
       }
 
-      const std::string field_name = namer_.Field(*field);
-      const r::BaseType base_type = field->type()->base_type();
-      std::string field_type = GenerateType(field->type());
+      const std::string field_name = namer_.Field(ReadSchemaFieldName(field));
+      const r::BaseType base_type =
+          GetSchemaTypeBaseType(GetSchemaFieldType(field));
+      std::string field_type = GenerateType(GetSchemaFieldType(field));
 
-      if (field->optional() && !object->is_struct()) {
+      if (ReadSchemaScalarField(field, reflection::Field::VT_OPTIONAL,
+                                uint8_t{0}) != 0 &&
+          !IsSchemaObjectStruct(object)) {
         RegisterImports("std/options", "");
         field_type = "Option[" + field_type + "]";
       }
 
       const std::string offset_prefix =
-          "let o = self.tab.Offset(" + NumToString(field->offset()) + ")\n";
+          "let o = self.tab.Offset(" +
+          NumToString(ReadSchemaScalarField(field, reflection::Field::VT_OFFSET,
+                                            uint16_t{0})) +
+          ")\n";
       const std::string offset_prefix_2 = "if o != 0:\n";
 
       if (IsScalar(base_type) || base_type == r::String ||
           base_type == r::Obj || base_type == r::Union) {
-        GenerateDocumentation(field->documentation(), "", code);
+        GenerateDocumentation(field, reflection::Field::VT_DOCUMENTATION, "",
+                              code);
 
         std::string getter_signature = "func " + namer_.Method(field_name) +
                                        "*(self: " + object_name +
@@ -226,35 +250,46 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
         std::string setter_code;
 
         if (base_type == r::Obj || base_type == r::Union ||
-            field->type()->index() >= 0) {
+            GetSchemaTypeIndex(GetSchemaFieldType(field)) >= 0) {
           RegisterImports(object, field);
         }
 
-        if (object->is_struct()) {
-          std::string field_getter =
-              GenerateGetter(field->type(), NumToString(field->offset()));
+        if (IsSchemaObjectStruct(object)) {
+          std::string field_getter = GenerateGetter(
+              GetSchemaFieldType(field),
+              NumToString(ReadSchemaScalarField(
+                  field, reflection::Field::VT_OFFSET, uint16_t{0})));
           getter_code += "  return " + field_getter + "\n";
 
           if (IsScalar(base_type)) {
-            setter_code += "  return self.tab.Mutate(self.tab.Pos + " +
-                           NumToString(field->offset()) + ", n)\n";
+            setter_code +=
+                "  return self.tab.Mutate(self.tab.Pos + " +
+                NumToString(ReadSchemaScalarField(
+                    field, reflection::Field::VT_OFFSET, uint16_t{0})) +
+                ", n)\n";
           }
         } else {
           // Table accessors
           getter_code += "  " + offset_prefix;
           getter_code += "  " + offset_prefix_2;
-          std::string field_getter = GenerateGetter(field->type(), "o");
-          if (field->optional()) {
+          std::string field_getter =
+              GenerateGetter(GetSchemaFieldType(field), "o");
+          if (ReadSchemaScalarField(field, reflection::Field::VT_OPTIONAL,
+                                    uint8_t{0}) != 0) {
             field_getter = "some(" + field_getter + ")";
           }
           getter_code += "    return " + field_getter + "\n";
-          if (!field->optional()) {
+          if (ReadSchemaScalarField(field, reflection::Field::VT_OPTIONAL,
+                                    uint8_t{0}) == 0) {
             getter_code += "  return " + DefaultValue(field) + "\n";
           }
 
           if (IsScalar(base_type)) {
-            setter_code += "  return self.tab.MutateSlot(" +
-                           NumToString(field->offset()) + ", n)\n";
+            setter_code +=
+                "  return self.tab.MutateSlot(" +
+                NumToString(ReadSchemaScalarField(
+                    field, reflection::Field::VT_OFFSET, uint16_t{0})) +
+                ", n)\n";
           }
         }
         code += getter_signature + getter_code;
@@ -262,11 +297,13 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
           code += setter_signature + setter_code;
         }
       } else if (base_type == r::Array || base_type == r::Vector) {
-        const r::BaseType vector_base_type = field->type()->element();
-        uint32_t element_size = field->type()->element_size();
+        const r::BaseType vector_base_type =
+            GetSchemaTypeBaseType(GetSchemaFieldType(field), true);
+        uint32_t element_size =
+            GetSchemaTypeElementSize(GetSchemaFieldType(field));
 
         if (vector_base_type == r::Obj || vector_base_type == r::Union ||
-            field->type()->index() >= 0) {
+            GetSchemaTypeIndex(GetSchemaFieldType(field)) >= 0) {
           RegisterImports(object, field, true);
         }
 
@@ -279,17 +316,19 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
 
         // Get single vector field:
         code += "func " + namer_.Method(field_name) + "*(self: " + object_name +
-                ", j: int): " + GenerateType(field->type(), true) + " = \n";
+                ", j: int): " + GenerateType(GetSchemaFieldType(field), true) +
+                " = \n";
         code += "  " + offset_prefix;
         code += "  " + offset_prefix_2;
         code += "    var x = self.tab.Vector(o)\n";
         code +=
             "    x += j.uoffset * " + NumToString(element_size) + ".uoffset\n";
-        code += "    return " + GenerateGetter(field->type(), "x", true) + "\n";
+        code += "    return " +
+                GenerateGetter(GetSchemaFieldType(field), "x", true) + "\n";
 
         // Get entire vector:
         code += "func " + namer_.Method(field_name) + "*(self: " + object_name +
-                "): " + GenerateType(field->type()) + " = \n";
+                "): " + GenerateType(GetSchemaFieldType(field)) + " = \n";
         code += "  let len = self." + field_name + "Length\n";
         code += "  for i in countup(0, len - 1):\n";
         code += "    result.add(self." + field_name + "(i))\n";
@@ -299,7 +338,7 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
     });
 
     // Create all the builders
-    if (object->is_struct()) {
+    if (IsSchemaObjectStruct(object)) {
       code += "proc " + namer_.Function(object_name + "Create") +
               "*(self: var Builder";
       code += GenerateStructBuilderArgs(object);
@@ -310,34 +349,42 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
       // Table builders
       code += "proc " + namer_.Function(object_name + "Start") +
               "*(builder: var Builder) =\n";
-      code += "  builder.StartObject(" + NumToString(object->fields()->size()) +
-              ")\n";
+      code += "  builder.StartObject(" +
+              NumToString(GetSchemaObjectFieldCount(object)) + ")\n";
 
       ForAllFields(object, /*reverse=*/false, [&](const r::Field* field) {
-        if (field->deprecated()) {
+        if (ReadSchemaScalarField(field, reflection::Field::VT_DEPRECATED,
+                                  uint8_t{0}) != 0) {
           return;
         }
 
-        const std::string field_name = namer_.Field(*field);
-        const std::string variable_name = namer_.Variable(*field);
-        const std::string variable_type = GenerateTypeBasic(field->type());
+        const std::string schema_field_name = ReadSchemaFieldName(field);
+        const std::string field_name = namer_.Field(schema_field_name);
+        const std::string variable_name = namer_.Variable(schema_field_name);
+        const std::string variable_type =
+            GenerateTypeBasic(GetSchemaFieldType(field));
 
         code += "proc " + namer_.Function(object_name + "Add" + field_name) +
                 "*(builder: var Builder, " + variable_name + ": " +
                 variable_type + ") =\n";
         code += "  builder.Prepend" + GenerateMethod(field) + "Slot(" +
-                NumToString(field->id()) + ", " + variable_name + ", default(" +
-                variable_type + "))\n";
+                NumToString(ReadSchemaScalarField(
+                    field, reflection::Field::VT_ID, uint16_t{0})) +
+                ", " + variable_name + ", default(" + variable_type + "))\n";
 
-        if (IsVector(field->type()->base_type())) {
+        if (IsVector(GetSchemaTypeBaseType(GetSchemaFieldType(field)))) {
           code += "proc " +
                   namer_.Function(object_name + "Start" + field_name) +
                   "Vector*(builder: var Builder, numElems: uoffset) =\n";
 
-          const int32_t element_size = field->type()->element_size();
+          const int32_t element_size =
+              GetSchemaTypeElementSize(GetSchemaFieldType(field));
           int32_t alignment = element_size;
-          if (IsStruct(field->type(), /*use_element=*/true)) {
-            alignment = GetObjectByIndex(field->type()->index())->minalign();
+          if (IsStruct(GetSchemaFieldType(field), /*use_element=*/true)) {
+            const reflection::Object* object =
+                GetObjectByIndex(GetSchemaTypeIndex(GetSchemaFieldType(field)));
+            alignment = ReadSchemaScalarField(
+                object, reflection::Object::VT_MINALIGN, int32_t{0});
           }
 
           code += "  builder.StartVector(" + NumToString(element_size) +
@@ -349,31 +396,32 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
               "*(builder: var Builder): uoffset =\n";
       code += "  return builder.EndObject()\n";
     }
-    EmitCodeBlock(code, object_name, ns, object->declaration_file()->str());
+    EmitCodeBlock(
+        code, object_name, ns,
+        ReadSchemaStringField(object, reflection::Object::VT_DECLARATION_FILE));
   }
 
  private:
-  void GenerateDocumentation(
-      const flatbuffers::Vector<flatbuffers::Offset<flatbuffers::String>>*
-          documentation,
-      std::string indent, std::string& code) const {
-    flatbuffers::ForAllDocumentation(
-        documentation, [&](const flatbuffers::String* str) {
-          code += indent + "# " + str->str() + "\n";
-        });
+  void GenerateDocumentation(const void* owner_table, voffset_t field,
+                             std::string indent, std::string& code) const {
+    ForAllSchemaDocumentationField(
+        owner_table, field,
+        [&](const std::string& str) { code += indent + "# " + str + "\n"; });
   }
 
   std::string GenerateStructBuilderArgs(const r::Object* object,
                                         std::string prefix = "") const {
     std::string signature;
     ForAllFields(object, /*reverse=*/false, [&](const r::Field* field) {
-      if (IsStructOrTable(field->type()->base_type())) {
-        const r::Object* field_object = GetObject(field->type());
+      if (IsStructOrTable(GetSchemaTypeBaseType(GetSchemaFieldType(field)))) {
+        const r::Object* field_object = GetObject(GetSchemaFieldType(field));
         signature += GenerateStructBuilderArgs(
-            field_object, prefix + namer_.Variable(*field) + "_");
+            field_object,
+            prefix + namer_.Variable(ReadSchemaFieldName(field)) + "_");
       } else {
-        signature += ", " + prefix + namer_.Variable(*field) + ": " +
-                     GenerateType(field->type());
+        signature += ", " + prefix +
+                     namer_.Variable(ReadSchemaFieldName(field)) + ": " +
+                     GenerateType(GetSchemaFieldType(field));
       }
     });
     return signature;
@@ -382,22 +430,30 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
   std::string AppendStructBuilderBody(const r::Object* object,
                                       std::string prefix = "") const {
     std::string code;
-    code += "  self.Prep(" + NumToString(object->minalign()) + ", " +
-            NumToString(object->bytesize()) + ")\n";
+    code += "  self.Prep(" +
+            NumToString(ReadSchemaScalarField(
+                object, reflection::Object::VT_MINALIGN, int32_t{0})) +
+            ", " +
+            NumToString(ReadSchemaScalarField(
+                object, reflection::Object::VT_BYTESIZE, int32_t{0})) +
+            ")\n";
 
     // We need to reverse the order we iterate over, since we build the
     // buffer backwards.
     ForAllFields(object, /*reverse=*/true, [&](const r::Field* field) {
-      const int32_t num_padding_bytes = field->padding();
+      const int32_t num_padding_bytes = ReadSchemaScalarField(
+          field, reflection::Field::VT_PADDING, uint16_t{0});
       if (num_padding_bytes) {
         code += "  self.Pad(" + NumToString(num_padding_bytes) + ")\n";
       }
-      if (IsStructOrTable(field->type()->base_type())) {
-        const r::Object* field_object = GetObject(field->type());
-        code += AppendStructBuilderBody(field_object,
-                                        prefix + namer_.Variable(*field) + "_");
+      if (IsStructOrTable(GetSchemaTypeBaseType(GetSchemaFieldType(field)))) {
+        const r::Object* field_object = GetObject(GetSchemaFieldType(field));
+        code += AppendStructBuilderBody(
+            field_object,
+            prefix + namer_.Variable(ReadSchemaFieldName(field)) + "_");
       } else {
-        code += "  self.Prepend(" + prefix + namer_.Variable(*field) + ")\n";
+        code += "  self.Prepend(" + prefix +
+                namer_.Variable(ReadSchemaFieldName(field)) + ")\n";
       }
     });
 
@@ -405,7 +461,8 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
   }
 
   std::string GenerateMethod(const r::Field* field) const {
-    const r::BaseType base_type = field->type()->base_type();
+    const r::BaseType base_type =
+        GetSchemaTypeBaseType(GetSchemaFieldType(field));
     if (IsStructOrTable(base_type)) {
       return "Struct";
     }
@@ -414,8 +471,9 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
 
   std::string GenerateGetter(const r::Type* type, const std::string& offsetval,
                              bool element_type = false) const {
-    const r::BaseType base_type =
-        element_type ? type->element() : type->base_type();
+    const r::BaseType base_type = element_type
+                                      ? GetSchemaTypeBaseType(type, true)
+                                      : GetSchemaTypeBaseType(type);
     std::string offset = offsetval;
     if (!element_type) {
       offset = "self.tab.Pos + " + offset;
@@ -466,13 +524,15 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
 
   std::string GenerateType(const r::Type* type, bool element_type = false,
                            bool enum_inner = false) const {
-    const r::BaseType base_type =
-        element_type ? type->element() : type->base_type();
+    const r::BaseType base_type = element_type
+                                      ? GetSchemaTypeBaseType(type, true)
+                                      : GetSchemaTypeBaseType(type);
     if (IsScalar(base_type) && !enum_inner) {
       const r::Enum* type_enum = GetEnum(type, element_type);
       if (type_enum != nullptr) {
         std::string importns;
-        std::string type_name = Denamespace(type_enum->name()->str(), importns);
+        std::string type_name =
+            Denamespace(ReadSchemaEnumName(type_enum), importns);
         return importns + "." + type_name;
       }
     }
@@ -490,7 +550,9 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
       case r::Obj: {
         const r::Object* type_obj = GetObject(type, element_type);
         std::string importns;
-        std::string type_name = Denamespace(type_obj->name()->str(), importns);
+        std::string type_name = Denamespace(
+            ReadSchemaStringField(type_obj, reflection::Object::VT_NAME),
+            importns);
         if (type_obj == current_obj_) {
           return type_name;
         } else {
@@ -504,8 +566,9 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
 
   std::string GenerateTypeBasic(const r::Type* type,
                                 bool element_type = false) const {
-    const r::BaseType base_type =
-        element_type ? type->element() : type->base_type();
+    const r::BaseType base_type = element_type
+                                      ? GetSchemaTypeBaseType(type, true)
+                                      : GetSchemaTypeBaseType(type);
     if (IsScalar(base_type)) {
       return GenerateType(base_type);
     } else {
@@ -549,28 +612,42 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
   }
 
   std::string DefaultValue(const r::Field* field) const {
-    const r::BaseType base_type = field->type()->base_type();
+    const r::BaseType base_type =
+        GetSchemaTypeBaseType(GetSchemaFieldType(field));
     if (IsFloatingPoint(base_type)) {
-      if (field->default_real() != field->default_real()) {
+      if (ReadSchemaScalarField(field, reflection::Field::VT_DEFAULT_REAL,
+                                double{0.0}) !=
+          ReadSchemaScalarField(field, reflection::Field::VT_DEFAULT_REAL,
+                                double{0.0})) {
         return "NaN";
-      } else if (field->default_real() ==
+      } else if (ReadSchemaScalarField(
+                     field, reflection::Field::VT_DEFAULT_REAL, double{0.0}) ==
                  std::numeric_limits<double>::infinity()) {
         return "Inf";
-      } else if (field->default_real() ==
+      } else if (ReadSchemaScalarField(
+                     field, reflection::Field::VT_DEFAULT_REAL, double{0.0}) ==
                  -std::numeric_limits<double>::infinity()) {
         return "-Inf";
       }
-      return NumToString(field->default_real());
+      return NumToString(ReadSchemaScalarField(
+          field, reflection::Field::VT_DEFAULT_REAL, double{0.0}));
     }
     if (IsBool(base_type)) {
-      return field->default_integer() ? "true" : "false";
+      return ReadSchemaScalarField(field, reflection::Field::VT_DEFAULT_INTEGER,
+                                   int64_t{0})
+                 ? "true"
+                 : "false";
     }
     if (IsScalar(base_type)) {
-      const r::Enum* type_enum = GetEnum(field->type());
+      const r::Enum* type_enum = GetEnum(GetSchemaFieldType(field));
       if (type_enum != nullptr) {
-        return "type(result)(" + NumToString((field->default_integer())) + ")";
+        return "type(result)(" +
+               NumToString((ReadSchemaScalarField(
+                   field, reflection::Field::VT_DEFAULT_INTEGER, int64_t{0}))) +
+               ")";
       }
-      return NumToString((field->default_integer()));
+      return NumToString((ReadSchemaScalarField(
+          field, reflection::Field::VT_DEFAULT_INTEGER, int64_t{0})));
     }
     if (base_type == r::String) {
       return "\"\"";
@@ -642,28 +719,31 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
     std::string type_name;
 
     const r::BaseType type =
-        use_element ? field->type()->element() : field->type()->base_type();
+        use_element ? GetSchemaTypeBaseType(GetSchemaFieldType(field), true)
+                    : GetSchemaTypeBaseType(GetSchemaFieldType(field));
 
     if (IsStructOrTable(type)) {
-      const r::Object* object_def = GetObjectByIndex(field->type()->index());
+      const r::Object* object_def =
+          GetObjectByIndex(GetSchemaTypeIndex(GetSchemaFieldType(field)));
       if (object_def == current_obj_) {
         return;
       }
       std::string ns;
-      type_name = Denamespace(object_def->name()->str(), importns, ns);
+      type_name = Denamespace(ReadSchemaObjectName(object_def), importns, ns);
       type_name = ns.empty() ? type_name : ns + "." + type_name;
     } else {
-      const r::Enum* enum_def = GetEnumByIndex(field->type()->index());
+      const r::Enum* enum_def =
+          GetEnumByIndex(GetSchemaTypeIndex(GetSchemaFieldType(field)));
       if (enum_def == current_enum_) {
         return;
       }
       std::string ns;
-      type_name = Denamespace(enum_def->name()->str(), importns, ns);
+      type_name = Denamespace(ReadSchemaEnumName(enum_def), importns, ns);
       type_name = ns.empty() ? type_name : ns + "." + type_name;
     }
 
     std::string import_path =
-        GetRelativePathFromNamespace(object->name()->str(), type_name);
+        GetRelativePathFromNamespace(ReadSchemaObjectName(object), type_name);
     std::replace(type_name.begin(), type_name.end(), '.', '_');
     RegisterImports(import_path, importns);
   }
@@ -686,10 +766,14 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
     code += "  flatc version: " + flatc_version_ + "\n";
     code += "\n";
     code += "  Declared by  : " + declaring_file + "\n";
-    if (schema_->root_table() != nullptr) {
-      const std::string root_type = schema_->root_table()->name()->str();
-      const std::string root_file =
-          schema_->root_table()->declaration_file()->str();
+    const r::Object* root_table = nullptr;
+    std::string root_type;
+    std::string root_file;
+    if (GetSchemaRootTable(root_table) && root_table &&
+        GetSchemaStringField(root_table, reflection::Object::VT_NAME,
+                             root_type) &&
+        GetSchemaStringField(
+            root_table, reflection::Object::VT_DECLARATION_FILE, root_file)) {
       code += "  Rooting type : " + root_type + " (" + root_file + ")\n";
     }
     code += "]#\n\n";

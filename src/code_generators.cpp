@@ -224,7 +224,7 @@ std::string FloatConstantGenerator::GenFloatConstantImpl(
     const FieldDef& field) const {
   const auto& constant = field.value.constant;
   T v;
-  auto done = StringToNumber(constant.c_str(), &v);
+  auto done = StringToNumber(constant, &v);
   FLATBUFFERS_ASSERT(done);
   if (done) {
 #if (!defined(_MSC_VER) || (_MSC_VER >= 1800))

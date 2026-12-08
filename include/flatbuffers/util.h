@@ -20,7 +20,12 @@
 #include <ctype.h>
 #include <errno.h>
 
+#include <algorithm>
+
 #include "flatbuffers/base.h"
+#include "flatbuffers/bounded_access.h"
+#include "flatbuffers/bounded_numeric.h"
+#include "flatbuffers/number_format.h"
 #include "flatbuffers/stl_emulation.h"
 
 #ifndef FLATBUFFERS_PREFER_PRINTF
@@ -32,6 +37,7 @@
 #endif  // FLATBUFFERS_PREFER_PRINTF
 
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <string>
 
@@ -88,128 +94,6 @@ inline char CharToLower(char c) {
 }
 
 // @end-locale-independent functions for ASCII character set
-
-#ifdef FLATBUFFERS_PREFER_PRINTF
-template <typename T>
-size_t IntToDigitCount(T t) {
-  size_t digit_count = 0;
-  // Count the sign for negative numbers
-  if (t < 0) digit_count++;
-  // Count a single 0 left of the dot for fractional numbers
-  if (-1 < t && t < 1) digit_count++;
-  // Count digits until fractional part
-  T eps = std::numeric_limits<T>::epsilon();
-  while (t <= (-1 + eps) || (1 - eps) <= t) {
-    t /= 10;
-    digit_count++;
-  }
-  return digit_count;
-}
-
-template <typename T>
-size_t NumToStringWidth(T t, int precision = 0) {
-  size_t string_width = IntToDigitCount(t);
-  // Count the dot for floating point numbers
-  if (precision) string_width += (precision + 1);
-  return string_width;
-}
-
-template <typename T>
-std::string NumToStringImplWrapper(T t, const char* fmt, int precision = 0) {
-  size_t string_width = NumToStringWidth(t, precision);
-  std::string s(string_width, 0x00);
-  // Allow snprintf to use std::string trailing null to detect buffer overflow
-  snprintf(const_cast<char*>(s.data()), (s.size() + 1), fmt, string_width, t);
-  return s;
-}
-#endif  // FLATBUFFERS_PREFER_PRINTF
-
-// Convert an integer or floating point value to a string.
-// In contrast to std::stringstream, "char" values are
-// converted to a string of digits, and we don't use scientific notation.
-template <typename T>
-std::string NumToString(T t) {
-  // clang-format off
-
-  #ifndef FLATBUFFERS_PREFER_PRINTF
-    std::stringstream ss;
-    ss << t;
-    return ss.str();
-  #else // FLATBUFFERS_PREFER_PRINTF
-    auto v = static_cast<long long>(t);
-    return NumToStringImplWrapper(v, "%.*lld");
-  #endif // FLATBUFFERS_PREFER_PRINTF
-  // clang-format on
-}
-// Avoid char types used as character data.
-template <>
-inline std::string NumToString<signed char>(signed char t) {
-  return NumToString(static_cast<int>(t));
-}
-template <>
-inline std::string NumToString<unsigned char>(unsigned char t) {
-  return NumToString(static_cast<int>(t));
-}
-template <>
-inline std::string NumToString<char>(char t) {
-  return NumToString(static_cast<int>(t));
-}
-
-// Special versions for floats/doubles.
-template <typename T>
-std::string FloatToString(T t, int precision) {
-  // clang-format off
-
-  #ifndef FLATBUFFERS_PREFER_PRINTF
-    // to_string() prints different numbers of digits for floats depending on
-    // platform and isn't available on Android, so we use stringstream
-    std::stringstream ss;
-    // Use std::fixed to suppress scientific notation.
-    ss << std::fixed;
-    // Default precision is 6, we want that to be higher for doubles.
-    ss << std::setprecision(precision);
-    ss << t;
-    auto s = ss.str();
-  #else // FLATBUFFERS_PREFER_PRINTF
-    auto v = static_cast<double>(t);
-    auto s = NumToStringImplWrapper(v, "%0.*f", precision);
-  #endif // FLATBUFFERS_PREFER_PRINTF
-  // clang-format on
-  // Sadly, std::fixed turns "1" into "1.00000", so here we undo that.
-  auto p = s.find_last_not_of('0');
-  if (p != std::string::npos) {
-    // Strip trailing zeroes. If it is a whole number, keep one zero.
-    s.resize(p + (s[p] == '.' ? 2 : 1));
-  }
-  return s;
-}
-
-template <>
-inline std::string NumToString<double>(double t) {
-  return FloatToString(t, 12);
-}
-template <>
-inline std::string NumToString<float>(float t) {
-  return FloatToString(t, 6);
-}
-
-// Convert an integer value to a hexadecimal string.
-// The returned string length is always xdigits long, prefixed by 0 digits.
-// For example, IntToStringHex(0x23, 8) returns the string "00000023".
-inline std::string IntToStringHex(int i, int xdigits) {
-  FLATBUFFERS_ASSERT(i >= 0);
-  // clang-format off
-
-  #ifndef FLATBUFFERS_PREFER_PRINTF
-    std::stringstream ss;
-    ss << std::setw(xdigits) << std::setfill('0') << std::hex << std::uppercase
-       << i;
-    return ss.str();
-  #else // FLATBUFFERS_PREFER_PRINTF
-    return NumToStringImplWrapper(i, "%.*X", xdigits);
-  #endif // FLATBUFFERS_PREFER_PRINTF
-  // clang-format on
-}
 
 // clang-format off
 // Use locale independent functions {strtod_l, strtof_l, strtoll_l, strtoull_l}.
@@ -315,6 +199,38 @@ inline bool StringToIntegerImpl(T* val, const char* const str,
   }
 }
 
+// Extent-aware counterpart for callers that own the complete string. The
+// bounded parser validates prefix lookahead and performs conversion without
+// scanning past the stored string extent.
+template <typename T>
+inline bool StringToIntegerImpl(T* val, const std::string& str,
+                                const int base = 0,
+                                const bool check_errno = true) {
+  FLATBUFFERS_ASSERT(val);
+  return bounded::ParseInteger(str, val, base, check_errno);
+}
+
+template <typename T>
+inline bool StringToIntegerImpl(T* val, span<const char> str,
+                                const int base = 0,
+                                const bool check_errno = true) {
+  FLATBUFFERS_ASSERT(val);
+  // The C conversion routines require a NUL-terminated string. Copy short
+  // bounded inputs into stack storage so the legacy conversion semantics stay
+  // fast without reading beyond the supplied extent. Longer inputs use the
+  // allocation-free bounded parser.
+  const size_t kStackCapacity = 128;
+  if (str.size() < kStackCapacity) {
+    char terminated[kStackCapacity];
+    if (str.size()) {
+      std::copy_n(std::next(str.data(), 0), str.size(), terminated);
+    }
+    *std::next(terminated, static_cast<ptrdiff_t>(str.size())) = '\0';
+    return StringToIntegerImpl(val, terminated, base, check_errno);
+  }
+  return bounded::ParseInteger(str, val, base, check_errno);
+}
+
 template <typename T>
 inline bool StringToFloatImpl(T* val, const char* const str) {
   // Type T must be either float or double.
@@ -327,6 +243,55 @@ inline bool StringToFloatImpl(T* val, const char* const str) {
     *val = std::numeric_limits<T>::quiet_NaN();
   }
   return done;
+}
+
+template <typename T>
+inline bool StringToFloatImpl(T* val, const char* str, size_t length) {
+  // Keep the conversion within the declared extent. In particular, an
+  // embedded NUL must not make a numeric prefix look like a complete value.
+  auto end = str;
+  strtoval_impl(val, str, const_cast<char**>(&end));
+  const bool done =
+      (end != str) && (end == std::next(str, static_cast<ptrdiff_t>(length)));
+  if (!done) *val = 0;
+  if (done && std::isnan(*val)) {
+    *val = std::numeric_limits<T>::quiet_NaN();
+  }
+  return done;
+}
+
+template <typename T>
+inline bool StringToFloatImpl(T* val, span<const char> str) {
+  FLATBUFFERS_ASSERT(val);
+  const size_t kStackCapacity = 128;
+  if (str.size() < kStackCapacity) {
+    char terminated[kStackCapacity];
+    if (str.size()) {
+      std::copy_n(std::next(str.data(), 0), str.size(), terminated);
+    }
+    *std::next(terminated, static_cast<ptrdiff_t>(str.size())) = '\0';
+    return StringToFloatImpl(val, terminated, str.size());
+  }
+  const std::string terminated(str.data(), str.size());
+  return StringToFloatImpl(val, terminated.c_str(), str.size());
+}
+
+// Extent-bounded counterpart for callers that intentionally preserve legacy
+// C-string stopping at an embedded NUL, such as FlexBuffers Reference APIs.
+template <typename T>
+inline bool StringToFloatCStringImpl(T* val, span<const char> str) {
+  FLATBUFFERS_ASSERT(val);
+  const size_t kStackCapacity = 128;
+  if (str.size() < kStackCapacity) {
+    char terminated[kStackCapacity];
+    if (str.size()) {
+      std::copy_n(std::next(str.data(), 0), str.size(), terminated);
+    }
+    *std::next(terminated, static_cast<ptrdiff_t>(str.size())) = '\0';
+    return StringToFloatImpl(val, terminated);
+  }
+  const std::string terminated(str.data(), str.size());
+  return StringToFloatImpl(val, terminated.c_str());
 }
 
 // Convert a string to an instance of T.
@@ -400,12 +365,104 @@ inline bool StringToNumber(const char* s, double* val) {
   return StringToFloatImpl(val, s);
 }
 
+inline bool StringToNumber(span<const char> s, float* val) {
+  return StringToFloatImpl(val, s);
+}
+
+inline bool StringToNumber(span<const char> s, double* val) {
+  return StringToFloatImpl(val, s);
+}
+
+inline bool StringToNumberCString(span<const char> s, float* val) {
+  return StringToFloatCStringImpl(val, s);
+}
+
+inline bool StringToNumberCString(span<const char> s, double* val) {
+  return StringToFloatCStringImpl(val, s);
+}
+
+// String overloads preserve the legacy C-string conversion rules while
+// carrying owned, NUL-terminated storage through extent-aware prefix checks.
+template <typename T>
+inline bool StringToNumber(const std::string& str, T* val) {
+  static_assert(sizeof(T) < sizeof(int64_t), "unexpected type T");
+  FLATBUFFERS_ASSERT(val);
+  int64_t i64;
+  if (StringToIntegerImpl(&i64, str, 0, false)) {
+    const int64_t max = (flatbuffers::numeric_limits<T>::max)();
+    const int64_t min = flatbuffers::numeric_limits<T>::lowest();
+    if (i64 > max) {
+      *val = static_cast<T>(max);
+      return false;
+    }
+    if (i64 < min) {
+      *val = static_cast<T>(flatbuffers::is_unsigned<T>::value ? max : min);
+      return false;
+    }
+    *val = static_cast<T>(i64);
+    return true;
+  }
+  *val = 0;
+  return false;
+}
+
+template <>
+inline bool StringToNumber<int64_t>(const std::string& str, int64_t* val) {
+  return StringToIntegerImpl(val, str);
+}
+
+template <>
+inline bool StringToNumber<uint64_t>(const std::string& str, uint64_t* val) {
+  if (!StringToIntegerImpl(val, str)) return false;
+  if (*val) {
+    size_t first_digit = 0;
+    while (first_digit < str.size() && !is_digit(str[first_digit])) {
+      ++first_digit;
+    }
+    if (first_digit && str[first_digit - 1] == '-') {
+      *val = (flatbuffers::numeric_limits<uint64_t>::max)();
+      return false;
+    }
+  }
+  return true;
+}
+
+inline bool StringToNumber(const std::string& str, float* val) {
+  FLATBUFFERS_ASSERT(val);
+  return StringToFloatImpl(val, str.c_str());
+}
+
+inline bool StringToNumber(const std::string& str, double* val) {
+  FLATBUFFERS_ASSERT(val);
+  return StringToFloatImpl(val, str.c_str());
+}
+
 inline int64_t StringToInt(const char* s, int base = 10) {
   int64_t val;
   return StringToIntegerImpl(&val, s, base) ? val : 0;
 }
 
 inline uint64_t StringToUInt(const char* s, int base = 10) {
+  uint64_t val;
+  return StringToIntegerImpl(&val, s, base) ? val : 0;
+}
+
+inline int64_t StringToInt(const std::string& s, int base = 10) {
+  int64_t val;
+  return StringToIntegerImpl(&val, s, base) ? val : 0;
+}
+
+inline uint64_t StringToUInt(const std::string& s, int base = 10) {
+  uint64_t val;
+  return StringToIntegerImpl(&val, s, base) ? val : 0;
+}
+
+inline int64_t StringToInt(span<const char> s, int base = 10) {
+  int64_t val;
+  return StringToIntegerImpl(&val, s, base) ? val : 0;
+}
+
+inline uint64_t StringToUInt(span<const char> s, int base = 10) {
   uint64_t val;
   return StringToIntegerImpl(&val, s, base) ? val : 0;
 }
@@ -537,34 +594,41 @@ inline int ToUTF8(uint32_t ucc, std::string* out) {
   return -1;
 }
 
-// Converts whatever prefix of the incoming string corresponds to a valid
-// UTF-8 sequence into a unicode code. The incoming pointer will have been
-// advanced past all bytes parsed.
-// returns -1 upon corrupt UTF-8 encoding (ignore the incoming pointer in
-// this case).
-inline int FromUTF8(const char** in) {
+namespace internal {
+
+// Decode one code point without consuming more than remaining bytes.
+template <typename Iterator>
+inline int ReadUTF8(Iterator& in, size_t remaining) {
+  if (remaining == 0) return -1;
   int len = 0;
   // Count leading 1 bits.
   for (int mask = 0x80; mask >= 0x04; mask >>= 1) {
-    if (**in & mask) {
+    if (*in & mask) {
       len++;
     } else {
       break;
     }
   }
-  if ((static_cast<unsigned char>(**in) << len) & 0x80)
+  if ((static_cast<unsigned char>(*in) << len) & 0x80)
     return -1;  // Bit after leading 1's must be 0.
-  if (!len) return *(*in)++;
+  if (!len) {
+    const int ascii = *in;
+    std::advance(in, 1);
+    return ascii;
+  }
   // UTF-8 encoded values with a length are between 2 and 4 bytes.
-  if (len < 2 || len > 4) {
+  if (len < 2 || len > 4 || static_cast<size_t>(len) > remaining) {
     return -1;
   }
   // Grab initial bits of the code.
-  int ucc = *(*in)++ & ((1 << (7 - len)) - 1);
+  int ucc = *in & ((1 << (7 - len)) - 1);
+  std::advance(in, 1);
   for (int i = 0; i < len - 1; i++) {
-    if ((**in & 0xC0) != 0x80) return -1;  // Upper bits must 1 0.
+    const auto continuation = *in;
+    if ((continuation & 0xC0) != 0x80) return -1;  // Upper bits must 1 0.
     ucc <<= 6;
-    ucc |= *(*in)++ & 0x3F;  // Grab 6 more bits of the code.
+    ucc |= continuation & 0x3F;  // Grab 6 more bits of the code.
+    std::advance(in, 1);
   }
   // UTF-8 cannot encode values between 0xD800 and 0xDFFF (reserved for
   // UTF-16 surrogate pairs).
@@ -593,6 +657,77 @@ inline int FromUTF8(const char** in) {
       break;
   }
   return ucc;
+}
+
+// Decode one code point from an explicitly bounded view. On success, consumed
+// receives the exact number of bytes in the code point.
+inline int ReadUTF8(const bounded::BufferView& input, size_t offset,
+                    size_t& consumed) {
+  consumed = 0;
+  if (offset >= input.size()) return -1;
+  const size_t remaining = input.size() - offset;
+  uint8_t first_byte;
+  if (!input.GetByte(offset, first_byte)) return -1;
+  const auto first = static_cast<unsigned char>(first_byte);
+  int len = 0;
+  for (int mask = 0x80; mask >= 0x04; mask >>= 1) {
+    if (first & mask) {
+      len++;
+    } else {
+      break;
+    }
+  }
+  if ((static_cast<unsigned char>(first << len) & 0x80) != 0) return -1;
+  if (!len) {
+    consumed = 1;
+    return first;
+  }
+  if (len < 2 || len > 4 || static_cast<size_t>(len) > remaining) return -1;
+  int ucc = first & ((1 << (7 - len)) - 1);
+  for (int i = 1; i < len; i++) {
+    uint8_t continuation_byte;
+    if (!input.GetByte(offset + static_cast<size_t>(i), continuation_byte))
+      return -1;
+    const auto continuation = static_cast<unsigned char>(continuation_byte);
+    if ((continuation & 0xC0) != 0x80) return -1;
+    ucc <<= 6;
+    ucc |= continuation & 0x3F;
+  }
+  if (ucc >= 0xD800 && ucc <= 0xDFFF) return -1;
+  switch (len) {
+    case 2:
+      if (ucc < 0x0080 || ucc > 0x07FF) return -1;
+      break;
+    case 3:
+      if (ucc < 0x0800 || ucc > 0xFFFF) return -1;
+      break;
+    case 4:
+      if (ucc < 0x10000 || ucc > 0x10FFFF) return -1;
+      break;
+  }
+  consumed = static_cast<size_t>(len);
+  return ucc;
+}
+
+// Preserve the span-based helper while routing its reads through an extent
+// carrying view.
+inline int ReadUTF8(const span<const char>& input, size_t offset,
+                    size_t& consumed) {
+  const auto* data = reinterpret_cast<const uint8_t*>(input.data());
+  return ReadUTF8(bounded::BufferView(data, input.size()), offset, consumed);
+}
+
+}  // namespace internal
+
+// Converts whatever prefix of the incoming string corresponds to a valid
+// UTF-8 sequence into a unicode code. The incoming pointer will have been
+// advanced past all bytes parsed.
+// returns -1 upon corrupt UTF-8 encoding (ignore the incoming pointer in
+// this case).
+inline int FromUTF8(const char** in) {
+  // This legacy interface takes a NUL-terminated string. A UTF-8 code point
+  // uses at most four bytes, and a NUL cannot be a continuation byte.
+  return internal::ReadUTF8(*in, 4);
 }
 
 #ifndef FLATBUFFERS_PREFER_PRINTF
@@ -627,9 +762,13 @@ inline std::string WordWrap(const std::string in, size_t max_length,
 inline bool EscapeString(const char* s, size_t length, std::string* _text,
                          bool allow_non_utf8, bool natural_utf8) {
   std::string& text = *_text;
+  const auto* input_data = reinterpret_cast<const uint8_t*>(s);
+  const bounded::BufferView input(input_data, length);
   text += "\"";
-  for (uoffset_t i = 0; i < length; i++) {
-    char c = s[i];
+  for (size_t i = 0; i < length; i++) {
+    uint8_t input_byte;
+    if (!input.GetByte(i, input_byte)) return false;
+    const char c = static_cast<char>(input_byte);
     switch (c) {
       case '\n':
         text += "\\n";
@@ -657,8 +796,8 @@ inline bool EscapeString(const char* s, size_t length, std::string* _text,
           text += c;
         } else {
           // Not printable ASCII data. Let's see if it's valid UTF-8 first:
-          const char* utf8 = s + i;
-          int ucc = FromUTF8(&utf8);
+          size_t utf8_length = 0;
+          int ucc = internal::ReadUTF8(input, i, utf8_length);
           if (ucc < 0) {
             if (allow_non_utf8) {
               text += "\\x";
@@ -680,8 +819,12 @@ inline bool EscapeString(const char* s, size_t length, std::string* _text,
             }
           } else {
             if (natural_utf8) {
-              // utf8 points to past all utf-8 bytes parsed
-              text.append(s + i, static_cast<size_t>(utf8 - s - i));
+              // Preserve the complete UTF-8 sequence as it appeared in the
+              // input.
+              const uint8_t* utf8_data;
+              if (!input.GetSpan(i, utf8_length, utf8_data)) return false;
+              text.append(reinterpret_cast<const char*>(utf8_data),
+                          utf8_length);
             } else if (ucc <= 0xFFFF) {
               // Parses as Unicode within JSON's \uXXXX range, so use that.
               text += "\\u";
@@ -698,7 +841,7 @@ inline bool EscapeString(const char* s, size_t length, std::string* _text,
               text += IntToStringHex(low_surrogate, 4);
             }
             // Skip past characters recognized.
-            i = static_cast<uoffset_t>(utf8 - s - 1);
+            i += utf8_length - 1;
           }
         }
         break;
@@ -714,22 +857,27 @@ inline std::string BufferToHexText(const void* buffer, size_t buffer_size,
                                    const std::string& wrapped_line_suffix) {
   std::string text = wrapped_line_prefix;
   size_t start_offset = 0;
-  const char* s = reinterpret_cast<const char*>(buffer);
-  for (size_t i = 0; s && i < buffer_size; i++) {
-    // Last iteration or do we have more?
-    bool have_more = i + 1 < buffer_size;
-    text += "0x";
-    text += IntToStringHex(static_cast<uint8_t>(s[i]), 2);
-    if (have_more) {
-      text += ',';
-    }
-    // If we have more to process and we reached max_length
-    if (have_more &&
-        text.size() + wrapped_line_suffix.size() >= start_offset + max_length) {
-      text += wrapped_line_suffix;
-      text += '\n';
-      start_offset = text.size();
-      text += wrapped_line_prefix;
+  const auto* s = reinterpret_cast<const uint8_t*>(buffer);
+  if (s) {
+    const bounded::BufferView bytes(s, buffer_size);
+    for (size_t i = 0; i < buffer_size; i++) {
+      // Last iteration or do we have more?
+      bool have_more = i + 1 < buffer_size;
+      uint8_t byte;
+      if (!bytes.GetByte(i, byte)) return text + wrapped_line_suffix;
+      text += "0x";
+      text += IntToStringHex(byte, 2);
+      if (have_more) {
+        text += ',';
+      }
+      // If we have more to process and we reached max_length
+      if (have_more && text.size() + wrapped_line_suffix.size() >=
+                           start_offset + max_length) {
+        text += wrapped_line_suffix;
+        text += '\n';
+        start_offset = text.size();
+        text += wrapped_line_prefix;
+      }
     }
   }
   text += wrapped_line_suffix;

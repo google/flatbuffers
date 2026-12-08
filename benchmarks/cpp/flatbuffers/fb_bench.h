@@ -19,5 +19,7 @@ struct StaticAllocator : public flatbuffers::Allocator {
 
 std::unique_ptr<Bench> NewFlatBuffersBench(
     int64_t initial_size = 1024, flatbuffers::Allocator* allocator = nullptr);
+std::unique_ptr<Bench> NewBoundedFlatBuffersBench(
+    int64_t initial_size = 1024, flatbuffers::Allocator* allocator = nullptr);
 
 #endif  // BENCHMARKS_CPP_FLATBUFFERS_FB_BENCH_H_

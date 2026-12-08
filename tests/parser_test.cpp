@@ -1,10 +1,12 @@
 #include "parser_test.h"
 
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <string>
 
 #include "flatbuffers/idl.h"
+#include "flatbuffers/util.h"
 #include "test_assert.h"
 
 namespace flatbuffers {
@@ -53,10 +55,100 @@ static bool FloatCompare(float a, float b) { return fabs(a - b) < 0.001; }
 // Test that parsing errors occur as we'd expect.
 // Also useful for coverage, making sure these paths are run.
 void ErrorTest() {
+  // The owned-string parse overload preserves the legacy parser output and
+  // BytesConsumed() result while carrying source and filename extents.
+  const std::string source = "table Root { value:int; } root_type Root;";
+  std::string source_with_tail = source;
+  source_with_tail.push_back(static_cast<char>(0));
+  source_with_tail.append("ignored");
+  const std::string source_filename =
+      std::string(FLATBUFFERS_STRING(FLATBUFFERS_TEST_PATH_PREFIX)) +
+      "tests/monster_test.fbs";
+  std::string filename_with_tail = source_filename;
+  filename_with_tail.push_back(static_cast<char>(0));
+  filename_with_tail.append("ignored");
+  Parser pointer_parser;
+  Parser extent_parser;
+  TEST_ASSERT(
+      pointer_parser.Parse(source.c_str(), nullptr, source_filename.c_str()));
+  TEST_ASSERT(
+      extent_parser.Parse(source_with_tail, nullptr, filename_with_tail));
+  TEST_EQ(pointer_parser.BytesConsumed(), extent_parser.BytesConsumed());
+  pointer_parser.Serialize();
+  extent_parser.Serialize();
+  TEST_EQ(pointer_parser.builder_.GetSize(), extent_parser.builder_.GetSize());
+  TEST_ASSERT(std::memcmp(pointer_parser.builder_.GetBufferPointer(),
+                          extent_parser.builder_.GetBufferPointer(),
+                          pointer_parser.builder_.GetSize()) == 0);
+
+  // Schema identifier probing must respect the supplied serialized extent.
+  Parser schema_parser;
+  TEST_ASSERT(!schema_parser.Deserialize(nullptr, sizeof(uoffset_t)));
+  const uint8_t too_short_schema[FLATBUFFERS_MIN_BUFFER_SIZE - 1] = {};
+  TEST_ASSERT(
+      !schema_parser.Deserialize(too_short_schema, sizeof(too_short_schema)));
+  const uint8_t
+      truncated_identifier[sizeof(uoffset_t) + kFileIdentifierLength - 1] = {};
+  TEST_ASSERT(!schema_parser.Deserialize(truncated_identifier,
+                                         sizeof(truncated_identifier)));
+  const uint8_t truncated_size_prefixed_identifier[2 * sizeof(uoffset_t) +
+                                                   kFileIdentifierLength - 1] =
+      {};
+  TEST_ASSERT(
+      !schema_parser.Deserialize(truncated_size_prefixed_identifier,
+                                 sizeof(truncated_size_prefixed_identifier)));
+
   // In order they appear in idl_parser.cpp
+  {
+    const char* hex_source =
+        "table T { F:string; } root_type T; { F:\"\\x4142\" }";
+    const char* plain_source =
+        "table T { F:string; } root_type T; { F:\"AB\" }";
+    Parser hex_parser;
+    Parser plain_parser;
+    TEST_ASSERT(hex_parser.Parse(hex_source));
+    TEST_ASSERT(plain_parser.Parse(plain_source));
+    hex_parser.Serialize();
+    plain_parser.Serialize();
+    TEST_EQ(hex_parser.builder_.GetSize(), plain_parser.builder_.GetSize());
+    TEST_ASSERT(std::memcmp(hex_parser.builder_.GetBufferPointer(),
+                            plain_parser.builder_.GetBufferPointer(),
+                            hex_parser.builder_.GetSize()) == 0);
+  }
   TestError("table X { Y:byte; } root_type X; { Y: 999 }", "does not fit");
   TestError("\"\0", "illegal");
+  TestError("\"abc", "illegal character in string constant");
   TestError("\"\\q", "escape code");
+  TestError("\"\\u12", "escape code");
+  TestError("table T { F:string; } root_type T; { F:\"\\xC2\" }",
+            "illegal UTF-8");
+  TestError("table T { F:string; } root_type T; { F:\"\\xE2\\x82\" }",
+            "illegal UTF-8");
+  TestError("table T { F:string; } root_type T; { F:\"\\xF0\\x90\\x80\" }",
+            "illegal UTF-8");
+  TestError("\"\\xA", "escape code");
+  TestError("\xEF", "invalid utf-8 byte order mark");
+  TestError("\xEF\xBB", "invalid utf-8 byte order mark");
+  {
+    const char* malformed_boms[] = {"\xEF", "\xEF\xBB", "\xEFx"};
+    const char* error_positions[] = {
+#ifdef _WIN32
+        "(1, 1): error: invalid utf-8 byte order mark",
+        "(1, 2): error: invalid utf-8 byte order mark",
+        "(1, 1): error: invalid utf-8 byte order mark",
+#else
+        "1: 1: error: invalid utf-8 byte order mark",
+        "1: 2: error: invalid utf-8 byte order mark",
+        "1: 1: error: invalid utf-8 byte order mark",
+#endif
+    };
+    for (size_t i = 0; i < sizeof(malformed_boms) / sizeof(malformed_boms[0]);
+         ++i) {
+      flatbuffers::Parser parser;
+      TEST_ASSERT(!parser.Parse(malformed_boms[i]));
+      TEST_ASSERT(parser.error_.find(error_positions[i]) != std::string::npos);
+    }
+  }
   TestError("table ///", "documentation");
   TestError("@", "illegal");
   TestError("table 1", "expecting");
@@ -266,6 +358,8 @@ void InvalidFloatTest() {
   TestError("table T { F:float; } root_type T; { F:+e1 }", invalid_msg);
   TestError("table T { F:float; } root_type T; { F:1.0e+ }", invalid_msg);
   TestError("table T { F:float; } root_type T; { F:1.0e- }", invalid_msg);
+  TestError("table T { F:float; } root_type T; { F:1e }", invalid_msg);
+  TestError("table T { F:float; } root_type T; { F:0x1p }", invalid_msg);
   // exponent pP is mandatory for hex-float
   TestError("table T { F:float; } root_type T; { F:0x0 }", invalid_msg);
   TestError("table T { F:float; } root_type T; { F:-0x. }", invalid_msg);
@@ -499,6 +593,27 @@ T TestValue(const char* json, const char* type_name,
 
 // Additional parser testing not covered elsewhere.
 void ValueTest() {
+  // Nested JSON must be sliced exactly through the complete value, including
+  // whitespace around the nested object.
+  {
+    flatbuffers::Parser nested_parser;
+    TEST_ASSERT(nested_parser.Parse(
+        "table Inner { x:int; } "
+        "table Outer { nested:[ubyte] (nested_flatbuffer: \"Inner\"); } "
+        "root_type Outer; { nested: { x: 42 } }"));
+  }
+
+  // Escaping an explicit-length truncated UTF-8 buffer must not read the
+  // byte after the supplied extent.
+  {
+    const char truncated_utf8[] = {static_cast<char>(0xE2),
+                                   static_cast<char>(0x82)};
+    std::string escaped;
+    TEST_ASSERT(flatbuffers::EscapeString(
+        truncated_utf8, sizeof(truncated_utf8), &escaped, true, false));
+    TEST_ASSERT(escaped == "\"\\xE2\\x82\"");
+  }
+
   // Test scientific notation numbers.
   TEST_EQ(
       FloatCompare(TestValue<float>("{ y:0.0314159e+2 }", "float"), 3.14159f),
@@ -907,6 +1022,58 @@ void StringVectorDefaultsTest() {
     TEST_ASSERT(parser.Parse(s->c_str()));
     const auto* mana = parser.structs_.Lookup("Monster")->fields.Lookup("mana");
     TEST_EQ(mana->IsDefault(), true);
+  }
+}
+
+void TableVectorSortTest() {
+  {
+    Parser parser;
+    TEST_ASSERT(
+        parser.Parse("table Item { name:string (key); } "
+                     "table Root { items:[Item]; } root_type Root;"));
+    TEST_ASSERT(
+        parser.Parse("{items:[{name:\"z\"},{name:\"a\"},{name:\"m\"}]}"));
+    const auto* root = GetRoot<Table>(parser.builder_.GetBufferPointer());
+    const auto* items_field =
+        parser.structs_.Lookup("Root")->fields.Lookup("items");
+    const auto* name_field =
+        parser.structs_.Lookup("Item")->fields.Lookup("name");
+    const auto* items = root->GetPointer<const Vector<Offset<Table>>*>(
+        items_field->value.offset);
+    TEST_EQ(items->size(), 3);
+    TEST_EQ_STR(items->Get(0)
+                    ->GetPointer<const String*>(name_field->value.offset)
+                    ->c_str(),
+                "a");
+    TEST_EQ_STR(items->Get(1)
+                    ->GetPointer<const String*>(name_field->value.offset)
+                    ->c_str(),
+                "m");
+    TEST_EQ_STR(items->Get(2)
+                    ->GetPointer<const String*>(name_field->value.offset)
+                    ->c_str(),
+                "z");
+  }
+  {
+    Parser parser;
+    TEST_ASSERT(
+        parser.Parse("table Item { rank:int = 7 (key); } "
+                     "table Root { items:[Item]; } root_type Root;"));
+    TEST_ASSERT(parser.Parse("{items:[{rank:3},{rank:1},{}]}"));
+    const auto* root = GetRoot<Table>(parser.builder_.GetBufferPointer());
+    const auto* items_field =
+        parser.structs_.Lookup("Root")->fields.Lookup("items");
+    const auto* rank_field =
+        parser.structs_.Lookup("Item")->fields.Lookup("rank");
+    const auto* items = root->GetPointer<const Vector<Offset<Table>>*>(
+        items_field->value.offset);
+    int32_t previous = (std::numeric_limits<int32_t>::min)();
+    for (uoffset_t i = 0; i < items->size(); ++i) {
+      const auto value =
+          items->Get(i)->GetField<int32_t>(rank_field->value.offset, 7);
+      TEST_ASSERT(previous <= value);
+      previous = value;
+    }
   }
 }
 

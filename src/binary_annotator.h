@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <iomanip>
 #include <ios>
+#include <limits>
 #include <list>
 #include <map>
 #include <sstream>
@@ -28,7 +29,9 @@
 #include <utility>
 #include <vector>
 
+#include "bfbs_view.h"
 #include "flatbuffers/base.h"
+#include "flatbuffers/bounded_access.h"
 #include "flatbuffers/reflection.h"
 #include "flatbuffers/reflection_generated.h"
 #include "flatbuffers/stl_emulation.h"
@@ -288,8 +291,25 @@ class BinaryAnnotator {
                            const bool is_size_prefixed)
       : bfbs_(bfbs),
         bfbs_length_(bfbs_length),
-        schema_(reflection::GetSchema(bfbs)),
+        schema_(nullptr),
+        bfbs_view_(),
+        schema_access_valid_(true),
         root_table_(""),
+        binary_(binary),
+        binary_length_(binary_length),
+        is_size_prefixed_(is_size_prefixed) {}
+
+  // Extent-aware counterpart to the legacy reflection::Schema* constructor.
+  // Keeping the BFBS extent allows root-table name lookup to stay bounded.
+  BinaryAnnotator(const uint8_t* const bfbs, const uint64_t bfbs_length,
+                  const std::string& root_table, const uint8_t* const binary,
+                  const uint64_t binary_length, const bool is_size_prefixed)
+      : bfbs_(bfbs),
+        bfbs_length_(bfbs_length),
+        schema_(nullptr),
+        bfbs_view_(),
+        schema_access_valid_(true),
+        root_table_(root_table),
         binary_(binary),
         binary_length_(binary_length),
         is_size_prefixed_(is_size_prefixed) {}
@@ -300,6 +320,8 @@ class BinaryAnnotator {
       : bfbs_(nullptr),
         bfbs_length_(0),
         schema_(schema),
+        bfbs_view_(),
+        schema_access_valid_(true),
         root_table_(root_table),
         binary_(binary),
         binary_length_(binary_length),
@@ -364,7 +386,10 @@ class BinaryAnnotator {
   }
 
   inline bool IsValidRead(const uint64_t offset, const uint64_t length) const {
-    return length < binary_length_ && IsValidOffset(offset + length - 1);
+    const uint64_t max_offset =
+        static_cast<uint64_t>((std::numeric_limits<ptrdiff_t>::max)());
+    return offset <= binary_length_ && length <= binary_length_ - offset &&
+           offset <= max_offset && length <= max_offset - offset;
   }
 
   // Calculate the number of bytes remaining from the given offset. If offset is
@@ -375,11 +400,20 @@ class BinaryAnnotator {
 
   template <typename T>
   flatbuffers::Optional<T> ReadScalar(const uint64_t offset) const {
-    if (!IsValidRead<T>(offset)) {
+    if (!binary_ ||
+        binary_length_ >
+            static_cast<uint64_t>((std::numeric_limits<size_t>::max)()) ||
+        offset > static_cast<uint64_t>((std::numeric_limits<size_t>::max)())) {
       return flatbuffers::nullopt;
     }
 
-    return flatbuffers::ReadScalar<T>(binary_ + offset);
+    const bounded::BufferView buffer(binary_,
+                                     static_cast<size_t>(binary_length_));
+    T value;
+    if (!buffer.Read(static_cast<size_t>(offset), value)) {
+      return flatbuffers::nullopt;
+    }
+    return value;
   }
 
   // Adds the provided `section` keyed by the `offset` it occurs at. If a
@@ -389,11 +423,162 @@ class BinaryAnnotator {
     sections_.insert(std::make_pair(offset, section));
   }
 
-  bool IsInlineField(const reflection::Field* const field) {
-    if (field->type()->base_type() == reflection::BaseType::Obj) {
-      return schema_->objects()->Get(field->type()->index())->is_struct();
+  const reflection::Type* GetSchemaFieldType(
+      const reflection::Field* const field) {
+    if (!bfbs_view_.valid()) return field->type();
+    const reflection::Type* type = nullptr;
+    if (!field || !bfbs_view_.GetFieldType(field, type) || !type) {
+      schema_access_valid_ = false;
+      return nullptr;
     }
-    return IsScalar(field->type()->base_type());
+    return type;
+  }
+
+  bool GetSchemaObjectIsStruct(const reflection::Object* object);
+  uint64_t GetSchemaObjectByteSize(const reflection::Object* object);
+
+  std::string GetSchemaObjectName(const reflection::Object* const object) {
+    if (!bfbs_view_.valid()) return object->name()->str();
+    std::string value;
+    if (!object || !bfbs_view_.GetStringField(
+                       object, reflection::Object::VT_NAME, value)) {
+      schema_access_valid_ = false;
+      return std::string();
+    }
+    return value;
+  }
+
+  std::string GetSchemaFieldName(const reflection::Field* const field) {
+    if (!bfbs_view_.valid()) return field->name()->str();
+    std::string value;
+    if (!field ||
+        !bfbs_view_.GetStringField(field, reflection::Field::VT_NAME, value)) {
+      schema_access_valid_ = false;
+      return std::string();
+    }
+    return value;
+  }
+
+  uint16_t GetSchemaFieldId(const reflection::Field* const field) {
+    if (!bfbs_view_.valid()) return field->id();
+    uint16_t value = 0;
+    if (!field || !bfbs_view_.GetScalarField(field, reflection::Field::VT_ID,
+                                             uint16_t{0}, value)) {
+      schema_access_valid_ = false;
+      return 0;
+    }
+    return value;
+  }
+
+  uint16_t GetSchemaFieldPadding(const reflection::Field* const field) {
+    if (!bfbs_view_.valid()) return field->padding();
+    uint16_t value = 0;
+    if (!field ||
+        !bfbs_view_.GetScalarField(field, reflection::Field::VT_PADDING,
+                                   uint16_t{0}, value)) {
+      schema_access_valid_ = false;
+      return 0;
+    }
+    return value;
+  }
+
+  bool GetSchemaFieldRequired(const reflection::Field* const field) {
+    if (!bfbs_view_.valid()) return field->required();
+    uint8_t value = 0;
+    if (!field ||
+        !bfbs_view_.GetScalarField(field, reflection::Field::VT_REQUIRED,
+                                   uint8_t{0}, value)) {
+      schema_access_valid_ = false;
+      return false;
+    }
+    return value != 0;
+  }
+
+  bool GetSchemaFieldOffset64(const reflection::Field* const field) {
+    if (!bfbs_view_.valid()) return field->offset64();
+    uint8_t value = 0;
+    if (!field ||
+        !bfbs_view_.GetScalarField(field, reflection::Field::VT_OFFSET64,
+                                   uint8_t{0}, value)) {
+      schema_access_valid_ = false;
+      return false;
+    }
+    return value != 0;
+  }
+
+  int64_t GetSchemaFieldDefaultInteger(const reflection::Field* const field) {
+    if (!bfbs_view_.valid()) return field->default_integer();
+    int64_t value = 0;
+    if (!field ||
+        !bfbs_view_.GetScalarField(field, reflection::Field::VT_DEFAULT_INTEGER,
+                                   int64_t{0}, value)) {
+      schema_access_valid_ = false;
+      return 0;
+    }
+    return value;
+  }
+
+  double GetSchemaFieldDefaultReal(const reflection::Field* const field) {
+    if (!bfbs_view_.valid()) return field->default_real();
+    double value = 0;
+    if (!field ||
+        !bfbs_view_.GetScalarField(field, reflection::Field::VT_DEFAULT_REAL,
+                                   double{0}, value)) {
+      schema_access_valid_ = false;
+      return 0;
+    }
+    return value;
+  }
+
+  reflection::BaseType GetSchemaTypeBaseType(const reflection::Type* const type,
+                                             bool use_element = false) {
+    if (bfbs_view_.valid()) {
+      int8_t value = 0;
+      const voffset_t field = use_element ? reflection::Type::VT_ELEMENT
+                                          : reflection::Type::VT_BASE_TYPE;
+      if (!type || !bfbs_view_.GetScalarField(type, field, int8_t{0}, value) ||
+          value < 0 || value >= static_cast<int8_t>(reflection::MaxBaseType)) {
+        schema_access_valid_ = false;
+        return reflection::None;
+      }
+      return static_cast<reflection::BaseType>(value);
+    }
+    return use_element ? type->element() : type->base_type();
+  }
+
+  int32_t GetSchemaTypeIndex(const reflection::Type* const type) {
+    if (!bfbs_view_.valid()) return type->index();
+    int32_t value = -1;
+    if (!type ||
+        !bfbs_view_.GetScalarField(type, reflection::Type::VT_INDEX,
+                                   int32_t{-1}, value) ||
+        value < -1) {
+      schema_access_valid_ = false;
+      return -1;
+    }
+    return value;
+  }
+
+  uint16_t GetSchemaTypeFixedLength(const reflection::Type* const type) {
+    if (!bfbs_view_.valid()) return type->fixed_length();
+    uint16_t value = 0;
+    if (!type ||
+        !bfbs_view_.GetScalarField(type, reflection::Type::VT_FIXED_LENGTH,
+                                   uint16_t{0}, value)) {
+      schema_access_valid_ = false;
+      return 0;
+    }
+    return value;
+  }
+
+  bool IsInlineField(const reflection::Field* const field) {
+    const reflection::Type* const type = GetSchemaFieldType(field);
+    const reflection::BaseType base_type = GetSchemaTypeBaseType(type);
+    if (base_type == reflection::BaseType::Obj) {
+      const auto* object = GetObjectByIndex(GetSchemaTypeIndex(type));
+      return object && GetSchemaObjectIsStruct(object);
+    }
+    return IsScalar(base_type);
   }
 
   bool IsUnionType(const reflection::BaseType type) {
@@ -402,39 +587,83 @@ class BinaryAnnotator {
   }
 
   bool IsUnionType(const reflection::Field* const field) {
-    return IsUnionType(field->type()->base_type()) &&
-           field->type()->index() >= 0;
+    const reflection::Type* const type = GetSchemaFieldType(field);
+    return IsUnionType(GetSchemaTypeBaseType(type)) &&
+           GetSchemaTypeIndex(type) >= 0;
   }
 
   bool IsValidUnionValue(const reflection::Field* const field,
                          const uint8_t value) {
-    return IsUnionType(field) &&
-           IsValidUnionValue(field->type()->index(), value);
+    const reflection::Type* const type = GetSchemaFieldType(field);
+    const int32_t enum_index = GetSchemaTypeIndex(type);
+    return IsUnionType(GetSchemaTypeBaseType(type)) && enum_index >= 0 &&
+           IsValidUnionValue(static_cast<uint32_t>(enum_index), value);
   }
 
   bool IsValidUnionValue(const uint32_t enum_id, const uint8_t value) {
-    if (enum_id >= schema_->enums()->size()) {
+    if (enum_id >
+        static_cast<uint32_t>((std::numeric_limits<int32_t>::max)())) {
       return false;
     }
 
-    const reflection::Enum* enum_def = schema_->enums()->Get(enum_id);
+    const reflection::Enum* enum_def =
+        GetEnumByIndex(static_cast<int32_t>(enum_id));
+    if (enum_def == nullptr) return false;
 
-    if (enum_def == nullptr) {
-      return false;
+    if (bfbs_view_.valid()) {
+      size_t value_count = 0;
+      if (!bfbs_view_.GetTableVectorSize(enum_def, reflection::Enum::VT_VALUES,
+                                         value_count)) {
+        schema_access_valid_ = false;
+        return false;
+      }
+      return static_cast<size_t>(value) < value_count;
     }
-
     return value < enum_def->values()->size();
   }
 
   uint64_t GetElementSize(const reflection::Field* const field) {
-    if (IsScalar(field->type()->element())) {
-      return GetTypeSize(field->type()->element());
+    if (bfbs_view_.valid()) {
+      const reflection::Type* type = nullptr;
+      uint8_t element = 0;
+      if (!bfbs_view_.GetFieldType(field, type) || !type ||
+          !bfbs_view_.GetScalarField(type, reflection::Type::VT_ELEMENT,
+                                     uint8_t{0}, element) ||
+          element >= static_cast<uint8_t>(reflection::MaxBaseType)) {
+        schema_access_valid_ = false;
+        return 0;
+      }
+      const auto element_type = static_cast<reflection::BaseType>(element);
+      if (IsScalar(element_type)) return GetTypeSize(element_type);
+      if (element_type == reflection::BaseType::Obj) {
+        int32_t type_index = -1;
+        if (!bfbs_view_.GetScalarField(type, reflection::Type::VT_INDEX,
+                                       int32_t{-1}, type_index)) {
+          schema_access_valid_ = false;
+          return 0;
+        }
+        const auto* object = GetObjectByIndex(type_index);
+        if (!object) {
+          schema_access_valid_ = false;
+          return 0;
+        }
+        if (!GetSchemaObjectIsStruct(object)) return sizeof(uint32_t);
+        return GetSchemaObjectByteSize(object);
+      }
+      return sizeof(uint32_t);
     }
 
-    switch (field->type()->element()) {
+    const reflection::Type* const field_type = GetSchemaFieldType(field);
+    const reflection::BaseType element_type =
+        GetSchemaTypeBaseType(field_type, true);
+    if (IsScalar(element_type)) return GetTypeSize(element_type);
+
+    switch (element_type) {
       case reflection::BaseType::Obj: {
-        auto obj = schema_->objects()->Get(field->type()->index());
-        return obj->is_struct() ? obj->bytesize() : sizeof(uint32_t);
+        const auto* object = GetObjectByIndex(GetSchemaTypeIndex(field_type));
+        if (!object) return 0;
+        return GetSchemaObjectIsStruct(object) ? GetSchemaObjectByteSize(object)
+                                               : sizeof(uint32_t);
       }
       default:
         return sizeof(uint32_t);
@@ -444,11 +673,17 @@ class BinaryAnnotator {
   bool ContainsSection(const uint64_t offset);
 
   const reflection::Object* RootTable() const;
+  const reflection::Object* GetObjectByIndex(int32_t index) const;
+  const reflection::Enum* GetEnumByIndex(int32_t index) const;
+  void ForAllFields(const reflection::Object* object, bool reverse,
+                    std::function<void(const reflection::Field*)> func);
 
   // The schema for the binary file
   const uint8_t* bfbs_;
   const uint64_t bfbs_length_;
   const reflection::Schema* schema_;
+  BfbsView bfbs_view_;
+  mutable bool schema_access_valid_;
   const std::string root_table_;
 
   // The binary data itself.

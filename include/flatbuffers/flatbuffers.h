@@ -75,6 +75,35 @@ inline const uint8_t* GetBufferStartFromRootPointer(const void* root) {
   return nullptr;
 }
 
+// Extent-aware counterpart for callers that retain the complete serialized
+// buffer. It verifies that root is the actual root table in buffer before
+// returning the buffer start. The pointer-only overload remains for source
+// compatibility.
+inline bool GetBufferStartFromRootPointer(const bounded::BufferView& buffer,
+                                          const void* root,
+                                          const uint8_t*& start,
+                                          bool size_prefixed = false) {
+  start = nullptr;
+  if (!root) return false;
+  bounded::TableView root_view;
+  size_t root_offset = 0;
+  const uint8_t* validated_root = nullptr;
+  if (!buffer.GetRoot(root_view, size_prefixed) ||
+      !root_view.GetTableOffset(root_offset) ||
+      (size_prefixed && root_offset > (std::numeric_limits<size_t>::max)() -
+                                          sizeof(uoffset_t))) {
+    return false;
+  }
+  if (size_prefixed) root_offset += sizeof(uoffset_t);
+  if (!buffer.GetSpan(root_offset, sizeof(soffset_t), validated_root) ||
+      validated_root != static_cast<const uint8_t*>(root) ||
+      !buffer.GetSpan(0, buffer.size(), start)) {
+    start = nullptr;
+    return false;
+  }
+  return true;
+}
+
 /// @brief This return the prefixed size of a FlatBuffer.
 template <typename SizeT = uoffset_t>
 inline SizeT GetPrefixedSize(const uint8_t* buf) {

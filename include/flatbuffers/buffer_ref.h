@@ -37,7 +37,53 @@ struct BufferRef : BufferRefBase {
     if (must_free) free(buf);
   }
 
-  const T* GetRoot() const { return flatbuffers::GetRoot<T>(buf); }
+  // Validates the root table metadata against the BufferRef extent.
+  // This does not recursively verify the full FlatBuffer.
+  bool GetRootView(bounded::TableView& root) const {
+    return bounded::BufferView(buf, static_cast<size_t>(len)).GetRoot(root);
+  }
+
+  // Creates an additive generated bounded root view while retaining the
+  // BufferRef extent. BoundedView must provide the generated Create(BufferView,
+  // BoundedView&, bool) interface. The legacy pointer-returning GetRoot()
+  // remains available for source compatibility.
+  template <typename BoundedView>
+  bool GetBoundedRootView(BoundedView& root, bool size_prefixed = false) const {
+    if (BoundedView::Create(bounded::BufferView(buf, static_cast<size_t>(len)),
+                            root, size_prefixed)) {
+      return true;
+    }
+    root = BoundedView();
+    return false;
+  }
+
+  // Creates an extent-carrying mutable root after validating the complete
+  // FlatBuffer. The generated bounded wrapper must provide
+  // CreateVerifiedMutable(data, size, root, size_prefixed). This keeps the
+  // owning BufferRef extent available to bounded mutation methods.
+  template <typename BoundedView>
+  bool GetVerifiedMutableBoundedRootView(BoundedView& root,
+                                         bool size_prefixed = false) const {
+    if (BoundedView::CreateVerifiedMutable(buf, static_cast<size_t>(len), root,
+                                           size_prefixed)) {
+      return true;
+    }
+    root = BoundedView();
+    return false;
+  }
+
+  // Returns nullptr when the root metadata lies outside the BufferRef.
+  const T* GetRoot() const {
+    const bounded::BufferView buffer(buf, static_cast<size_t>(len));
+    bounded::TableView root;
+    size_t root_offset;
+    const uint8_t* root_address;
+    if (!buffer.GetRoot(root) || !root.GetTableOffset(root_offset) ||
+        !buffer.GetSpan(root_offset, sizeof(soffset_t), root_address)) {
+      return nullptr;
+    }
+    return reinterpret_cast<const T*>(root_address);
+  }
 
   bool Verify() {
     Verifier verifier(buf, len);

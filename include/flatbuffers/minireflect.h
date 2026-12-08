@@ -93,8 +93,20 @@ inline size_t InlineSize(ElementaryType type, const TypeTable* type_table) {
         case ST_TABLE:
         case ST_UNION:
           return 4;
-        case ST_STRUCT:
-          return static_cast<size_t>(type_table->values[type_table->num_elems]);
+        case ST_STRUCT: {
+          if (type_table->num_elems == (std::numeric_limits<size_t>::max)()) {
+            FLATBUFFERS_ASSERT(false);
+            return 1;
+          }
+          const bounded::ArrayView<const int64_t> struct_values(
+              type_table->values, type_table->num_elems + 1);
+          const int64_t* struct_size = nullptr;
+          if (!struct_values.Get(type_table->num_elems, struct_size)) {
+            FLATBUFFERS_ASSERT(false);
+            return 1;
+          }
+          return static_cast<size_t>(*struct_size);
+        }
         default:
           FLATBUFFERS_ASSERT(false);
           return 1;
@@ -108,8 +120,12 @@ inline size_t InlineSize(ElementaryType type, const TypeTable* type_table) {
 inline int64_t LookupEnum(int64_t enum_val, const int64_t* values,
                           size_t num_values) {
   if (!values) return enum_val;
-  for (size_t i = 0; i < num_values; i++) {
-    if (enum_val == values[i]) return static_cast<int64_t>(i);
+  const bounded::ArrayView<const int64_t> bounded_values(values, num_values);
+  if (!bounded_values.IsValid()) return -1;
+  for (size_t i = 0; i < bounded_values.size(); ++i) {
+    const int64_t* value = nullptr;
+    if (!bounded_values.Get(i, value)) return -1;
+    if (enum_val == *value) return static_cast<int64_t>(i);
   }
   return -1;  // Unknown enum value.
 }
@@ -119,10 +135,15 @@ const char* EnumName(T tval, const TypeTable* type_table) {
   if (!type_table || !type_table->names) return nullptr;
   auto i = LookupEnum(static_cast<int64_t>(tval), type_table->values,
                       type_table->num_elems);
-  if (i >= 0 && i < static_cast<int64_t>(type_table->num_elems)) {
-    return type_table->names[i];
+  if (i < 0 || static_cast<uint64_t>(i) >=
+                   static_cast<uint64_t>(type_table->num_elems)) {
+    return nullptr;
   }
-  return nullptr;
+  const bounded::ArrayView<const char* const> names(type_table->names,
+                                                    type_table->num_elems);
+  const char* const* name = nullptr;
+  if (!names.Get(static_cast<size_t>(i), name)) return nullptr;
+  return *name;
 }
 
 void IterateObject(const uint8_t* obj, const TypeTable* type_table,
@@ -246,12 +267,65 @@ inline void IterateValue(ElementaryType type, const uint8_t* val,
 
 inline void IterateObject(const uint8_t* obj, const TypeTable* type_table,
                           IterationVisitor* visitor) {
+  const size_t num_elems = type_table->num_elems;
+  const bounded::ArrayView<const TypeCode> type_codes(type_table->type_codes,
+                                                      num_elems);
+  if (!type_codes.IsValid()) {
+    FLATBUFFERS_ASSERT(false);
+    return;
+  }
+  const bounded::ArrayView<const char* const> names(
+      type_table->names, type_table->names ? num_elems : 0);
+  if (!names.IsValid()) {
+    FLATBUFFERS_ASSERT(false);
+    return;
+  }
+
+  size_t value_count = num_elems;
+  if (type_table->st == ST_STRUCT) {
+    if (value_count == (std::numeric_limits<size_t>::max)()) {
+      FLATBUFFERS_ASSERT(false);
+      return;
+    }
+    ++value_count;  // Struct TypeTables keep their inline-size sentinel here.
+  }
+  const bounded::ArrayView<const int64_t> values(
+      type_table->values, type_table->st == ST_TABLE ? 0 : value_count);
+  if (type_table->st != ST_TABLE && !values.IsValid()) {
+    FLATBUFFERS_ASSERT(false);
+    return;
+  }
+
+  size_t fixed_array_count = 0;
+  if (type_table->st != ST_TABLE) {
+    for (size_t i = 0; i < num_elems; ++i) {
+      const TypeCode* type_code = nullptr;
+      if (!type_codes.Get(i, type_code)) {
+        FLATBUFFERS_ASSERT(false);
+        return;
+      }
+      if (type_code->is_repeating) ++fixed_array_count;
+    }
+  }
+  const bounded::ArrayView<const int16_t> array_sizes(type_table->array_sizes,
+                                                      fixed_array_count);
+  if (!array_sizes.IsValid()) {
+    FLATBUFFERS_ASSERT(false);
+    return;
+  }
+
   visitor->StartSequence();
   const uint8_t* prev_val = nullptr;
   size_t set_idx = 0;
   size_t array_idx = 0;
-  for (size_t i = 0; i < type_table->num_elems; i++) {
-    auto type_code = type_table->type_codes[i];
+  for (size_t i = 0; i < num_elems; i++) {
+    const TypeCode* type_code_ptr = nullptr;
+    if (!type_codes.Get(i, type_code_ptr)) {
+      FLATBUFFERS_ASSERT(false);
+      visitor->EndSequence();
+      return;
+    }
+    const auto type_code = *type_code_ptr;
     auto type = static_cast<ElementaryType>(type_code.base_type);
     auto is_repeating = type_code.is_repeating != 0;
     auto ref_idx = type_code.sequence_ref;
@@ -259,13 +333,28 @@ inline void IterateObject(const uint8_t* obj, const TypeTable* type_table,
     if (ref_idx >= 0) {
       ref = type_table->type_refs[ref_idx]();
     }
-    auto name = type_table->names ? type_table->names[i] : nullptr;
+    const char* name = nullptr;
+    if (type_table->names) {
+      const char* const* name_slot = nullptr;
+      if (!names.Get(i, name_slot)) {
+        FLATBUFFERS_ASSERT(false);
+        visitor->EndSequence();
+        return;
+      }
+      name = *name_slot;
+    }
     const uint8_t* val = nullptr;
     if (type_table->st == ST_TABLE) {
       val = reinterpret_cast<const Table*>(obj)->GetAddressOf(
           FieldIndexToOffset(static_cast<voffset_t>(i)));
     } else {
-      val = obj + type_table->values[i];
+      const int64_t* field_offset = nullptr;
+      if (!values.Get(i, field_offset)) {
+        FLATBUFFERS_ASSERT(false);
+        visitor->EndSequence();
+        return;
+      }
+      val = obj + *field_offset;
     }
     visitor->Field(i, set_idx, type, is_repeating, ref, name, val);
     if (val) {
@@ -281,7 +370,13 @@ inline void IterateObject(const uint8_t* obj, const TypeTable* type_table,
           size = vec->size();
         } else {
           // otherwise fixed size array
-          size = type_table->array_sizes[array_idx];
+          const int16_t* array_size = nullptr;
+          if (!array_sizes.Get(array_idx, array_size)) {
+            FLATBUFFERS_ASSERT(false);
+            visitor->EndSequence();
+            return;
+          }
+          size = *array_size;
           ++array_idx;
         }
         visitor->StartVector();
