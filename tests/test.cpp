@@ -34,6 +34,7 @@
 #include "third_party/absl/container/flat_hash_set.h"
 #endif
 #include "alignment_test.h"
+#include "binary_annotator_test.h"
 #include "cross_namespace_pack_test_generated.h"
 #include "default_vectors_strings_test.h"
 #include "evolution_test.h"
@@ -1767,6 +1768,8 @@ int FlatBufferTests(const std::string& tests_data_path) {
   SizePrefixedTest();
 
   AlignmentTest();
+
+  BinaryAnnotatorNullUnionTypeTest();
 
 #ifndef FLATBUFFERS_NO_FILE_TESTS
   ParseAndGenerateTextTest(tests_data_path, false);

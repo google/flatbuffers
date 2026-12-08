@@ -1419,6 +1419,15 @@ std::string BinaryAnnotator::BuildUnion(const uint64_t union_offset,
 
   const reflection::Type* union_type = enum_val->union_type();
 
+  if (union_type == nullptr) {
+    // The EnumVal table does not carry a union_type, so the payload cannot
+    // be interpreted any further. This is the normal case when the enum
+    // referenced by a union-typed field is a plain enum: its values have no
+    // union_type in the .bfbs, and VerifySchemaBuffer() does not check that
+    // union-typed fields reference enums that declare union members.
+    return enum_val->name()->c_str();
+  }
+
   if (union_type->base_type() == reflection::BaseType::Obj) {
     const reflection::Object* object =
         schema_->objects()->Get(union_type->index());
