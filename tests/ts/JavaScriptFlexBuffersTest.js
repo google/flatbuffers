@@ -15,8 +15,37 @@ function main() {
   testDeduplicationOff();
   testBugWhereOffestWereStoredAsIntInsteadOfUInt();
   testRootVector();
+  testProtoKeyIsNotTreatedAsPrototype();
 
   console.log('FlexBuffers test: completed successfully');
+}
+
+function testProtoKeyIsNotTreatedAsPrototype() {
+  // A map key of "__proto__" must become a normal entry, not replace the
+  // prototype of the object returned by toObject().
+  const builder = flexbuffers.builder();
+  builder.startMap();
+  builder.addKey('__proto__');
+  builder.startMap();
+  builder.addKey('isAdmin');
+  builder.add(true);
+  builder.end();
+  builder.addKey('ok');
+  builder.add(1);
+  builder.end();
+  const data = builder.finish();
+  const buffer = data.buffer.slice(
+      data.byteOffset, data.byteOffset + data.byteLength);
+
+  const object = flexbuffers.toObject(buffer);
+  assert.strictEqual(Object.getPrototypeOf(object), Object.prototype);
+  assert.deepStrictEqual(
+      Object.getOwnPropertyNames(object).sort(), ['__proto__', 'ok']);
+  assert.deepStrictEqual(
+      Object.getOwnPropertyDescriptor(object, '__proto__').value,
+      {isAdmin: true});
+  assert.strictEqual(object.isAdmin, undefined);
+  assert.strictEqual(object.ok, 1);
 }
 
 function testRootVector() {
