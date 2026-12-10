@@ -267,11 +267,19 @@ pub struct Verifier<'opts, 'buf> {
     depth: usize,
     num_tables: usize,
     apparent_size: usize,
+    check_object_size: bool,
 }
 
 impl<'opts, 'buf> Verifier<'opts, 'buf> {
     pub fn new(opts: &'opts VerifierOptions, buffer: &'buf [u8]) -> Self {
-        Self { opts, buffer, depth: 0, num_tables: 0, apparent_size: 0 }
+        Self { opts, buffer, depth: 0, num_tables: 0, apparent_size: 0, check_object_size: false }
+    }
+
+    /// Additionally check verified inline fields against their table's declared size.
+    /// Enable before visiting the root. Existing options and their accounting are unchanged.
+    pub fn with_object_size_check(mut self) -> Self {
+        self.check_object_size = true;
+        self
     }
     /// Resets verifier internal state.
     #[inline]
@@ -376,6 +384,25 @@ impl<'opts, 'buf> Verifier<'opts, 'buf> {
         let vtable_len = self.get_u16(vtable_pos)? as usize;
         self.is_aligned::<VOffsetT>(vtable_pos.saturating_add(vtable_len))?; // i.e. vtable_len is even.
         self.range_in_buffer(vtable_pos, vtable_len)?;
+        let object_size = if self.check_object_size {
+            // Both metadata words must be inside the already verified vtable.
+            if vtable_len < 2 * crate::SIZE_VOFFSET {
+                return InvalidFlatbuffer::new_range_oob(
+                    vtable_pos,
+                    vtable_pos + 2 * crate::SIZE_VOFFSET,
+                );
+            }
+            let p = vtable_pos + crate::SIZE_VOFFSET;
+            let size = u16::from_le_bytes([self.buffer[p], self.buffer[p + 1]]) as usize;
+            // Check physical bounds without charging the already-accounted
+            // metadata or charging the entire object on top of its fields.
+            if size < crate::SIZE_SOFFSET || size > self.buffer.len() - table_pos {
+                return InvalidFlatbuffer::new_range_oob(table_pos, table_pos.saturating_add(size));
+            }
+            Some(size)
+        } else {
+            None
+        };
         // Check bounds.
         self.num_tables += 1;
         if self.num_tables > self.opts.max_tables {
@@ -385,7 +412,13 @@ impl<'opts, 'buf> Verifier<'opts, 'buf> {
         if self.depth > self.opts.max_depth {
             return Err(InvalidFlatbuffer::DepthLimitReached);
         }
-        Ok(TableVerifier { pos: table_pos, vtable: vtable_pos, vtable_len, verifier: self })
+        Ok(TableVerifier {
+            pos: table_pos,
+            vtable: vtable_pos,
+            vtable_len,
+            object_size,
+            verifier: self,
+        })
     }
 
     /// Runs the union variant's type's verifier assuming the variant is at the given position,
@@ -409,18 +442,38 @@ pub struct TableVerifier<'ver, 'opts, 'buf> {
     vtable: usize,
     // Length of vtable.
     vtable_len: usize,
+    object_size: Option<usize>,
     // Verifier struct which holds the surrounding state and options.
     verifier: &'ver mut Verifier<'opts, 'buf>,
 }
 
 impl<'ver, 'opts, 'buf> TableVerifier<'ver, 'opts, 'buf> {
+    /// Locate the first byte of a present field. Use `deref_with_size` when
+    /// manually verifying a field of a known inline width.
     pub fn deref(&mut self, field: VOffsetT) -> Result<Option<usize>> {
+        self.deref_with_size(field, 1)
+    }
+
+    /// Locate a field, checking its inline footprint when object-size checking is enabled.
+    pub fn deref_with_size(&mut self, field: VOffsetT, width: usize) -> Result<Option<usize>> {
         let field = field as usize;
         if field < self.vtable_len {
-            let field_offset = self.verifier.get_u16(self.vtable.saturating_add(field))?;
+            let field_offset = self.verifier.get_u16(self.vtable.saturating_add(field))? as usize;
             if field_offset > 0 {
+                if let Some(size) = self.object_size {
+                    if field_offset < crate::SIZE_SOFFSET
+                        || field_offset >= size
+                        || width > size - field_offset
+                    {
+                        let start = self.pos.saturating_add(field_offset);
+                        return InvalidFlatbuffer::new_range_oob(
+                            start,
+                            start.saturating_add(width),
+                        );
+                    }
+                }
                 // Field is present.
-                let field_pos = self.pos.saturating_add(field_offset as usize);
+                let field_pos = self.pos.saturating_add(field_offset);
                 return Ok(Some(field_pos));
             }
         }
@@ -439,7 +492,8 @@ impl<'ver, 'opts, 'buf> TableVerifier<'ver, 'opts, 'buf> {
         field: VOffsetT,
         required: bool,
     ) -> Result<Self> {
-        if let Some(field_pos) = self.deref(field)? {
+        let width = if self.object_size.is_some() { T::inline_size() } else { 0 };
+        if let Some(field_pos) = self.deref_with_size(field, width)? {
             trace_field(T::run_verifier(self.verifier, field_pos), field_name.into(), field_pos)?;
             return Ok(self);
         }
@@ -469,8 +523,9 @@ impl<'ver, 'opts, 'buf> TableVerifier<'ver, 'opts, 'buf> {
         // NOTE: <Key as Follow<'buf>>::Inner == Key
     {
         // TODO(caspern): how to trace vtable errors?
-        let val_pos = self.deref(val_field_voff)?;
-        let key_pos = self.deref(key_field_voff)?;
+        let val_pos = self.deref_with_size(val_field_voff, SIZE_UOFFSET)?;
+        let key_width = if self.object_size.is_some() { Key::inline_size() } else { 0 };
+        let key_pos = self.deref_with_size(key_field_voff, key_width)?;
         match (key_pos, val_pos) {
             (None, None) => {
                 if required {
@@ -506,6 +561,16 @@ impl<'ver, 'opts, 'buf> TableVerifier<'ver, 'opts, 'buf> {
 // Needs to be implemented for Tables and maybe structs.
 // Unions need some special treatment.
 pub trait Verifiable {
+    /// Bytes occupied in the containing table, not the size of an indirect target.
+    /// Generated inline structs and scalars use their Rust size. A custom field
+    /// representation with a different wire size must override this method.
+    fn inline_size() -> usize
+    where
+        Self: Sized,
+    {
+        core::mem::size_of::<Self>()
+    }
+
     /// Runs the verifier for this type, assuming its at position `pos` in the verifier's buffer.
     /// Should not need to be called directly.
     fn run_verifier(v: &mut Verifier, pos: usize) -> Result<()>;
@@ -513,6 +578,10 @@ pub trait Verifiable {
 
 // Verify the uoffset and then pass verifier to the type being pointed to.
 impl<T: Verifiable> Verifiable for ForwardsUOffset<T> {
+    fn inline_size() -> usize {
+        SIZE_UOFFSET
+    }
+
     #[inline]
     fn run_verifier(v: &mut Verifier, pos: usize) -> Result<()> {
         let offset = v.get_uoffset(pos)? as usize;
