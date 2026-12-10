@@ -453,6 +453,17 @@ jobs:
       working-directory: tests
       run: ./RustTest.bat
 
+  build-lua:
+    name: Build Lua
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v6
+    - name: Install Lua 5.4
+      run: sudo apt-get update && sudo apt-get install -y lua5.4
+    - name: test
+      working-directory: tests
+      run: lua5.4 luatest.lua
+
   build-python:
     name: Build Python
     runs-on: ubuntu-24.04
