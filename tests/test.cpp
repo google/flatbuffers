@@ -50,6 +50,7 @@
 #include "monster_test_generated.h"
 #include "native_inline_table_test_generated.h"
 #include "optional_scalars_test.h"
+#include "object_size_union_test_generated.h"
 #include "parser_test.h"
 #include "proto_test.h"
 #include "reflection_test.h"
@@ -254,6 +255,11 @@ void UnionVectorTest(const std::string& tests_data_path) {
 
   flatbuffers::Verifier verifier(fbb.GetBufferPointer(), fbb.GetSize());
   TEST_EQ(VerifyMovieBuffer(verifier), true);
+  flatbuffers::Verifier::Options strict_opts;
+  strict_opts.check_object_size = true;
+  flatbuffers::Verifier strict_verifier(fbb.GetBufferPointer(), fbb.GetSize(),
+                                        strict_opts);
+  TEST_EQ(VerifyMovieBuffer(strict_verifier), true);
 
   auto flat_movie = GetMovie(fbb.GetBufferPointer());
 
@@ -1290,6 +1296,68 @@ void NestedVerifierTest() {
   }
 }
 
+void ObjectSizeVerifierTest() {
+  FlatBufferBuilder builder;
+  FinishMonsterBuffer(builder, CreateMonster(builder, nullptr, 0, 0,
+                                             builder.CreateString("Example")));
+  const auto data = builder.GetBufferPointer();
+  Verifier::Options opts;
+  TEST_EQ(false, opts.check_object_size);
+  opts.check_object_size = true;
+  Verifier verifier(data, builder.GetSize(), opts);
+  TEST_EQ(true, VerifyMonsterBuffer(verifier));
+
+  // General relative offsets need not be based at a table.
+  TEST_EQ(true, verifier.VerifyOffset<uoffset_t>(data, 0) != 0);
+
+  // Query ranges on a normal, unchanged table, without dereferencing a
+  // rejected range. Test the exact end, both sides, and arithmetic overflow.
+  const auto table = GetRoot<Table>(data);
+  const auto base = reinterpret_cast<const uint8_t*>(table);
+  const auto size =
+      ReadScalar<voffset_t>(table->GetVTable() + sizeof(voffset_t));
+  TEST_EQ(true, verifier.VerifyTableFieldStruct(base, size - 1, 1, 1));
+  TEST_EQ(false, verifier.VerifyTableFieldStruct(base, size - 1, 2, 1));
+  TEST_EQ(false, verifier.VerifyTableField<uint8_t>(base, 0, 1));
+  TEST_EQ(false, verifier.VerifyTableFieldStruct(
+                     base, sizeof(soffset_t),
+                     (std::numeric_limits<size_t>::max)(), 1));
+  TEST_EQ(static_cast<size_t>(0),
+          verifier.VerifyTableOffset<uoffset_t>(base, size));
+  TEST_EQ(static_cast<size_t>(0),
+          verifier.VerifyTableOffset<uoffset64_t>(base, size - 4));
+}
+
+void WideStructUnionObjectSizeTest() {
+  flatbuffers::FlatBufferBuilder builder;
+  const auto wide = builder.CreateStruct(ObjectSizeVerifier::Wide(17, 29));
+  ObjectSizeVerifier::FinishEnvelopeBuffer(
+      builder, ObjectSizeVerifier::CreateEnvelope(
+                   builder, ObjectSizeVerifier::Payload_Wide, wide.Union()));
+
+  const auto* envelope =
+      ObjectSizeVerifier::GetEnvelope(builder.GetBufferPointer());
+  const auto* payload = envelope->item_as_Wide();
+  TEST_NOTNULL(payload);
+  TEST_EQ(static_cast<int64_t>(17), payload->first());
+  TEST_EQ(static_cast<int64_t>(29), payload->second());
+  const auto* table =
+      flatbuffers::GetRoot<flatbuffers::Table>(builder.GetBufferPointer());
+  const auto object_size = flatbuffers::ReadScalar<flatbuffers::voffset_t>(
+      table->GetVTable() + sizeof(flatbuffers::voffset_t));
+  TEST_EQ(true, sizeof(ObjectSizeVerifier::Wide) > object_size);
+
+  flatbuffers::SizeVerifier relaxed(builder.GetBufferPointer(),
+                                    builder.GetSize());
+  TEST_EQ(true, ObjectSizeVerifier::VerifyEnvelopeBuffer(relaxed));
+  flatbuffers::SizeVerifier::Options opts;
+  opts.check_object_size = true;
+  flatbuffers::SizeVerifier strict(builder.GetBufferPointer(),
+                                   builder.GetSize(), opts);
+  TEST_EQ(true, ObjectSizeVerifier::VerifyEnvelopeBuffer(strict));
+  TEST_EQ(relaxed.GetComputedSize(), strict.GetComputedSize());
+}
+
 void SizeVerifierTest() {
   // Create a monster.
   flatbuffers::FlatBufferBuilder builder;
@@ -1317,6 +1385,33 @@ void SizeVerifierTest() {
 
   // Verify that the size verifier computed the correct size.
   TEST_EQ(length, size_verifier.GetComputedSize());
+}
+
+// Models an older schema that does not know fields added by a newer writer.
+struct OldStatForSizeVerifier : private flatbuffers::Table {
+  template <bool B>
+  bool Verify(flatbuffers::VerifierTemplate<B>& verifier) const {
+    return VerifyTableStart(verifier) && verifier.EndTable();
+  }
+};
+
+void SchemaEvolutionSizeVerifierTest() {
+  flatbuffers::FlatBufferBuilder builder;
+  const auto stat = MyGame::Example::CreateStat(builder, 0, 7, 3);
+  builder.Finish(stat);
+  const auto* data = builder.GetBufferPointer();
+  const auto size = builder.GetSize();
+  TEST_EQ(static_cast<size_t>(32), size);
+
+  flatbuffers::SizeVerifier relaxed(data, size);
+  TEST_EQ(true, relaxed.VerifyBuffer<OldStatForSizeVerifier>());
+
+  flatbuffers::SizeVerifier::Options opts;
+  opts.check_object_size = true;
+  flatbuffers::SizeVerifier strict(data, size, opts);
+  TEST_EQ(true, strict.VerifyBuffer<OldStatForSizeVerifier>());
+  // Strict mode includes newer inline fields via the declared object size.
+  TEST_EQ(size, strict.GetComputedSize());
 }
 
 template <class T, class Container>
@@ -1770,6 +1865,20 @@ int FlatBufferTests(const std::string& tests_data_path) {
 
 #ifndef FLATBUFFERS_NO_FILE_TESTS
   ParseAndGenerateTextTest(tests_data_path, false);
+  {
+    std::string fixture;
+    TEST_ASSERT(LoadFile((tests_data_path + "monsterdata_test.mon").c_str(),
+                         true, &fixture));
+    SizeVerifier relaxed(reinterpret_cast<const uint8_t*>(fixture.data()),
+                         fixture.size());
+    TEST_EQ(true, VerifyMonsterBuffer(relaxed));
+    SizeVerifier::Options opts;
+    opts.check_object_size = true;
+    SizeVerifier strict(reinterpret_cast<const uint8_t*>(fixture.data()),
+                        fixture.size(), opts);
+    TEST_EQ(true, VerifyMonsterBuffer(strict));
+    TEST_EQ(relaxed.GetComputedSize(), strict.GetComputedSize());
+  }
   ParseAndGenerateTextTest(tests_data_path, true);
   FixedLengthArrayJsonTest(tests_data_path, false);
   FixedLengthArrayJsonTest(tests_data_path, true);
@@ -1849,7 +1958,10 @@ int FlatBufferTests(const std::string& tests_data_path) {
   FlatbuffersIteratorsTest();
   WarningsAsErrorsTest();
   NestedVerifierTest();
+  ObjectSizeVerifierTest();
+  WideStructUnionObjectSizeTest();
   SizeVerifierTest();
+  SchemaEvolutionSizeVerifierTest();
   PrivateAnnotationsLeaks();
   JsonUnsortedArrayTest();
   VectorSpanTest();

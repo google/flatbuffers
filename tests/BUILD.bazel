@@ -139,6 +139,7 @@ cc_test(
         ":arrays_test_cc_fbs",
         ":cross_namespace_pack_test_cc_fbs",
         ":default_vectors_strings_test_cc_fbs",
+        ":object_size_union_test_cc_fbs",
         ":monster_extra_cc_fbs",
         ":monster_test_cc_fbs",
         ":native_type_test_cc_fbs",
@@ -300,4 +301,9 @@ flatbuffer_cc_library(
         "--filename-suffix .fbs",
     ],
     filename_suffix = ".fbs"
+)
+
+flatbuffer_cc_library(
+    name = "object_size_union_test_cc_fbs",
+    srcs = ["object_size_union_test.fbs"],
 )
