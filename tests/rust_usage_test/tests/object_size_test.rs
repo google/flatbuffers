@@ -1,5 +1,5 @@
 // Test object-size checks against normal generated data and an unchanged
-// cross-language fixture. No case constructs a malformed message.
+// cross-language fixture, plus verifier-only rejection of inconsistent metadata.
 #[allow(dead_code, unused_imports, clippy::all)]
 #[path = "../../monster_test/mod.rs"]
 mod generated;
@@ -174,4 +174,42 @@ fn old_reader_accepts_valid_evolved_size_prefixed_table() {
     let strict = size_prefixed_root_with_object_size_check::<Monster>(&opts, &wire).unwrap();
     assert_eq!(strict.name(), "Evolved");
     assert_evolved_field_present(strict);
+}
+
+#[test]
+fn strict_roots_reject_underdeclared_inline_extent() {
+    let opts = VerifierOptions::default();
+    for size_prefixed in [false, true] {
+        // Start from builder-produced data and change only the declared table
+        // extent. This test invokes verified roots only, never unchecked reads.
+        let mut wire = evolved_monster(size_prefixed);
+        let vtable_start = {
+            let monster = if size_prefixed {
+                size_prefixed_root_with_opts::<Monster>(&opts, &wire).unwrap()
+            } else {
+                root_with_opts::<Monster>(&opts, &wire).unwrap()
+            };
+            let vtable = monster._tab.vtable();
+            assert!(usize::from(vtable.get(Monster::VT_NAME)) >= 4);
+            assert!(vtable.object_inline_num_bytes() > 4);
+            vtable.as_bytes().as_ptr() as usize - wire.as_ptr() as usize
+        };
+        wire[vtable_start + 2..vtable_start + 4].copy_from_slice(&4u16.to_le_bytes());
+
+        // The ordinary verifier checks physical buffer bounds but not this
+        // metadata invariant. The opt-in verifier rejects it.
+        if size_prefixed {
+            assert!(size_prefixed_root_with_opts::<Monster>(&opts, &wire).is_ok());
+            assert!(matches!(
+                size_prefixed_root_with_object_size_check::<Monster>(&opts, &wire),
+                Err(InvalidFlatbuffer::RangeOutOfBounds { .. })
+            ));
+        } else {
+            assert!(root_with_opts::<Monster>(&opts, &wire).is_ok());
+            assert!(matches!(
+                root_with_object_size_check::<Monster>(&opts, &wire),
+                Err(InvalidFlatbuffer::RangeOutOfBounds { .. })
+            ));
+        }
+    }
 }
