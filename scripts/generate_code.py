@@ -258,12 +258,6 @@ flatc(
 )
 
 flatc(
-    RUST_OPTS + ["--gen-object-api"],
-    prefix="union_vector_test",
-    schema="union_vector/union_vector.fbs",
-)
-
-flatc(
     RUST_SERIALIZE_OPTS,
     prefix="union_vector_test_serialize",
     schema="union_vector/union_vector.fbs",

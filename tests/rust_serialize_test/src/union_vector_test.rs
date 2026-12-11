@@ -14,12 +14,8 @@
  * limitations under the License.
  */
 
-#[allow(dead_code, unused_imports, clippy::all)]
-#[path = "../../union_vector_test/mod.rs"]
-mod union_vector_generated;
-
+use crate::union_vector_serialize_generated::*;
 use flatbuffers::{FlatBufferBuilder, InvalidFlatbuffer};
-use union_vector_generated::*;
 
 const NUM_VALUES: usize = 6;
 
@@ -93,7 +89,6 @@ fn check_values(movie: Movie) {
     assert!(movie.characters_item_as_mu_lan(NUM_VALUES).is_none());
 }
 
-#[test]
 fn create_vector_of_unions_roundtrip() {
     let mut b = FlatBufferBuilder::new();
     let values = write_values(&mut b);
@@ -102,7 +97,6 @@ fn create_vector_of_unions_roundtrip() {
     check_values(root_as_movie(&buf).unwrap());
 }
 
-#[test]
 fn vector_builder_roundtrip_and_builder_is_reusable() {
     let mut b = FlatBufferBuilder::new();
     let first = write_values(&mut b);
@@ -124,7 +118,6 @@ fn vector_builder_roundtrip_and_builder_is_reusable() {
     assert_eq!(v.tags().value() % 4, 0);
 }
 
-#[test]
 fn empty_vector_of_unions() {
     let mut b = FlatBufferBuilder::new();
     let v = b.create_vector_of_unions::<CharacterUnionTableOffset>(&[]);
@@ -132,7 +125,6 @@ fn empty_vector_of_unions() {
     assert_eq!(root_as_movie(&buf).unwrap().characters().unwrap().len(), 0);
 }
 
-#[test]
 fn verifier_rejects_count_mismatch() {
     let mut b = FlatBufferBuilder::new();
     let values = write_values(&mut b);
@@ -149,7 +141,6 @@ fn verifier_rejects_count_mismatch() {
     ));
 }
 
-#[test]
 fn verifier_rejects_only_one_of_the_vectors() {
     let mut b = FlatBufferBuilder::new();
     let tags = b.create_vector(&[Character::MuLan]);
@@ -160,7 +151,6 @@ fn verifier_rejects_only_one_of_the_vectors() {
     ));
 }
 
-#[test]
 fn verifier_checks_each_value_against_its_tag() {
     let mut b = FlatBufferBuilder::new();
     // A string of this length cannot be mistaken for a table.
@@ -173,7 +163,6 @@ fn verifier_checks_each_value_against_its_tag() {
     assert!(root_as_movie(&buf).is_err());
 }
 
-#[test]
 fn object_api_roundtrip_including_none() {
     let movie = MovieT {
         main_character: CharacterT::NONE,
@@ -191,4 +180,49 @@ fn object_api_roundtrip_including_none() {
     finish_movie_buffer(&mut b, root);
     let read = root_as_movie(b.finished_data()).unwrap();
     assert_eq!(read.unpack(), movie);
+}
+
+fn serialization() {
+    let mut builder = flatbuffers::FlatBufferBuilder::new();
+    let fan = Attacker::create(
+        &mut builder,
+        &AttackerArgs {
+            sword_attack_damage: 7,
+        },
+    );
+    let other = builder.create_string("other");
+    let characters = builder.create_vector_of_unions(&[
+        Character::tag_as_mu_lan(fan),
+        Character::tag_as_other(other),
+    ]);
+    let movie = Movie::create(
+        &mut builder,
+        &MovieArgs {
+            characters_type: Some(characters.tags()),
+            characters: Some(characters.values_offset()),
+            ..Default::default()
+        },
+    );
+    finish_movie_buffer(&mut builder, movie);
+    let movie = root_as_movie(builder.finished_data()).unwrap();
+    assert_eq!(
+        serde_json::to_value(movie).unwrap(),
+        serde_json::json!({
+            "main_character_type": "NONE",
+            "characters_type": ["MuLan", "Other"],
+            "characters": [{"sword_attack_damage": 7}, "other"],
+        })
+    );
+}
+
+// CI runs this crate with `cargo run`, so `#[test]` functions would never execute.
+pub fn run() {
+    create_vector_of_unions_roundtrip();
+    vector_builder_roundtrip_and_builder_is_reusable();
+    empty_vector_of_unions();
+    verifier_rejects_count_mismatch();
+    verifier_rejects_only_one_of_the_vectors();
+    verifier_checks_each_value_against_its_tag();
+    object_api_roundtrip_including_none();
+    serialization();
 }
