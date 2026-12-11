@@ -1839,7 +1839,58 @@ class Builder FLATBUFFERS_FINAL_CLASS {
   friend class Verifier;
 };
 
-// Helper class to verify the integrity of a FlexBuffer
+namespace detail {
+
+// Owns no storage. The verifier can read through this view, but cannot obtain
+// an unchecked pointer into the input.
+class VerifierBuffer {
+ public:
+  VerifierBuffer(const uint8_t* data, size_t size) : data_(data), size_(size) {}
+
+  size_t size() const { return size_; }
+
+  bool HasRange(size_t offset, size_t length) const {
+    return data_ && offset <= size_ && length <= size_ - offset;
+  }
+
+  static bool HasScalarWidth(uint64_t width) {
+    return width == 1 || width == 2 || width == 4 || width == 8;
+  }
+
+  bool ReadByte(size_t offset, uint8_t* value) const {
+    if (!HasRange(offset, 1)) return false;
+    *value = data_[offset];
+    return true;
+  }
+
+  bool ReadUnsigned(size_t offset, uint8_t width, uint64_t* value) const {
+    if (!HasScalarWidth(width) || !HasRange(offset, width)) return false;
+    *value = ReadUInt64(data_ + offset, width);
+    return true;
+  }
+
+  bool HasTerminator(size_t offset) const {
+    return HasRange(offset, 1) &&
+           std::memchr(data_ + offset, 0, size_ - offset) != nullptr;
+  }
+
+ private:
+  const uint8_t* data_;
+  const size_t size_;
+};
+
+}  // namespace detail
+
+// Keep raw buffer operations inside VerifierBuffer. Apply this diagnostic only
+// to the verifier so existing FlexBuffers accessors retain their build flags.
+#if defined(__clang__)
+#if __has_warning("-Wunsafe-buffer-usage")
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wunsafe-buffer-usage"
+#endif
+#endif
+
+// Helper class to verify the integrity of a FlexBuffer.
 class Verifier FLATBUFFERS_FINAL_CLASS {
  public:
   Verifier(const uint8_t* buf, size_t buf_len,
@@ -1849,8 +1900,7 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
            // the buffer being verified, so it is by default off.
            std::vector<uint8_t>* reuse_tracker = nullptr,
            bool _check_alignment = true, size_t max_depth = 64)
-      : buf_(buf),
-        size_(buf_len),
+      : buffer_(buf, buf_len),
         max_depth_(max_depth),
         num_vectors_(0),
         max_vectors_(buf_len),
@@ -1869,19 +1919,15 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
   }
 
   bool VerifyRange(size_t offset, size_t length) const {
-    return Check(offset <= size_ && length <= size_ - offset);
+    return Check(buffer_.HasRange(offset, length));
   }
 
   bool VerifyByteWidth(uint64_t width) const {
-    return Check(width == 1 || width == 2 || width == 4 || width == 8);
+    return Check(detail::VerifierBuffer::HasScalarWidth(width));
   }
 
-  // Keep file-controlled positions numeric until the requested range is known
-  // to be inside the input. Do not create Reference or Vector views here.
   bool ReadUnsigned(size_t offset, uint8_t width, uint64_t* value) const {
-    if (!VerifyRange(offset, width)) return false;
-    *value = ReadUInt64(buf_ + offset, width);
-    return true;
+    return Check(buffer_.ReadUnsigned(offset, width, value));
   }
 
   bool ReadIndirect(size_t offset, uint8_t width, size_t* target) const {
@@ -1924,20 +1970,23 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
 
     const size_t element_width =
         type == FBT_STRING || type == FBT_BLOB ? 1 : width;
-    const size_t available = size_ - offset;
+    const size_t available = buffer_.size() - offset;
     if (!Check(count <= available / element_width)) return false;
     const auto elements = static_cast<size_t>(count);
     const auto data_size = elements * element_width;
     if (type == FBT_STRING) {
-      if (!Check(data_size < available && buf_[offset + data_size] == 0)) {
+      uint8_t terminator;
+      if (!Check(buffer_.ReadByte(offset + data_size, &terminator) &&
+                 terminator == 0)) {
         return false;
       }
     } else if (element_type == FBT_NULL) {
       const auto types_offset = offset + data_size;
       if (!VerifyRange(types_offset, elements)) return false;
       for (size_t i = 0; i < elements; ++i) {
-        if (!VerifyRef(offset + i * width, width, buf_[types_offset + i],
-                       depth + 1)) {
+        uint8_t packed_type;
+        if (!Check(buffer_.ReadByte(types_offset + i, &packed_type)) ||
+            !VerifyRef(offset + i * width, width, packed_type, depth + 1)) {
           return false;
         }
       }
@@ -1979,9 +2028,7 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
     if (!CheckCached(offset, packed, &verified)) return false;
     if (verified) return true;
 
-    if (!Check(std::memchr(buf_ + offset, 0, size_ - offset) != nullptr)) {
-      return false;
-    }
+    if (!Check(buffer_.HasTerminator(offset))) return false;
     Remember(offset, packed);
     return true;
   }
@@ -2032,25 +2079,35 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
 
  public:
   bool VerifyBuffer() {
-    if (!Check(buf_ != nullptr && size_ >= 3)) return false;
-    const size_t packed_field = size_ - 2;
-    const uint8_t width = buf_[size_ - 1];
-    if (!VerifyByteWidth(width) || !Check(width <= packed_field)) return false;
+    if (!VerifyRange(0, 3)) return false;
+    const size_t packed_field = buffer_.size() - 2;
+    uint8_t width;
+    uint8_t packed;
+    if (!Check(buffer_.ReadByte(packed_field + 1, &width) &&
+               buffer_.ReadByte(packed_field, &packed)) ||
+        !VerifyByteWidth(width) || !Check(width <= packed_field)) {
+      return false;
+    }
 
     num_vectors_ = 0;
-    if (reuse_tracker_) reuse_tracker_->assign(size_, NullPackedType());
-    return VerifyRef(packed_field - width, width, buf_[packed_field], 0);
+    if (reuse_tracker_) reuse_tracker_->assign(buffer_.size(), NullPackedType());
+    return VerifyRef(packed_field - width, width, packed, 0);
   }
 
  private:
-  const uint8_t* buf_;
-  size_t size_;
+  const detail::VerifierBuffer buffer_;
   const size_t max_depth_;
   size_t num_vectors_;
   const size_t max_vectors_;
   bool check_alignment_;
   std::vector<uint8_t>* reuse_tracker_;
 };
+
+#if defined(__clang__)
+#if __has_warning("-Wunsafe-buffer-usage")
+#pragma clang diagnostic pop
+#endif
+#endif
 
 // Utility function that constructs the Verifier for you, see above for
 // parameters.
