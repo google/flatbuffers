@@ -32,6 +32,7 @@ use crate::primitives::*;
 use crate::push::{Push, PushAlignment};
 use crate::read_scalar;
 use crate::table::Table;
+use crate::union::{TaggedUnion, TaggedUnionWIPOffset, UnionVectorWIPOffsets};
 use crate::vector::Vector;
 use crate::vtable::{field_index_to_field_offset, VTable};
 use crate::vtable_writer::VTableWriter;
@@ -126,6 +127,11 @@ struct FieldLoc {
     id: VOffsetT,
 }
 
+/// Associates a union with the generated builder for vectors of it.
+pub trait BuildVector<'a: 'b, 'b> {
+    type VectorBuilder;
+}
+
 /// FlatBufferBuilder builds a FlatBuffer through manipulating its internal
 /// state. It has an owned `Vec<u8>` that grows as needed (up to the hardcoded
 /// limit of 2GiB, which is set by the FlatBuffers format).
@@ -138,6 +144,9 @@ pub struct FlatBufferBuilder<'fbb, A: Allocator = DefaultAllocator> {
     written_vtable_revpos: Vec<UOffsetT>,
 
     nested: bool,
+    // Tags of the union vector under construction; written after its values.
+    pending_tags: Vec<u8>,
+    pending_tags_count: usize,
     finished: bool,
 
     min_align: usize,
@@ -253,6 +262,8 @@ impl<'fbb, A: Allocator> FlatBufferBuilder<'fbb, A> {
             written_vtable_revpos: Vec::new(),
 
             nested: false,
+            pending_tags: Vec::new(),
+            pending_tags_count: 0,
             finished: false,
 
             min_align: 0,
@@ -290,6 +301,8 @@ impl<'fbb, A: Allocator> FlatBufferBuilder<'fbb, A> {
             written_vtable_revpos: Vec::with_capacity(written_vtable_revpos_capacity),
 
             nested: false,
+            pending_tags: Vec::new(),
+            pending_tags_count: 0,
             finished: false,
 
             min_align: 0,
@@ -331,6 +344,8 @@ impl<'fbb, A: Allocator> FlatBufferBuilder<'fbb, A> {
         self.written_vtable_revpos.clear();
 
         self.nested = false;
+        self.pending_tags.clear();
+        self.pending_tags_count = 0;
         self.finished = false;
 
         self.min_align = 0;
@@ -501,6 +516,114 @@ impl<'fbb, A: Allocator> FlatBufferBuilder<'fbb, A> {
     #[inline]
     pub fn end_vector<T: Push>(&mut self, num_elems: usize) -> WIPOffset<Vector<'fbb, T>> {
         self.try_end_vector::<T>(num_elems)
+            .expect("Flatbuffer allocation failure")
+    }
+
+    /// Fallible version of [`start_union_vector`](Self::start_union_vector).
+    #[inline]
+    pub fn try_start_union_vector<T: TaggedUnion>(
+        &mut self,
+        num_items: usize,
+    ) -> Result<(), A::Error> {
+        self.assert_not_nested(
+            "start_union_vector can not be called when a table or vector is under construction",
+        );
+        self.align(
+            num_items * WIPOffset::<T>::size(),
+            WIPOffset::<T>::alignment().max_of(SIZE_UOFFSET),
+        )?;
+        self.nested = true;
+        self.pending_tags.clear();
+        self.pending_tags.resize(num_items, 0);
+        self.pending_tags_count = num_items;
+        Ok(())
+    }
+
+    /// Start a vector of unions. Add the `num_items` values in reverse order with
+    /// [`push_union_vector_item`](Self::push_union_vector_item).
+    #[inline]
+    pub fn start_union_vector<T: TaggedUnion>(&mut self, num_items: usize) {
+        self.try_start_union_vector::<T>(num_items)
+            .expect("Flatbuffer allocation failure")
+    }
+
+    /// Fallible version of [`push_union_vector_item`](Self::push_union_vector_item).
+    #[inline]
+    pub fn try_push_union_vector_item<T: TaggedUnion>(
+        &mut self,
+        item: TaggedUnionWIPOffset<T>,
+    ) -> Result<(), A::Error> {
+        self.assert_nested("push_union_vector_item");
+        assert!(self.pending_tags_count > 0, "too many union values");
+        self.try_push(item.value_offset())?;
+        self.pending_tags_count -= 1;
+        self.pending_tags[self.pending_tags_count] = item.tag().into();
+        Ok(())
+    }
+
+    /// Push a union value into a vector started with `start_union_vector`.
+    #[inline]
+    pub fn push_union_vector_item<T: TaggedUnion>(&mut self, item: TaggedUnionWIPOffset<T>) {
+        self.try_push_union_vector_item(item)
+            .expect("Flatbuffer allocation failure")
+    }
+
+    /// Fallible version of [`end_union_vector`](Self::end_union_vector).
+    #[inline]
+    pub fn try_end_union_vector<T: TaggedUnion>(
+        &mut self,
+        num_elems: usize,
+    ) -> Result<UnionVectorWIPOffsets<'fbb, T>, A::Error> {
+        self.assert_nested("end_union_vector");
+        assert!(
+            self.pending_tags.len() == num_elems && self.pending_tags_count == 0,
+            "not enough union values"
+        );
+        let values = self.try_push::<UOffsetT>(num_elems as UOffsetT)?;
+        // The tags are a second vector, so it needs its own alignment.
+        self.align(num_elems, PushAlignment::new(SIZE_UOFFSET))?;
+        self.make_space(num_elems)?;
+        let (head, len) = (self.head, num_elems);
+        self.allocator[head.range_to(head + len)].copy_from_slice(&self.pending_tags);
+        let tags = self.try_push::<UOffsetT>(num_elems as UOffsetT)?;
+        self.pending_tags.clear();
+        self.nested = false;
+        Ok(UnionVectorWIPOffsets::new(
+            WIPOffset::new(tags.value()),
+            WIPOffset::new(values.value()),
+        ))
+    }
+
+    /// End a vector of unions, `num_elems` being the number of pushed values.
+    #[inline]
+    pub fn end_union_vector<T: TaggedUnion>(
+        &mut self,
+        num_elems: usize,
+    ) -> UnionVectorWIPOffsets<'fbb, T> {
+        self.try_end_union_vector(num_elems)
+            .expect("Flatbuffer allocation failure")
+    }
+
+    /// Fallible version of [`create_vector_of_unions`](Self::create_vector_of_unions).
+    #[inline]
+    pub fn try_create_vector_of_unions<T: TaggedUnion>(
+        &mut self,
+        items: &[TaggedUnionWIPOffset<T>],
+    ) -> Result<UnionVectorWIPOffsets<'fbb, T>, A::Error> {
+        self.try_start_union_vector::<T>(items.len())?;
+        for item in items.iter().rev() {
+            self.try_push_union_vector_item(*item)?;
+        }
+        self.try_end_union_vector(items.len())
+    }
+
+    /// Create the tag and value vectors for a vector of unions.
+    #[inline]
+    pub fn create_vector_of_unions<T: TaggedUnion>(
+        &mut self,
+        items: &[TaggedUnionWIPOffset<T>],
+    ) -> UnionVectorWIPOffsets<'fbb, T> {
+        self.try_create_vector_of_unions(items)
             .expect("Flatbuffer allocation failure")
     }
 

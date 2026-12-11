@@ -3,6 +3,10 @@
 mod monster_test_serialize_generated;
 pub use monster_test_serialize_generated::my_game;
 
+#[allow(dead_code, unused_imports)]
+#[path = "../../union_vector_test_serialize/mod.rs"]
+mod union_vector_serialize_generated;
+
 use crate::my_game::example::AnyAmbiguousAliases;
 use std::collections::HashMap;
 
@@ -52,7 +56,43 @@ fn create_serialized_example_with_generated_code(builder: &mut flatbuffers::Flat
     my_game::example::finish_monster_buffer(builder, mon);
 }
 
+fn check_union_vector_serialization() {
+    use union_vector_serialize_generated::*;
+
+    let mut builder = flatbuffers::FlatBufferBuilder::new();
+    let fan = Attacker::create(
+        &mut builder,
+        &AttackerArgs {
+            sword_attack_damage: 7,
+        },
+    );
+    let other = builder.create_string("other");
+    let characters = builder.create_vector_of_unions(&[
+        Character::tag_as_mu_lan(fan),
+        Character::tag_as_other(other),
+    ]);
+    let movie = Movie::create(
+        &mut builder,
+        &MovieArgs {
+            characters_type: Some(characters.tags()),
+            characters: Some(characters.values_offset()),
+            ..Default::default()
+        },
+    );
+    finish_movie_buffer(&mut builder, movie);
+    let movie = root_as_movie(builder.finished_data()).unwrap();
+    assert_eq!(
+        serde_json::to_value(movie).unwrap(),
+        serde_json::json!({
+            "main_character_type": "NONE",
+            "characters_type": ["MuLan", "Other"],
+            "characters": [{"sword_attack_damage": 7}, "other"],
+        })
+    );
+}
+
 fn main() {
+    check_union_vector_serialization();
     // This test is built into its own crate because it has a different set of
     // dependencies as the normal Rust tests; it requires that the `flatbuffer`
     // dependency have the "serialize" feature enabled. As this feature may

@@ -100,6 +100,66 @@ impl ::flatbuffers::SimpleToVerifyInSlice for Equipment {}
 
 pub struct EquipmentUnionTableOffset {}
 
+impl From<Equipment> for u8 {
+    fn from(v: Equipment) -> u8 {
+        v.0
+    }
+}
+
+impl ::flatbuffers::TaggedUnion for EquipmentUnionTableOffset {
+    type Tag = Equipment;
+}
+
+impl<'a> ::flatbuffers::UnionVerifiable<'a> for EquipmentUnionTableOffset {
+    fn run_union_verifier(
+        v: &mut ::flatbuffers::Verifier,
+        tag: Equipment,
+        pos: usize,
+    ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
+        match tag {
+            Equipment::Weapon => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<Weapon>>("Equipment::Weapon", pos),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Equipment {
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn tag_as_weapon(
+        o: ::flatbuffers::WIPOffset<Weapon>,
+    ) -> ::flatbuffers::TaggedUnionWIPOffset<EquipmentUnionTableOffset> {
+        ::flatbuffers::TaggedUnionWIPOffset::new(Self::Weapon, ::flatbuffers::WIPOffset::new(o.value()))
+    }
+}
+
+impl<'a: 'b, 'b> ::flatbuffers::BuildVector<'a, 'b> for Equipment {
+    type VectorBuilder = EquipmentVectorBuilder<'a, 'b>;
+}
+
+pub struct EquipmentVectorBuilder<'a: 'b, 'b, A: ::flatbuffers::Allocator = ::flatbuffers::DefaultAllocator> {
+    fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>,
+    num_items: usize,
+}
+
+impl<'a: 'b, 'b, A: ::flatbuffers::Allocator> EquipmentVectorBuilder<'a, 'b, A> {
+    /// Values must be pushed in reverse order.
+    #[inline]
+    pub fn new(fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>, num_items: usize) -> Self {
+        fbb.start_union_vector::<EquipmentUnionTableOffset>(num_items);
+        Self { fbb, num_items }
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn push_as_weapon(&mut self, o: ::flatbuffers::WIPOffset<Weapon>) {
+        self.fbb.push_union_vector_item(Equipment::tag_as_weapon(o));
+    }
+    #[inline]
+    pub fn finish(self) -> ::flatbuffers::UnionVectorWIPOffsets<'a, EquipmentUnionTableOffset> {
+        self.fbb.end_union_vector(self.num_items)
+    }
+}
+
 #[allow(clippy::upper_case_acronyms)]
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
