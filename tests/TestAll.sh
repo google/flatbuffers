@@ -1,59 +1,48 @@
-echo "************************ Java:"
+#!/usr/bin/env bash
+set -euo pipefail
 
-sh JavaTest.sh
+TESTS_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+cd "$TESTS_DIR"
+
+echo "************************ Java:"
+bash JavaTest.sh
 
 echo "************************ Kotlin:"
-
-sh KotlinTest.sh
+bash KotlinTest.sh
 
 echo "************************ Go:"
-
-sh GoTest.sh
+bash GoTest.sh
 
 echo "************************ Python:"
-
-sh PythonTest.sh
+bash PythonTest.sh
 
 echo "************************ TypeScript:"
-
 python3 ts/TypeScriptTest.py
 
 echo "************************ C++:"
-
 cd ..
 ./flattests
-cd tests
+cd "$TESTS_DIR"
 
 echo "************************ C#:"
-
-cd FlatBuffers.Test
-sh NetTest.sh
-cd ..
+bash FlatBuffers.Test/NetTest.sh
 
 echo "************************ PHP:"
-
 php phpTest.php
-sh phpUnionVectorTest.sh
+bash phpUnionVectorTest.sh
 
 echo "************************ Dart:"
-
-sh DartTest.sh
+bash DartTest.sh
 
 echo "************************ Rust:"
-
-sh RustTest.sh
+bash RustTest.sh
 
 echo "************************ Lobster:"
-
 # TODO: test if available.
 # lobster lobstertest.lobster
 
 echo "************************ C:"
-
 echo "(in a different repo)"
 
 echo "************************ Swift:"
-
-cd FlatBuffers.Test.Swift
-sh SwiftTest.sh
-cd ..
+bash FlatBuffers.Test.Swift/SwiftTest.sh

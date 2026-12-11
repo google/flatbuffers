@@ -25,6 +25,7 @@
 #include <vector>
 #include <memory>
 #include <limits>
+#include <iterator>
 
 #ifndef FLATBUFFERS_USE_STD_OPTIONAL
   // Detect C++17 compatible compiler.
@@ -375,7 +376,9 @@ class span FLATBUFFERS_FINAL_CLASS {
     using Iterator = internal::SpanIterator<T>;
 
     Iterator begin() const { return Iterator(data()); }
-    Iterator end() const   { return Iterator(data() + size()); }
+    Iterator end() const {
+      return Iterator(size() ? std::next(data(), size()) : data());
+    }
   #endif
 
   // Returns a reference to the idx-th element of the sequence.

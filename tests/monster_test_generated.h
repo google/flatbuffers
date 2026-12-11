@@ -168,7 +168,7 @@ inline const char * const *EnumNamesColor() {
 inline const char *EnumNameColor(Color e) {
   if (::flatbuffers::IsOutRange(e, Color_Red, Color_Blue)) return "";
   const size_t index = static_cast<size_t>(e) - static_cast<size_t>(Color_Red);
-  return EnumNamesColor()[index];
+  return *std::next(EnumNamesColor(), index);
 }
 
 enum Race : int8_t {
@@ -204,7 +204,7 @@ inline const char * const *EnumNamesRace() {
 inline const char *EnumNameRace(Race e) {
   if (::flatbuffers::IsOutRange(e, Race_None, Race_Elf)) return "";
   const size_t index = static_cast<size_t>(e) - static_cast<size_t>(Race_None);
-  return EnumNamesRace()[index];
+  return *std::next(EnumNamesRace(), index);
 }
 
 enum LongEnum : uint64_t {
@@ -266,7 +266,7 @@ inline const char * const *EnumNamesAny() {
 inline const char *EnumNameAny(Any e) {
   if (::flatbuffers::IsOutRange(e, Any_NONE, Any_MyGame_Example2_Monster)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesAny()[index];
+  return *std::next(EnumNamesAny(), index);
 }
 
 template<typename T> struct AnyTraits {
@@ -424,7 +424,7 @@ inline const char * const *EnumNamesAnyUniqueAliases() {
 inline const char *EnumNameAnyUniqueAliases(AnyUniqueAliases e) {
   if (::flatbuffers::IsOutRange(e, AnyUniqueAliases_NONE, AnyUniqueAliases_M2)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesAnyUniqueAliases()[index];
+  return *std::next(EnumNamesAnyUniqueAliases(), index);
 }
 
 template<typename T> struct AnyUniqueAliasesTraits {
@@ -582,7 +582,7 @@ inline const char * const *EnumNamesAnyAmbiguousAliases() {
 inline const char *EnumNameAnyAmbiguousAliases(AnyAmbiguousAliases e) {
   if (::flatbuffers::IsOutRange(e, AnyAmbiguousAliases_NONE, AnyAmbiguousAliases_M3)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesAnyAmbiguousAliases()[index];
+  return *std::next(EnumNamesAnyAmbiguousAliases(), index);
 }
 
 struct AnyAmbiguousAliasesUnion {

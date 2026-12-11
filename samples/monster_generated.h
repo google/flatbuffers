@@ -69,7 +69,7 @@ inline const char * const *EnumNamesColor() {
 inline const char *EnumNameColor(Color e) {
   if (::flatbuffers::IsOutRange(e, Color_Red, Color_Blue)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesColor()[index];
+  return *std::next(EnumNamesColor(), index);
 }
 
 enum Equipment : uint8_t {
@@ -99,7 +99,7 @@ inline const char * const *EnumNamesEquipment() {
 inline const char *EnumNameEquipment(Equipment e) {
   if (::flatbuffers::IsOutRange(e, Equipment_NONE, Equipment_Weapon)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesEquipment()[index];
+  return *std::next(EnumNamesEquipment(), index);
 }
 
 template<typename T> struct EquipmentTraits {

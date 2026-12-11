@@ -58,7 +58,7 @@ inline const char * const *EnumNamesUnionInNestedNS() {
 inline const char *EnumNameUnionInNestedNS(UnionInNestedNS e) {
   if (::flatbuffers::IsOutRange(e, UnionInNestedNS_NONE, UnionInNestedNS_TableInNestedNS)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesUnionInNestedNS()[index];
+  return *std::next(EnumNamesUnionInNestedNS(), index);
 }
 
 template<typename T> struct UnionInNestedNSTraits {
@@ -173,7 +173,7 @@ inline const char * const *EnumNamesEnumInNestedNS() {
 inline const char *EnumNameEnumInNestedNS(EnumInNestedNS e) {
   if (::flatbuffers::IsOutRange(e, EnumInNestedNS_A, EnumInNestedNS_C)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesEnumInNestedNS()[index];
+  return *std::next(EnumNamesEnumInNestedNS(), index);
 }
 
 FLATBUFFERS_MANUALLY_ALIGNED_STRUCT(4) StructInNestedNS FLATBUFFERS_FINAL_CLASS {

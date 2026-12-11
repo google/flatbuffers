@@ -1418,6 +1418,7 @@ std::string BinaryAnnotator::BuildUnion(const uint64_t union_offset,
   }
 
   const reflection::Type* union_type = enum_val->union_type();
+  if (!union_type) return enum_val->name()->c_str();
 
   if (union_type->base_type() == reflection::BaseType::Obj) {
     const reflection::Object* object =

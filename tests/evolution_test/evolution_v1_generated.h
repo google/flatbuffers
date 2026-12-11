@@ -54,7 +54,7 @@ inline const char * const *EnumNamesEnum() {
 inline const char *EnumNameEnum(Enum e) {
   if (::flatbuffers::IsOutRange(e, Enum::King, Enum::Queen)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesEnum()[index];
+  return *std::next(EnumNamesEnum(), index);
 }
 
 enum class Union : uint8_t {
@@ -87,7 +87,7 @@ inline const char * const *EnumNamesUnion() {
 inline const char *EnumNameUnion(Union e) {
   if (::flatbuffers::IsOutRange(e, Union::NONE, Union::TableB)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesUnion()[index];
+  return *std::next(EnumNamesUnion(), index);
 }
 
 template<typename T> struct UnionTraits {

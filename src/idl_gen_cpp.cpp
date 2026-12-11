@@ -1632,7 +1632,7 @@ class CppGenerator : public BaseGenerator {
       }
       code_ += ";";
 
-      code_ += "  return EnumNames{{ENUM_NAME}}()[index];";
+      code_ += "  return *std::next(EnumNames{{ENUM_NAME}}(), index);";
       code_ += "}";
       code_ += "";
     } else {
