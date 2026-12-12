@@ -1,5 +1,6 @@
 name: OSS-Fuzz
-permissions: read-all
+permissions:
+  contents: read
 
 on:
   pull_request:
@@ -16,18 +17,18 @@ jobs:
    steps:
    - name: Build Fuzzers
      id: build
-     uses: google/oss-fuzz/infra/cifuzz/actions/build_fuzzers@master
+     uses: google/oss-fuzz/infra/cifuzz/actions/build_fuzzers@9ee3f0b0708c70596200910939338bc9eebbaae2 # master
      with:
        oss-fuzz-project-name: 'flatbuffers'
        language: c++
    - name: Run Fuzzers
-     uses: google/oss-fuzz/infra/cifuzz/actions/run_fuzzers@master
+     uses: google/oss-fuzz/infra/cifuzz/actions/run_fuzzers@9ee3f0b0708c70596200910939338bc9eebbaae2 # master
      with:
        oss-fuzz-project-name: 'flatbuffers'
        language: c++
        fuzz-seconds: 60
    - name: Upload Crash
-     uses: actions/upload-artifact@v7
+     uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
      if: failure() && steps.build.outcome == 'success'
      with:
        name: artifacts
