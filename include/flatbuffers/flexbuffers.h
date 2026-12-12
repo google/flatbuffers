@@ -18,6 +18,7 @@
 #define FLATBUFFERS_FLEXBUFFERS_H_
 
 #include <algorithm>
+#include <cstring>
 #include <map>
 // Used to select STL variant.
 #include "flatbuffers/base.h"
@@ -842,8 +843,6 @@ class Reference {
     FLATBUFFERS_ASSERT(false);
     return false;
   }
-
-  friend class Verifier;
 
   const uint8_t* data_;
   uint8_t parent_width_;
@@ -1840,7 +1839,58 @@ class Builder FLATBUFFERS_FINAL_CLASS {
   friend class Verifier;
 };
 
-// Helper class to verify the integrity of a FlexBuffer
+namespace detail {
+
+// Owns no storage. The verifier can read through this view, but cannot obtain
+// an unchecked pointer into the input.
+class VerifierBuffer {
+ public:
+  VerifierBuffer(const uint8_t* data, size_t size) : data_(data), size_(size) {}
+
+  size_t size() const { return size_; }
+
+  bool HasRange(size_t offset, size_t length) const {
+    return data_ && offset <= size_ && length <= size_ - offset;
+  }
+
+  static bool HasScalarWidth(uint64_t width) {
+    return width == 1 || width == 2 || width == 4 || width == 8;
+  }
+
+  bool ReadByte(size_t offset, uint8_t* value) const {
+    if (!HasRange(offset, 1)) return false;
+    *value = data_[offset];
+    return true;
+  }
+
+  bool ReadUnsigned(size_t offset, uint8_t width, uint64_t* value) const {
+    if (!HasScalarWidth(width) || !HasRange(offset, width)) return false;
+    *value = ReadUInt64(data_ + offset, width);
+    return true;
+  }
+
+  bool HasTerminator(size_t offset) const {
+    return HasRange(offset, 1) &&
+           std::memchr(data_ + offset, 0, size_ - offset) != nullptr;
+  }
+
+ private:
+  const uint8_t* data_;
+  const size_t size_;
+};
+
+}  // namespace detail
+
+// Keep raw buffer operations inside VerifierBuffer. Apply this diagnostic only
+// to the verifier so existing FlexBuffers accessors retain their build flags.
+#if defined(__clang__)
+#if __has_warning("-Wunsafe-buffer-usage")
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wunsafe-buffer-usage"
+#endif
+#endif
+
+// Helper class to verify the integrity of a FlexBuffer.
 class Verifier FLATBUFFERS_FINAL_CLASS {
  public:
   Verifier(const uint8_t* buf, size_t buf_len,
@@ -1850,21 +1900,12 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
            // the buffer being verified, so it is by default off.
            std::vector<uint8_t>* reuse_tracker = nullptr,
            bool _check_alignment = true, size_t max_depth = 64)
-      : buf_(buf),
-        size_(buf_len),
-        depth_(0),
+      : buffer_(buf, buf_len),
         max_depth_(max_depth),
         num_vectors_(0),
         max_vectors_(buf_len),
         check_alignment_(_check_alignment),
-        reuse_tracker_(reuse_tracker) {
-    FLATBUFFERS_ASSERT(static_cast<int32_t>(size_) <
-                       FLATBUFFERS_MAX_BUFFER_SIZE);
-    if (reuse_tracker_) {
-      reuse_tracker_->clear();
-      reuse_tracker_->resize(size_, PackedType(BIT_WIDTH_8, FBT_NULL));
-    }
-  }
+        reuse_tracker_(reuse_tracker) {}
 
  private:
   // Central location where any verification failures register.
@@ -1877,197 +1918,196 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
     return ok;
   }
 
-  // Verify any range within the buffer.
-  bool VerifyFrom(size_t elem, size_t elem_len) const {
-    return Check(elem_len < size_ && elem <= size_ - elem_len);
-  }
-  bool VerifyBefore(size_t elem, size_t elem_len) const {
-    return Check(elem_len <= elem);
+  bool VerifyRange(size_t offset, size_t length) const {
+    return Check(buffer_.HasRange(offset, length));
   }
 
-  bool VerifyFromPointer(const uint8_t* p, size_t len) {
-    auto o = static_cast<size_t>(p - buf_);
-    return VerifyFrom(o, len);
-  }
-  bool VerifyBeforePointer(const uint8_t* p, size_t len) {
-    auto o = static_cast<size_t>(p - buf_);
-    return VerifyBefore(o, len);
+  bool VerifyByteWidth(uint64_t width) const {
+    return Check(detail::VerifierBuffer::HasScalarWidth(width));
   }
 
-  bool VerifyByteWidth(size_t width) {
-    return Check(width == 1 || width == 2 || width == 4 || width == 8);
+  bool ReadUnsigned(size_t offset, uint8_t width, uint64_t* value) const {
+    return Check(buffer_.ReadUnsigned(offset, width, value));
   }
 
-  bool VerifyType(int type) { return Check(type >= 0 && type < FBT_MAX_TYPE); }
-
-  bool VerifyOffset(uint64_t off, const uint8_t* p) {
-    return Check(off <= static_cast<uint64_t>(size_)) &&
-           off <= static_cast<uint64_t>(p - buf_);
-  }
-
-  bool VerifyAlignment(const uint8_t* p, size_t size) const {
-    auto o = static_cast<size_t>(p - buf_);
-    return Check((o & (size - 1)) == 0 || !check_alignment_);
-  }
-
-// Macro, since we want to escape from parent function & use lazy args.
-#define FLEX_CHECK_VERIFIED(P, PACKED_TYPE)                     \
-  if (reuse_tracker_) {                                         \
-    auto packed_type = PACKED_TYPE;                             \
-    auto existing = (*reuse_tracker_)[P - buf_];                \
-    if (existing == packed_type) return true;                   \
-    /* Fail verification if already set with different type! */ \
-    if (!Check(existing == 0)) return false;                    \
-    (*reuse_tracker_)[P - buf_] = packed_type;                  \
-  }
-
-  bool VerifyVector(Reference r, const uint8_t* p, Type elem_type) {
-    // Any kind of nesting goes thru this function, so guard against that
-    // here, both with simple nesting checks, and the reuse tracker if on.
-    depth_++;
-    num_vectors_++;
-    if (!Check(depth_ <= max_depth_ && num_vectors_ <= max_vectors_))
+  bool ReadIndirect(size_t offset, uint8_t width, size_t* target) const {
+    uint64_t distance;
+    if (!ReadUnsigned(offset, width, &distance) || !Check(distance <= offset)) {
       return false;
-    auto size_byte_width = r.byte_width_;
-    if (!VerifyBeforePointer(p, size_byte_width)) return false;
-    FLEX_CHECK_VERIFIED(p - size_byte_width,
-                        PackedType(Builder::WidthB(size_byte_width), r.type_));
-    auto sized = Sized(p, size_byte_width);
-    auto num_elems = sized.size();
-    auto elem_byte_width = r.type_ == FBT_STRING || r.type_ == FBT_BLOB
-                               ? uint8_t(1)
-                               : r.byte_width_;
-    auto max_elems = SIZE_MAX / elem_byte_width;
-    if (!Check(num_elems < max_elems))
-      return false;  // Protect against byte_size overflowing.
-    auto byte_size = num_elems * elem_byte_width;
-    if (!VerifyFromPointer(p, byte_size)) return false;
-    if (elem_type == FBT_NULL) {
-      // Verify type bytes after the vector.
-      if (!VerifyFromPointer(p + byte_size, num_elems)) return false;
-      auto v = Vector(p, size_byte_width);
-      for (size_t i = 0; i < num_elems; i++)
-        if (!VerifyRef(v[i])) return false;
-    } else if (elem_type == FBT_KEY) {
-      auto v = TypedVector(p, elem_byte_width, FBT_KEY);
-      for (size_t i = 0; i < num_elems; i++)
-        if (!VerifyRef(v[i])) return false;
-    } else {
-      FLATBUFFERS_ASSERT(IsInline(elem_type));
     }
-    depth_--;
+    *target = offset - static_cast<size_t>(distance);
     return true;
   }
 
-  bool VerifyKeys(const uint8_t* p, uint8_t byte_width) {
-    // The vector part of the map has already been verified.
-    const size_t num_prefixed_fields = 3;
-    if (!VerifyBeforePointer(p, byte_width * num_prefixed_fields)) return false;
-    p -= byte_width * num_prefixed_fields;
-    auto off = ReadUInt64(p, byte_width);
-    if (!VerifyOffset(off, p)) return false;
-    auto key_byte_with =
-        static_cast<uint8_t>(ReadUInt64(p + byte_width, byte_width));
-    if (!VerifyByteWidth(key_byte_with)) return false;
-    return VerifyVector(Reference(p, byte_width, key_byte_with, FBT_VECTOR_KEY),
-                        p - off, FBT_KEY);
+  bool CheckCached(size_t offset, uint8_t type, bool* verified) const {
+    const auto cached = reuse_tracker_ ? (*reuse_tracker_)[offset] : 0;
+    *verified = cached == type;
+    return Check(cached == 0 || *verified);
   }
 
-  bool VerifyKey(const uint8_t* p) {
-    FLEX_CHECK_VERIFIED(p, PackedType(BIT_WIDTH_8, FBT_KEY));
-    while (p < buf_ + size_)
-      if (!*p++) return true;
-    return false;
+  void Remember(size_t offset, uint8_t type) {
+    if (reuse_tracker_) (*reuse_tracker_)[offset] = type;
   }
 
-#undef FLEX_CHECK_VERIFIED
-
-  bool VerifyTerminator(const String& s) {
-    return VerifyFromPointer(reinterpret_cast<const uint8_t*>(s.c_str()),
-                             s.size() + 1);
-  }
-
-  bool VerifyRef(Reference r) {
-    // r.parent_width_ and r.data_ already verified.
-    if (!VerifyByteWidth(r.byte_width_) || !VerifyType(r.type_)) {
+  bool VerifyVector(size_t offset, uint8_t width, Type type, Type element_type,
+                    size_t depth) {
+    if (!Check(depth < max_depth_ && num_vectors_ < max_vectors_)) {
       return false;
     }
-    if (IsInline(r.type_)) {
-      // Inline scalars, don't require further verification.
-      return true;
+    ++num_vectors_;
+
+    if (!Check(width <= offset)) return false;
+    const auto size_offset = offset - width;
+    uint64_t count;
+    if (!ReadUnsigned(size_offset, width, &count)) return false;
+
+    // Cache the size field. Empty vectors may share their data position with
+    // the next object. Only cache an object after verifying its contents.
+    const auto packed = PackedType(Builder::WidthB(width), type);
+    bool verified;
+    if (!CheckCached(size_offset, packed, &verified)) return false;
+    if (verified) return true;
+
+    const size_t element_width =
+        type == FBT_STRING || type == FBT_BLOB ? 1 : width;
+    const size_t available = buffer_.size() - offset;
+    if (!Check(count <= available / element_width)) return false;
+    const auto elements = static_cast<size_t>(count);
+    const auto data_size = elements * element_width;
+    if (type == FBT_STRING) {
+      uint8_t terminator;
+      if (!Check(buffer_.ReadByte(offset + data_size, &terminator) &&
+                 terminator == 0)) {
+        return false;
+      }
+    } else if (element_type == FBT_NULL) {
+      const auto types_offset = offset + data_size;
+      if (!VerifyRange(types_offset, elements)) return false;
+      for (size_t i = 0; i < elements; ++i) {
+        uint8_t packed_type;
+        if (!Check(buffer_.ReadByte(types_offset + i, &packed_type)) ||
+            !VerifyRef(offset + i * width, width, packed_type, depth + 1)) {
+          return false;
+        }
+      }
+    } else if (element_type == FBT_KEY) {
+      for (size_t i = 0; i < elements; ++i) {
+        if (!VerifyRef(offset + i * width, width,
+                       PackedType(BIT_WIDTH_8, FBT_KEY), depth + 1)) {
+          return false;
+        }
+      }
+    } else {
+      FLATBUFFERS_ASSERT(IsInline(element_type));
     }
-    // All remaining types are an offset.
-    auto off = ReadUInt64(r.data_, r.parent_width_);
-    if (!VerifyOffset(off, r.data_)) return false;
-    auto p = r.Indirect();
-    if (!VerifyAlignment(p, r.byte_width_)) return false;
-    switch (r.type_) {
+
+    Remember(size_offset, packed);
+    return true;
+  }
+
+  bool VerifyKeys(size_t offset, uint8_t width, size_t depth) {
+    // The map's value vector has already passed verification.
+    const size_t prefix_size = 3 * static_cast<size_t>(width);
+    if (!Check(prefix_size <= offset)) return false;
+    const auto keys_field = offset - prefix_size;
+    size_t keys;
+    uint64_t keys_width;
+    if (!ReadIndirect(keys_field, width, &keys) ||
+        !ReadUnsigned(keys_field + width, width, &keys_width) ||
+        !VerifyByteWidth(keys_width)) {
+      return false;
+    }
+    return VerifyVector(keys, static_cast<uint8_t>(keys_width), FBT_VECTOR_KEY,
+                        FBT_KEY, depth);
+  }
+
+  bool VerifyKey(size_t offset) {
+    if (!VerifyRange(offset, 1)) return false;
+    const auto packed = PackedType(BIT_WIDTH_8, FBT_KEY);
+    bool verified;
+    if (!CheckCached(offset, packed, &verified)) return false;
+    if (verified) return true;
+
+    if (!Check(buffer_.HasTerminator(offset))) return false;
+    Remember(offset, packed);
+    return true;
+  }
+
+  bool VerifyRef(size_t field, uint8_t field_width, uint8_t packed,
+                 size_t depth) {
+    const auto type_id = packed >> 2;
+    if (!Check(type_id < FBT_MAX_TYPE)) return false;
+    const auto type = static_cast<Type>(type_id);
+    const auto width = static_cast<uint8_t>(1U << (packed & 3));
+    if (IsInline(type)) return VerifyRange(field, field_width);
+
+    size_t offset;
+    if (!ReadIndirect(field, field_width, &offset)) return false;
+    if (!Check(!check_alignment_ || (offset & (width - 1U)) == 0)) return false;
+    switch (type) {
       case FBT_INDIRECT_INT:
       case FBT_INDIRECT_UINT:
       case FBT_INDIRECT_FLOAT:
-        return VerifyFromPointer(p, r.byte_width_);
+        return VerifyRange(offset, width);
       case FBT_KEY:
-        return VerifyKey(p);
+        return VerifyKey(offset);
       case FBT_MAP:
-        return VerifyVector(r, p, FBT_NULL) && VerifyKeys(p, r.byte_width_);
+        return VerifyVector(offset, width, type, FBT_NULL, depth) &&
+               VerifyKeys(offset, width, depth);
       case FBT_VECTOR:
-        return VerifyVector(r, p, FBT_NULL);
+        return VerifyVector(offset, width, type, FBT_NULL, depth);
       case FBT_VECTOR_INT:
-        return VerifyVector(r, p, FBT_INT);
-      case FBT_VECTOR_BOOL:
       case FBT_VECTOR_UINT:
-        return VerifyVector(r, p, FBT_UINT);
       case FBT_VECTOR_FLOAT:
-        return VerifyVector(r, p, FBT_FLOAT);
+      case FBT_VECTOR_BOOL:
+        return VerifyVector(offset, width, type, ToTypedVectorElementType(type),
+                            depth);
       case FBT_VECTOR_KEY:
-        return VerifyVector(r, p, FBT_KEY);
       case FBT_VECTOR_STRING_DEPRECATED:
-        // Use of FBT_KEY here intentional, see elsewhere.
-        return VerifyVector(r, p, FBT_KEY);
+        // Deprecated string vectors are read as key vectors.
+        return VerifyVector(offset, width, type, FBT_KEY, depth);
       case FBT_BLOB:
-        return VerifyVector(r, p, FBT_UINT);
       case FBT_STRING:
-        return VerifyVector(r, p, FBT_UINT) &&
-               VerifyTerminator(String(p, r.byte_width_));
-      case FBT_VECTOR_INT2:
-      case FBT_VECTOR_UINT2:
-      case FBT_VECTOR_FLOAT2:
-      case FBT_VECTOR_INT3:
-      case FBT_VECTOR_UINT3:
-      case FBT_VECTOR_FLOAT3:
-      case FBT_VECTOR_INT4:
-      case FBT_VECTOR_UINT4:
-      case FBT_VECTOR_FLOAT4: {
-        uint8_t len = 0;
-        auto vtype = ToFixedTypedVectorElementType(r.type_, &len);
-        if (!VerifyType(vtype)) return false;
-        return VerifyFromPointer(p, static_cast<size_t>(r.byte_width_) * len);
-      }
+        return VerifyVector(offset, width, type, FBT_UINT, depth);
       default:
-        return false;
+        if (!IsFixedTypedVector(type)) return false;
+        uint8_t length = 0;
+        ToFixedTypedVectorElementType(type, &length);
+        return VerifyRange(offset, static_cast<size_t>(width) * length);
     }
   }
 
  public:
   bool VerifyBuffer() {
-    if (!Check(size_ >= 3)) return false;
-    auto end = buf_ + size_;
-    auto byte_width = *--end;
-    auto packed_type = *--end;
-    return VerifyByteWidth(byte_width) && Check(end - buf_ >= byte_width) &&
-           VerifyRef(Reference(end - byte_width, byte_width, packed_type));
+    if (!VerifyRange(0, 3)) return false;
+    const size_t packed_field = buffer_.size() - 2;
+    uint8_t width;
+    uint8_t packed;
+    if (!Check(buffer_.ReadByte(packed_field + 1, &width) &&
+               buffer_.ReadByte(packed_field, &packed)) ||
+        !VerifyByteWidth(width) || !Check(width <= packed_field)) {
+      return false;
+    }
+
+    num_vectors_ = 0;
+    if (reuse_tracker_) reuse_tracker_->assign(buffer_.size(), NullPackedType());
+    return VerifyRef(packed_field - width, width, packed, 0);
   }
 
  private:
-  const uint8_t* buf_;
-  size_t size_;
-  size_t depth_;
+  const detail::VerifierBuffer buffer_;
   const size_t max_depth_;
   size_t num_vectors_;
   const size_t max_vectors_;
   bool check_alignment_;
   std::vector<uint8_t>* reuse_tracker_;
 };
+
+#if defined(__clang__)
+#if __has_warning("-Wunsafe-buffer-usage")
+#pragma clang diagnostic pop
+#endif
+#endif
 
 // Utility function that constructs the Verifier for you, see above for
 // parameters.

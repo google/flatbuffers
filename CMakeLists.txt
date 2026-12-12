@@ -697,6 +697,24 @@ if(FLATBUFFERS_BUILD_TESTS)
   enable_testing()
 
   add_test(NAME flattests COMMAND flattests)
+  if(IS_CLANG AND NOT MSVC_LIKE)
+    include(CheckCXXCompilerFlag)
+    check_cxx_compiler_flag(-Wunsafe-buffer-usage
+                           FLATBUFFERS_HAS_UNSAFE_BUFFER_USAGE)
+    if(FLATBUFFERS_HAS_UNSAFE_BUFFER_USAGE)
+      add_library(flexbuffers_bounds_check OBJECT EXCLUDE_FROM_ALL
+                  tests/flexbuffers_test.cpp)
+      target_link_libraries(flexbuffers_bounds_check PRIVATE ProjectConfig)
+      # The header promotes this diagnostic to an error inside the verifier.
+      # Existing buffer operations elsewhere in the test may still warn.
+      target_compile_options(flexbuffers_bounds_check PRIVATE
+                             -Wunsafe-buffer-usage
+                             -Wno-error=unsafe-buffer-usage)
+      add_test(NAME flexbuffers_bounds_check
+               COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}"
+                       --config $<CONFIG> --target flexbuffers_bounds_check)
+    endif()
+  endif()
   if(FLATBUFFERS_BUILD_CPP17)
     add_test(NAME flattests_cpp17 COMMAND flattests_cpp17)
   endif()
