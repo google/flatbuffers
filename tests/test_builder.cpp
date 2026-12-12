@@ -1,5 +1,8 @@
 #include "test_builder.h"
 
+#include <map>
+#include <new>
+
 #include "flatbuffers/flatbuffer_builder.h"
 #include "flatbuffers/stl_emulation.h"
 #include "monster_test_generated.h"
@@ -118,6 +121,102 @@ bool release_n_verify(flatbuffers::FlatBufferBuilder& fbb,
   return verify(buf, expected_name, color);
 }
 
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+struct FailOnceTrackingAllocator : public flatbuffers::Allocator {
+  int fail_on_call = 2;
+  int alloc_calls = 0;
+  bool size_mismatch = false;
+  std::map<uint8_t*, size_t> live_sizes;
+
+  uint8_t* allocate(size_t size) override {
+    ++alloc_calls;
+    if (alloc_calls == fail_on_call) {
+      throw std::bad_alloc();
+    }
+    uint8_t* p = new uint8_t[size];
+    live_sizes[p] = size;
+    return p;
+  }
+
+  void deallocate(uint8_t* p, size_t size) override {
+    auto it = live_sizes.find(p);
+    if (it == live_sizes.end() || it->second != size) {
+      size_mismatch = true;
+    } else {
+      live_sizes.erase(it);
+    }
+    delete[] p;
+  }
+
+  uint8_t* reallocate_downward(uint8_t* old_p, size_t old_size, size_t new_size,
+                               size_t in_use_back,
+                               size_t in_use_front) override {
+    auto it = live_sizes.find(old_p);
+    if (it == live_sizes.end() || it->second != old_size) {
+      size_mismatch = true;
+    }
+    return flatbuffers::Allocator::reallocate_downward(
+        old_p, old_size, new_size, in_use_back, in_use_front);
+  }
+};
+
+static void ReallocateExceptionSafetyTest() {
+  // 1. After a failed growth allocation, Clear() and subsequent writes must
+  // keep using the real old capacity rather than an uncommitted larger size.
+  {
+    FailOnceTrackingAllocator alloc;
+    {
+      flatbuffers::FlatBufferBuilder fbb(64, &alloc, false);
+      auto s1 = fbb.CreateString("initial");
+      (void)s1;
+      bool threw = false;
+      try {
+        std::string big(256, 'x');
+        fbb.CreateString(big);
+      } catch (const std::bad_alloc&) {
+        threw = true;
+      }
+      TEST_EQ_FUNC(threw, true);
+      fbb.Clear();
+      auto root = populate1(fbb);
+      fbb.Finish(root);
+      TEST_ASSERT_FUNC(release_n_verify(fbb, m1_name(), m1_color()));
+    }
+    TEST_EQ_FUNC(alloc.size_mismatch, false);
+    TEST_EQ_FUNC(alloc.live_sizes.empty(), true);
+  }
+
+  // 2. Retrying growth after a failed reallocation must pass the true old
+  // allocation size to reallocate_downward and preserve existing bytes.
+  {
+    FailOnceTrackingAllocator alloc;
+    {
+      flatbuffers::FlatBufferBuilder fbb(64, &alloc, false);
+      const auto first = fbb.CreateString("keep_me");
+      bool threw = false;
+      try {
+        std::string big(256, 'y');
+        fbb.CreateString(big);
+      } catch (const std::bad_alloc&) {
+        threw = true;
+      }
+      TEST_EQ_FUNC(threw, true);
+      std::string big(256, 'y');
+      const auto second = fbb.CreateString(big);
+      MonsterBuilder mb(fbb);
+      mb.add_name(first);
+      auto root = mb.Finish();
+      fbb.Finish(root);
+      (void)second;
+      const Monster* m = flatbuffers::GetRoot<Monster>(fbb.GetBufferPointer());
+      TEST_EQ_FUNC(m->name()->str(), std::string("keep_me"));
+    }
+    TEST_EQ_FUNC(alloc.size_mismatch, false);
+    TEST_EQ_FUNC(alloc.live_sizes.empty(), true);
+  }
+}
+#endif
+
 // forward-declared in test.cpp
 void FlatBufferBuilderTest();
 
@@ -139,6 +238,9 @@ void FlatBufferBuilderTest() {
       TestSelector(tests, tests + 4));
   BuilderReuseTests<GrpcLikeMessageBuilder, GrpcLikeMessageBuilder>::run_tests(
       TestSelector(tests, tests + 4));
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+  ReallocateExceptionSafetyTest();
+#endif
 }
 
 // forward-declared in test_builder.h
