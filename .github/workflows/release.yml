@@ -11,6 +11,8 @@ on:
 jobs:
   publish-npm:
     name: Publish NPM
+    # Temporarily disabled pending NPM_TOKEN refresh (see #8906).
+    if: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -58,6 +60,8 @@ jobs:
 
   publish-nuget:
     name: Publish NuGet
+    # Temporarily disabled pending NUGET_API_KEY refresh (see #8906).
+    if: false
     runs-on: windows-latest
     defaults:
       run:
@@ -83,6 +87,8 @@ jobs:
 
   publish-maven:
     name: Publish Maven
+    # Temporarily disabled pending OSSRH -> Maven Central Portal migration (see #8906).
+    if: false
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -112,6 +118,8 @@ jobs:
           
   publish-maven-kotlin:
     name: Publish Maven - Kotlin
+    # Temporarily disabled pending Maven Central Portal migration, GPG wiring, and versioning (see #8906).
+    if: false
     runs-on: ubuntu-latest
     defaults:
       run:
