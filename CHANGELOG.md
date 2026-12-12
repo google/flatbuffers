@@ -4,6 +4,18 @@ All major or breaking changes will be documented in this file, as well as any
 new features that should be highlighted. Minor fixes or improvements are not
 necessarily listed.
 
+## [26.12.11 (December 11 2026)](https://github.com/google/flatbuffers/releases/tag/v26.12.11)
+
+* [Security / Verifier] Multiple safety and bounds-checking fixes across Swift (#9081, #9196), C++/FlexBuffers/Parser (#9072, #8988, #8982, #8966, #8964, #8853, #8851), Rust (#8898, #9465), and Go (#8776)
+* [C++] Mutable union getters (#8852), `AlignedBlob` in FlexBuffers (#8993), 8-byte alignment for embedded binary schemas (#9425), constexpr reflection (#8978), and locale-independent float parsing on Linux glibc (#9424)
+* [Swift] Swift 6.0 migration with gRPC v2 support (#8983), Swift Testing migration (#9076), and 3x-6x performance improvements (#9067)
+* [Rust] Fallible `try_*` `FlatBufferBuilder` API (#8918), `lookup_index_by_key` (#8959), and O(N) `create_shared_string` (#8958)
+* [Python] Drop Python 2 and modernize packaging (#8955), API improvements (#8781), and extended gRPC typing (#9007)
+* [Go] Optional scalar support (#8946)
+* [TypeScript] Add `--ts-undefined-for-optionals` (#8861) and fix relative import paths (#8880)
+* [C#] Add `GetBytes` for fixed arrays (#8633) and fix `__vector_as_array` length calculation (#8911)
+* [Lua] File identifier support (#8850)
+
 ## [25.12.19] (December 19 2025)(https://github.com/google/flatbuffers/releases/tag/v25.12.19)
 
 * [C++] Default emptry vector support (#8870)
