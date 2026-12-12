@@ -149,6 +149,7 @@ nav:
     - Swift: "languages/swift.md"
     - TypeScript: "languages/typescript.md"
   - Supported Configurations: "support.md"
+  - Versioning: "versioning.md"
   - White Paper: "white_paper.md"
   - Advanced:
     - FlatBuffers Internals: "internals.md"
