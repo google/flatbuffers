@@ -681,6 +681,19 @@ void FlatbuffersSpanTest() {
   auto& fbs_dummy3 = flatbuffers::CastToArray(fbs_dummy3_underlaying);
   fbs_dummy3.CopyFromSpan(fbs_dummy3_data);
   TEST_EQ(fbs_dummy3.Get(1), Dummy::Two);
+
+  // Copy assignment, chained assignment, and (ptr, count) make_span.
+  span<int> assigned_a;
+  span<int> assigned_b;
+  assigned_b = (assigned_a = flatbuffers::make_span(&i_data7[0], 7));
+  TEST_EQ(assigned_a.data(), i_data7);
+  TEST_EQ(assigned_a.size(), 7);
+  TEST_EQ(assigned_b.data(), i_data7);
+  TEST_EQ(assigned_b.size(), 7);
+  span<const int> assigned_const;
+  assigned_const = flatbuffers::make_span(&i_cdata5[0], 5);
+  TEST_EQ(assigned_const.data(), i_cdata5);
+  TEST_EQ(assigned_const.size(), 5);
 }
 #else
 void FlatbuffersSpanTest() {}
@@ -1570,6 +1583,73 @@ void VectorSpanTest() {
         flatbuffers::make_span(mutable_monster->mutable_testnestedflatbuffer());
     TEST_ASSERT(mutable_nested.empty());
   }
+
+#if !defined(FLATBUFFERS_SPAN_MINIMAL)
+  {
+    auto const_ptr_span = flatbuffers::make_span(monster->inventory()->data(),
+                                                 monster->inventory()->size());
+    auto mut_ptr_span =
+        flatbuffers::make_span(mutable_monster->mutable_inventory()->data(),
+                               mutable_monster->mutable_inventory()->size());
+    TEST_EQ(const_ptr_span.size(), 10);
+    TEST_EQ(mut_ptr_span.size(), 10);
+  }
+#endif
+
+  {  // make_bytes_span on scalar vectors and struct-pointer trait guard
+    static_assert(
+        flatbuffers::Vector<const MyGame::Example::Test*>::scalar_tag::value,
+        "pointer element type satisfies std::is_scalar");
+    static_assert(
+        !flatbuffers::Vector<const MyGame::Example::Test*>::is_span_observable,
+        "pointer-backed struct vectors must not pass is_span_observable");
+    auto const_bytes = flatbuffers::make_bytes_span(*monster->inventory());
+    auto mut_bytes =
+        flatbuffers::make_bytes_span(*mutable_monster->mutable_inventory());
+    TEST_EQ(const_bytes.size(), 10);
+    TEST_EQ(const_bytes[9], 9);
+    mut_bytes[3] = 77;
+    TEST_EQ(const_bytes[3], 77);
+    mut_bytes[3] = 3;
+  }
+
+#if FLATBUFFERS_LITTLEENDIAN
+  {  // Multi-byte LE scalar bytes & make_structs_span pointer forwarding
+    flatbuffers::FlatBufferBuilder sb;
+    MyGame::Example::Test tests[2] = {MyGame::Example::Test(10, 20),
+                                      MyGame::Example::Test(30, 40)};
+    int64_t longs[3] = {100, 200, 300};
+    auto name_off = sb.CreateString("StructSpanMonster");
+    auto test4_off = sb.CreateVectorOfStructs(tests, 2);
+    auto longs_off = sb.CreateVector(longs, 3);
+    MonsterBuilder mb(sb);
+    mb.add_name(name_off);
+    mb.add_test4(test4_off);
+    mb.add_vector_of_longs(longs_off);
+    FinishMonsterBuffer(sb, mb.Finish());
+
+    std::vector<uint8_t> wire(sb.GetBufferPointer(),
+                              sb.GetBufferPointer() + sb.GetSize());
+    flatbuffers::Verifier verifier(wire.data(), wire.size());
+    TEST_ASSERT(VerifyMonsterBuffer(verifier));
+    auto* m = GetMonster(wire.data());
+    auto* mut_m = GetMutableMonster(wire.data());
+
+    TEST_EQ(flatbuffers::make_bytes_span(*m->vector_of_longs()).size(),
+            3 * sizeof(int64_t));
+    auto s_ref = flatbuffers::make_structs_span(*m->test4());
+    auto s_ptr = flatbuffers::make_structs_span(m->test4());
+    auto s_mut = flatbuffers::make_structs_span(mut_m->mutable_test4());
+    TEST_EQ(s_ref.size(), 2);
+    TEST_EQ(s_ref.size_bytes(), 2 * sizeof(MyGame::Example::Test));
+    TEST_EQ(s_ptr[1].a(), 30);
+    s_mut[0] = MyGame::Example::Test(50, 60);
+    TEST_EQ(s_ptr[0].a(), 50);
+    TEST_EQ(s_ptr[0].b(), 60);
+    TEST_ASSERT(flatbuffers::make_structs_span(m->test5()).empty());
+    TEST_ASSERT(flatbuffers::make_structs_span(mut_m->mutable_test5()).empty());
+  }
+#endif
 }
 
 void NativeInlineTableVectorTest() {
