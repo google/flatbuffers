@@ -316,15 +316,14 @@ local function finish(self, rootTable, sizePrefix, fileIdentifier)
         fid_byte_count
     )
 
-    -- root offset (points past file identifier if present)
-    self:PrependUOffsetTRelative(rootTable + fid_byte_count)
-
-    -- file identifier
+    -- Writes grow backwards: place the identifier before the root word.
     if hasFid then
         for i = 4, 1, -1 do
             self:PrependByte(string.byte(fileIdentifier, i))
         end
     end
+
+    self:PrependUOffsetTRelative(rootTable)
 
     -- size prefix
     if sizePrefix then

@@ -215,6 +215,35 @@ local function fbbClear()
     end
 end
 
+local function testFinishHeader(prefixed, identified)
+    local b = flatbuffers.Builder(0)
+    local name = b:CreateString("Fred")
+    monster.Start(b)
+    monster.AddName(b, name)
+    local root = monster.End(b)
+    if prefixed and identified then
+        monster.FinishSizePrefixedMonsterBuffer(b, root)
+    elseif identified then
+        monster.FinishMonsterBuffer(b, root)
+    elseif prefixed then
+        b:FinishSizePrefixed(root)
+    else
+        b:Finish(root)
+    end
+
+    local wire = b:Output()
+    local data = flatbuffers.binaryArray.New(wire)
+    local base = prefixed and 4 or 0
+    if prefixed then
+        assert(flatbuffers.N.Uint32:Unpack(data, 0) == #wire - 4, "wrong size prefix")
+    end
+    local hasIdentifier = wire:sub(base + 5, base + 8) == "MONS"
+    assert(hasIdentifier == identified, "unexpected file identifier at the header position")
+    assert(base + flatbuffers.N.UOffsetT:Unpack(data, base) == #wire - root,
+           "root word does not point to the table returned by End")
+    assert(monster.GetRootAsMonster(data, base):Name() == "Fred")
+end
+
 local function testCanonicalData()
     local f = assert(io.open('monsterdata_test.mon', 'rb'))
     local wireData = f:read("*a")
@@ -327,6 +356,11 @@ local tests =
     {
         f = fbbClear,
         d = "FlatBufferBuilder Clear",
+    },
+    {
+        f = testFinishHeader,
+        d = "Finish writes the expected header",
+        args = {{false, false}, {false, true}, {true, false}, {true, true}}
     },
     {   
         f = testCanonicalData, 
