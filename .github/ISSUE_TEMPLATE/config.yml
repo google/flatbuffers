@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a Security Vulnerability
+    url: https://g.co/vulnz
+    about: Do NOT report security vulnerabilities or untrusted-input crashes publicly — report privately via Google VRP.
+  - name: Questions & Usage Help (GitHub Discussions)
+    url: https://github.com/google/flatbuffers/discussions
+    about: Ask usage questions or discuss ideas in Discussions instead of opening an issue.
+  - name: Community Chat (Discord)
+    url: https://discord.gg/6qgKs3R
+    about: Chat with the FlatBuffers community on Discord.
+  - name: Documentation
+    url: https://flatbuffers.dev
+    about: Browse FlatBuffers schema, compiler, and language guides.
