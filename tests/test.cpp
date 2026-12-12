@@ -1832,6 +1832,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   FlexBuffersDeprecatedTest();
   UninitializedVectorTest();
   EqualOperatorTest();
+  FileSaverWriteErrorTest();
   NumericUtilsTest();
   IsAsciiUtilsTest();
   ValidFloatTest();

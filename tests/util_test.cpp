@@ -1,5 +1,10 @@
 #include "util_test.h"
 
+#if defined(__linux__)
+#include <sys/stat.h>
+#endif
+
+#include "flatbuffers/file_manager.h"
 #include "flatbuffers/util.h"
 #include "test_assert.h"
 
@@ -33,6 +38,18 @@ void NumericUtilsTestFloat(const char* lower, const char* upper) {
   TEST_EQ(f, -flatbuffers::numeric_limits<T>::infinity());
 }
 }  // namespace
+
+void FileSaverWriteErrorTest() {
+#if defined(__linux__)
+  const char* path = "/dev/full";
+  struct stat info;
+  if (stat(path, &info) != 0 || !S_ISCHR(info.st_mode)) return;
+
+  RealFileSaver saver;
+  TEST_EQ(saver.SaveFile(path, "abc", 3, false), false);
+  TEST_EQ(saver.SaveFile(path, "abc", 3, true), false);
+#endif
+}
 
 void NumericUtilsTest() {
   NumericUtilsTestInteger<uint64_t>("-1", "18446744073709551616");
