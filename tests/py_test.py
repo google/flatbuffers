@@ -3068,6 +3068,27 @@ class TestUnionCreatorNaming(unittest.TestCase):
     self.assertEqual(containerT2.u.name, b"hello")
 
 
+class TestBuilderCapacity(unittest.TestCase):
+
+  def test_oversize_prep_preserves_buffer(self):
+    original_limit = flatbuffers.Builder.MAX_BUFFER_SIZE
+    self.addCleanup(setattr, flatbuffers.Builder, 'MAX_BUFFER_SIZE', original_limit)
+    flatbuffers.Builder.MAX_BUFFER_SIZE = 32
+    builder = flatbuffers.Builder(8)
+    builder.PrependUint8(7)
+    original_buffer = builder.Bytes
+    original_head = builder.Head()
+
+    # The existing byte and the alignment padding must also fit.
+    with self.assertRaises(flatbuffers.builder.BuilderSizeError):
+      builder.Prep(4, 28)
+    self.assertIs(builder.Bytes, original_buffer)
+    self.assertEqual(builder.Head(), original_head)
+    builder.Prep(4, 27)
+    self.assertEqual(len(builder.Bytes), 32)
+    self.assertEqual(builder.Bytes[-1], 7)
+
+
 class TestBuilderClear(unittest.TestCase):
 
   def test_consistency(self):
