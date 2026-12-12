@@ -39,6 +39,7 @@ cc_library(
 cc_library(
     name = "flatbuffers",
     srcs = [
+        "file_manager.cpp",
         "idl_gen_text.cpp",
         "idl_gen_text.h",
         "idl_parser.cpp",
@@ -103,7 +104,6 @@ cc_library(
         "bfbs_gen_nim.cpp",
         "bfbs_gen_nim.h",
         "bfbs_namer.h",
-        "file_manager.cpp",
         "file_name_manager.cpp",
         "flatc_main.cpp",
         "idl_gen_binary.cpp",
