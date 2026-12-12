@@ -104,6 +104,79 @@ impl ::flatbuffers::SimpleToVerifyInSlice for Any {}
 
 pub(crate) struct AnyUnionTableOffset {}
 
+impl From<Any> for u8 {
+    fn from(v: Any) -> u8 {
+        v.0
+    }
+}
+
+impl ::flatbuffers::TaggedUnion for AnyUnionTableOffset {
+    type Tag = Any;
+}
+
+impl<'a> ::flatbuffers::UnionVerifiable<'a> for AnyUnionTableOffset {
+    fn run_union_verifier(
+        v: &mut ::flatbuffers::Verifier,
+        tag: Any,
+        pos: usize,
+    ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
+        match tag {
+            Any::Game => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<Game>>("Any::Game", pos),
+            Any::Annotations => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<Annotations>>("Any::Annotations", pos),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Any {
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn tag_as_game(
+        o: ::flatbuffers::WIPOffset<Game>,
+    ) -> ::flatbuffers::TaggedUnionWIPOffset<AnyUnionTableOffset> {
+        ::flatbuffers::TaggedUnionWIPOffset::new(Self::Game, ::flatbuffers::WIPOffset::new(o.value()))
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn tag_as_annotations(
+        o: ::flatbuffers::WIPOffset<Annotations>,
+    ) -> ::flatbuffers::TaggedUnionWIPOffset<AnyUnionTableOffset> {
+        ::flatbuffers::TaggedUnionWIPOffset::new(Self::Annotations, ::flatbuffers::WIPOffset::new(o.value()))
+    }
+}
+
+impl<'a: 'b, 'b> ::flatbuffers::BuildVector<'a, 'b> for Any {
+    type VectorBuilder = AnyVectorBuilder<'a, 'b>;
+}
+
+pub(crate) struct AnyVectorBuilder<'a: 'b, 'b, A: ::flatbuffers::Allocator = ::flatbuffers::DefaultAllocator> {
+    fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>,
+    num_items: usize,
+}
+
+impl<'a: 'b, 'b, A: ::flatbuffers::Allocator> AnyVectorBuilder<'a, 'b, A> {
+    /// Values must be pushed in reverse order.
+    #[inline]
+    pub fn new(fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>, num_items: usize) -> Self {
+        fbb.start_union_vector::<AnyUnionTableOffset>(num_items);
+        Self { fbb, num_items }
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn push_as_game(&mut self, o: ::flatbuffers::WIPOffset<Game>) {
+        self.fbb.push_union_vector_item(Any::tag_as_game(o));
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn push_as_annotations(&mut self, o: ::flatbuffers::WIPOffset<Annotations>) {
+        self.fbb.push_union_vector_item(Any::tag_as_annotations(o));
+    }
+    #[inline]
+    pub fn finish(self) -> ::flatbuffers::UnionVectorWIPOffsets<'a, AnyUnionTableOffset> {
+        self.fbb.end_union_vector(self.num_items)
+    }
+}
+
 #[allow(clippy::upper_case_acronyms)]
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]

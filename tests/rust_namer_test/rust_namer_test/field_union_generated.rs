@@ -100,6 +100,66 @@ impl ::flatbuffers::SimpleToVerifyInSlice for FieldUnion {}
 
 pub struct FieldUnionUnionTableOffset {}
 
+impl From<FieldUnion> for u8 {
+    fn from(v: FieldUnion) -> u8 {
+        v.0
+    }
+}
+
+impl ::flatbuffers::TaggedUnion for FieldUnionUnionTableOffset {
+    type Tag = FieldUnion;
+}
+
+impl<'a> ::flatbuffers::UnionVerifiable<'a> for FieldUnionUnionTableOffset {
+    fn run_union_verifier(
+        v: &mut ::flatbuffers::Verifier,
+        tag: FieldUnion,
+        pos: usize,
+    ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
+        match tag {
+            FieldUnion::f => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<FieldTable>>("FieldUnion::f", pos),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl FieldUnion {
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn tag_as_f(
+        o: ::flatbuffers::WIPOffset<FieldTable>,
+    ) -> ::flatbuffers::TaggedUnionWIPOffset<FieldUnionUnionTableOffset> {
+        ::flatbuffers::TaggedUnionWIPOffset::new(Self::f, ::flatbuffers::WIPOffset::new(o.value()))
+    }
+}
+
+impl<'a: 'b, 'b> ::flatbuffers::BuildVector<'a, 'b> for FieldUnion {
+    type VectorBuilder = FieldUnionVectorBuilder<'a, 'b>;
+}
+
+pub struct FieldUnionVectorBuilder<'a: 'b, 'b, A: ::flatbuffers::Allocator = ::flatbuffers::DefaultAllocator> {
+    fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>,
+    num_items: usize,
+}
+
+impl<'a: 'b, 'b, A: ::flatbuffers::Allocator> FieldUnionVectorBuilder<'a, 'b, A> {
+    /// Values must be pushed in reverse order.
+    #[inline]
+    pub fn new(fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>, num_items: usize) -> Self {
+        fbb.start_union_vector::<FieldUnionUnionTableOffset>(num_items);
+        Self { fbb, num_items }
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn push_as_f(&mut self, o: ::flatbuffers::WIPOffset<FieldTable>) {
+        self.fbb.push_union_vector_item(FieldUnion::tag_as_f(o));
+    }
+    #[inline]
+    pub fn finish(self) -> ::flatbuffers::UnionVectorWIPOffsets<'a, FieldUnionUnionTableOffset> {
+        self.fbb.end_union_vector(self.num_items)
+    }
+}
+
 #[allow(clippy::upper_case_acronyms)]
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]

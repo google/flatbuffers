@@ -3,6 +3,11 @@
 mod monster_test_serialize_generated;
 pub use monster_test_serialize_generated::my_game;
 
+#[allow(dead_code, unused_imports)]
+#[path = "../../union_vector_test_serialize/mod.rs"]
+mod union_vector_serialize_generated;
+mod union_vector_test;
+
 use crate::my_game::example::AnyAmbiguousAliases;
 use std::collections::HashMap;
 
@@ -53,6 +58,7 @@ fn create_serialized_example_with_generated_code(builder: &mut flatbuffers::Flat
 }
 
 fn main() {
+    union_vector_test::run();
     // This test is built into its own crate because it has a different set of
     // dependencies as the normal Rust tests; it requires that the `flatbuffer`
     // dependency have the "serialize" feature enabled. As this feature may

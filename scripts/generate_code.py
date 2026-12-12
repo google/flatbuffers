@@ -258,6 +258,12 @@ flatc(
 )
 
 flatc(
+    RUST_SERIALIZE_OPTS,
+    prefix="union_vector_test_serialize",
+    schema="union_vector/union_vector.fbs",
+)
+
+flatc(
     BASE_OPTS + TS_OPTS,
     cwd=ts_code_gen,
     prefix="union_vector",

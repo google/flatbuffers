@@ -104,6 +104,79 @@ impl ::flatbuffers::SimpleToVerifyInSlice for KeywordsInUnion {}
 
 pub struct KeywordsInUnionUnionTableOffset {}
 
+impl From<KeywordsInUnion> for u8 {
+    fn from(v: KeywordsInUnion) -> u8 {
+        v.0
+    }
+}
+
+impl ::flatbuffers::TaggedUnion for KeywordsInUnionUnionTableOffset {
+    type Tag = KeywordsInUnion;
+}
+
+impl<'a> ::flatbuffers::UnionVerifiable<'a> for KeywordsInUnionUnionTableOffset {
+    fn run_union_verifier(
+        v: &mut ::flatbuffers::Verifier,
+        tag: KeywordsInUnion,
+        pos: usize,
+    ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
+        match tag {
+            KeywordsInUnion::static_ => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<KeywordsInTable>>("KeywordsInUnion::static_", pos),
+            KeywordsInUnion::internal => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<KeywordsInTable>>("KeywordsInUnion::internal", pos),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl KeywordsInUnion {
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn tag_as_static_(
+        o: ::flatbuffers::WIPOffset<KeywordsInTable>,
+    ) -> ::flatbuffers::TaggedUnionWIPOffset<KeywordsInUnionUnionTableOffset> {
+        ::flatbuffers::TaggedUnionWIPOffset::new(Self::static_, ::flatbuffers::WIPOffset::new(o.value()))
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn tag_as_internal(
+        o: ::flatbuffers::WIPOffset<KeywordsInTable>,
+    ) -> ::flatbuffers::TaggedUnionWIPOffset<KeywordsInUnionUnionTableOffset> {
+        ::flatbuffers::TaggedUnionWIPOffset::new(Self::internal, ::flatbuffers::WIPOffset::new(o.value()))
+    }
+}
+
+impl<'a: 'b, 'b> ::flatbuffers::BuildVector<'a, 'b> for KeywordsInUnion {
+    type VectorBuilder = KeywordsInUnionVectorBuilder<'a, 'b>;
+}
+
+pub struct KeywordsInUnionVectorBuilder<'a: 'b, 'b, A: ::flatbuffers::Allocator = ::flatbuffers::DefaultAllocator> {
+    fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>,
+    num_items: usize,
+}
+
+impl<'a: 'b, 'b, A: ::flatbuffers::Allocator> KeywordsInUnionVectorBuilder<'a, 'b, A> {
+    /// Values must be pushed in reverse order.
+    #[inline]
+    pub fn new(fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>, num_items: usize) -> Self {
+        fbb.start_union_vector::<KeywordsInUnionUnionTableOffset>(num_items);
+        Self { fbb, num_items }
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn push_as_static_(&mut self, o: ::flatbuffers::WIPOffset<KeywordsInTable>) {
+        self.fbb.push_union_vector_item(KeywordsInUnion::tag_as_static_(o));
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn push_as_internal(&mut self, o: ::flatbuffers::WIPOffset<KeywordsInTable>) {
+        self.fbb.push_union_vector_item(KeywordsInUnion::tag_as_internal(o));
+    }
+    #[inline]
+    pub fn finish(self) -> ::flatbuffers::UnionVectorWIPOffsets<'a, KeywordsInUnionUnionTableOffset> {
+        self.fbb.end_union_vector(self.num_items)
+    }
+}
+
 #[allow(clippy::upper_case_acronyms)]
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
