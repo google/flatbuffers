@@ -1896,14 +1896,17 @@ class SwiftGenerator : public BaseGenerator {
 
   inline void GenPadding(const FieldDef& field, int* id) {
     if (field.padding) {
-      for (int i = 0; i < 4; i++) {
-        if (static_cast<int>(field.padding) & (1 << i)) {
+      for (int i = 0; i < 3; i++) {
+        if (field.padding & (static_cast<size_t>(1) << i)) {
           const auto bits = (1 << i) * 8;
           code_ += "private var padding" + NumToString((*id)++) + "__: UInt" +
                    NumToString(bits) + " = 0";
         }
       }
-      FLATBUFFERS_ASSERT(!(field.padding & ~0xF));
+      for (size_t i = 0; i < (field.padding >> 3); i++) {
+        code_ +=
+            "private var padding" + NumToString((*id)++) + "__: UInt64 = 0";
+      }
     }
   }
 

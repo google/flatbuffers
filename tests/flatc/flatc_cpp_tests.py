@@ -106,6 +106,56 @@ class CppTests:
         ".tmp/bar_generated.h", '#include "baz/baz_generated.h"'
     )
 
+  def ForceAlign32Padding(self):
+    import tempfile
+
+    schema_text = (
+        "struct Ctrl16 (force_align: 16) { a: int8; }\n"
+        "struct Pad16 (force_align: 32) { a: uint64; b: uint64; }\n"
+        "struct Pad24 (force_align: 32) { k: int8; id: uint32; }\n"
+        "struct Pad31 (force_align: 32) { x: int8; }\n"
+        "struct Inter32 { p: int8; inner: Pad31; }\n"
+    )
+    with tempfile.TemporaryDirectory() as tmpdir:
+      tmp = Path(tmpdir)
+      schema = tmp / "force_align_32.fbs"
+      schema.write_text(schema_text)
+
+      flatc(["--cpp", str(schema)], cwd=tmp)
+      cpp_out = (tmp / "force_align_32_generated.h").read_text()
+      assert (
+          "int64_t padding0__;  int64_t padding1__;" in cpp_out
+      ), "Pad16 missing 16 bytes of C++ padding"
+      assert (
+          "int64_t padding2__;  int64_t padding3__;  int64_t padding4__;"
+          in cpp_out
+      ), "Pad24 missing 24 bytes of C++ padding"
+      assert (
+          "int8_t padding0__;  int16_t padding1__;  int32_t padding2__;"
+          "  int64_t padding3__;  int64_t padding4__;  int64_t padding5__;"
+          in cpp_out
+      ), "Pad31/Inter32 missing 31 bytes of C++ padding"
+
+      flatc(["--swift", str(schema)], cwd=tmp)
+      swift_out = (tmp / "force_align_32_generated.swift").read_text()
+      assert (
+          "private var padding0__: UInt64 = 0\n"
+          "  private var padding1__: UInt64 = 0"
+          in swift_out
+      ), "Pad16 missing 16 bytes of Swift padding"
+      assert (
+          "private var padding2__: UInt64 = 0\n"
+          "  private var padding3__: UInt64 = 0\n"
+          "  private var padding4__: UInt64 = 0"
+          in swift_out
+      ), "Pad24 missing 24 bytes of Swift padding"
+      assert (
+          "private var padding3__: UInt64 = 0\n"
+          "  private var padding4__: UInt64 = 0\n"
+          "  private var padding5__: UInt64 = 0"
+          in swift_out
+      ), "Pad31/Inter32 missing 31 bytes of Swift padding"
+
   def IncludePrefix(self):
     # Generate just foo with the import of bar keeping the prefix of where it is located.
     flatc(["--cpp", "--include-prefix", "test", "foo.fbs"])
