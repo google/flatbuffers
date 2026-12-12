@@ -83,15 +83,9 @@ pub(super) fn get_key(buffer: &[u8], address: usize) -> impl Iterator<Item = &u8
 // The keys refer to cstrings in `buffer`. When this function returns,
 // `values` is sorted in place by key.
 pub(super) fn sort_map_by_keys(values: &mut [Value], buffer: &[u8]) {
-    debug_assert_eq!(values.len() % 2, 0);
-    debug_assert!(values.iter().step_by(2).all(Value::is_key));
-    let raw_pairs = values.as_mut_ptr() as *mut [Value; 2];
-    let pairs_len = values.len() / 2;
-    // Unsafe code needed to treat the slice as key-value pairs when sorting in place. This is
-    // preferred over custom sorting or adding another dependency. By construction, this part
-    // of the values stack must be alternating (key, value) pairs. The public API must not be
-    // able to trigger the above debug_assets that protect this unsafe usage.
-    let pairs: &mut [[Value; 2]] = unsafe { std::slice::from_raw_parts_mut(raw_pairs, pairs_len) };
+    let (pairs, remainder) = values.as_chunks_mut::<2>();
+    debug_assert!(remainder.is_empty());
+    debug_assert!(pairs.iter().all(|[key, _]| key.is_key()));
     #[rustfmt::skip]
     pairs.sort_unstable_by(|[key1, _], [key2, _]| {
         if let Value::Key(a1) = *key1 {
