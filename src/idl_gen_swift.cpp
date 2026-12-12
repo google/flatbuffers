@@ -1988,7 +1988,7 @@ class SwiftGenerator : public BaseGenerator {
   }
 
   std::string ValidateFunc() {
-    return "static func validateVersion() { FlatBuffersVersion_25_12_19() }";
+    return "static func validateVersion() { FlatBuffersVersion_26_12_11() }";
   }
 
   std::string GenType(const Type& type,

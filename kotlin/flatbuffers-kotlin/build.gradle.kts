@@ -55,10 +55,11 @@ kotlin {
   }
 }
 
-// Fixes JS issue: https://youtrack.jetbrains.com/issue/KT-49109
+// Pin Node.js to an LTS version >=18 for Kotlin/JS npm dependencies (e.g. node-releases)
+// while maintaining arm64 support (https://youtrack.jetbrains.com/issue/KT-49109).
 rootProject.plugins.withType<org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootPlugin> {
   rootProject.the<org.jetbrains.kotlin.gradle.targets.js.nodejs.NodeJsRootExtension>().nodeVersion =
-    "16.0.0"
+    "20.19.0"
 }
 
 // Use the default greeting
