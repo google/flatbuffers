@@ -251,7 +251,11 @@ class Vector {
   // Scalars only. See reflection.h, and the documentation.
   void Mutate(SizeT i, const T& val) {
     FLATBUFFERS_ASSERT(i < size());
-    WriteScalar(data() + i, val);
+    if (i >= size() ||
+        i > static_cast<SizeT>((std::numeric_limits<ptrdiff_t>::max)())) {
+      return;
+    }
+    WriteScalar(std::next(data(), static_cast<ptrdiff_t>(i)), val);
   }
 
   // Change an element of a vector of tables (or strings).
@@ -259,9 +263,14 @@ class Vector {
   // e.g. reflection::AddFlatBuffer().
   void MutateOffset(SizeT i, const uint8_t* val) {
     FLATBUFFERS_ASSERT(i < size());
+    if (i >= size() ||
+        i > static_cast<SizeT>((std::numeric_limits<ptrdiff_t>::max)())) {
+      return;
+    }
     static_assert(sizeof(T) == sizeof(SizeT), "Unrelated types");
-    WriteScalar(data() + i,
-                static_cast<SizeT>(val - (Data() + i * sizeof(SizeT))));
+    auto* const element = std::next(data(), static_cast<ptrdiff_t>(i));
+    const auto* const element_bytes = reinterpret_cast<const uint8_t*>(element);
+    WriteScalar(element, static_cast<SizeT>(std::distance(element_bytes, val)));
   }
 
   // Get a mutable pointer to tables/strings inside this vector.
@@ -283,16 +292,23 @@ class Vector {
 
   template <typename K>
   return_type LookupByKey(K key) const {
-    void* search_result = std::bsearch(
-        &key, Data(), size(), IndirectHelper<T>::element_stride, KeyCompare<K>);
-
-    if (!search_result) {
-      return nullptr;  // Key not found.
+    // Search only the vector's declared elements. The vector's backing buffer
+    // must still satisfy the normal FlatBuffers verification contract.
+    SizeT first = 0;
+    SizeT last = size();
+    while (first < last) {
+      const SizeT middle = first + (last - first) / 2;
+      const auto element = Get(middle);
+      const int comparison = element->KeyCompareWithValue(key);
+      if (comparison < 0) {
+        first = middle + 1;
+      } else if (comparison > 0) {
+        last = middle;
+      } else {
+        return element;
+      }
     }
-
-    const uint8_t* element = reinterpret_cast<const uint8_t*>(search_result);
-
-    return IndirectHelper<T>::Read(element, 0);
+    return nullptr;  // Key not found.
   }
 
   template <typename K>
@@ -312,17 +328,6 @@ class Vector {
   // Private and unimplemented copy constructor.
   Vector(const Vector&);
   Vector& operator=(const Vector&);
-
-  template <typename K>
-  static int KeyCompare(const void* ap, const void* bp) {
-    const K* key = reinterpret_cast<const K*>(ap);
-    const uint8_t* data = reinterpret_cast<const uint8_t*>(bp);
-    auto table = IndirectHelper<T>::Read(data, 0);
-
-    // std::bsearch compares with the operands transposed, so we negate the
-    // result here.
-    return -table->KeyCompareWithValue(*key);
-  }
 };
 
 template <typename T>

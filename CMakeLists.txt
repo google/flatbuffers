@@ -240,6 +240,9 @@ set(FlatBuffers_Tests_SRCS
   tests/vector_table_naked_ptr_test.cpp
   tests/native_type_test_impl.h
   tests/native_type_test_impl.cpp
+  src/binary_annotator.cpp
+  tests/binary_annotator_test.h
+  tests/binary_annotator_test.cpp
   tests/alignment_test.h
   tests/alignment_test.cpp
   tests/64bit/offset64_test.h

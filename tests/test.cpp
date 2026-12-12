@@ -16,6 +16,7 @@
 #include <stdint.h>
 
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <string>
@@ -34,6 +35,7 @@
 #include "third_party/absl/container/flat_hash_set.h"
 #endif
 #include "alignment_test.h"
+#include "binary_annotator_test.h"
 #include "cross_namespace_pack_test_generated.h"
 #include "default_vectors_strings_test.h"
 #include "evolution_test.h"
@@ -440,6 +442,28 @@ void UninitializedVectorTest() {
   TEST_EQ(test_1->b(), 40);
 }
 
+void StringLessThanTest() {
+  const char prefix[] = {'a', '\0', 'b'};
+  const char longer[] = {'a', '\0', 'b', 'x'};
+  const char embedded_less[] = {'a', '\0', 'b'};
+  const char embedded_greater[] = {'a', '\0', 'c'};
+  const char high_byte[] = {static_cast<char>(0x80)};
+  const char ascii_byte[] = {'z'};
+  TEST_EQ(StringLessThan(prefix, sizeof(prefix), longer, sizeof(longer)), true);
+  TEST_EQ(StringLessThan(longer, sizeof(longer), prefix, sizeof(prefix)),
+          false);
+  TEST_EQ(StringLessThan(embedded_less, sizeof(embedded_less), embedded_greater,
+                         sizeof(embedded_greater)),
+          true);
+  TEST_EQ(StringLessThan(high_byte, sizeof(high_byte), ascii_byte,
+                         sizeof(ascii_byte)),
+          false);
+  TEST_EQ(StringLessThan(ascii_byte, sizeof(ascii_byte), high_byte,
+                         sizeof(high_byte)),
+          true);
+  TEST_EQ(StringLessThan(nullptr, 0, prefix, sizeof(prefix)), true);
+}
+
 void EqualOperatorTest() {
   MonsterT a;
   MonsterT b;
@@ -623,6 +647,9 @@ void FlatbuffersSpanTest() {
   span<char> c3;
   TEST_EQ(c3.size(), 0);
   TEST_ASSERT(c1.empty() && c2.empty() && c3.empty());
+  TEST_ASSERT(c1.begin() == c1.end());
+  TEST_ASSERT(c2.begin() == c2.end());
+  TEST_ASSERT(c3.begin() == c3.end());
 
   int i_data7[7] = {0, 1, 2, 3, 4, 5, 6};
   span<int, 7> i1(&i_data7[0], 7);
@@ -631,6 +658,7 @@ void FlatbuffersSpanTest() {
   TEST_EQ(i1.empty(), false);
   TEST_EQ(i1.size(), i2.size());
   TEST_EQ(i1.data(), i_data7);
+  TEST_ASSERT(i1.begin() != i1.end());
   TEST_EQ(i1[2], 2);
   // Make const span from a non-const one.
   span<const int, 7> i3(i1);
@@ -1317,6 +1345,42 @@ void SizeVerifierTest() {
 
   // Verify that the size verifier computed the correct size.
   TEST_EQ(length, size_verifier.GetComputedSize());
+
+  // A 64-bit size prefix may leave room for the root offset but not its file
+  // identifier. Reject it before reading the identifier past this buffer.
+  uint8_t truncated_size_prefixed[sizeof(flatbuffers::uoffset64_t) +
+                                  sizeof(flatbuffers::uoffset_t)] = {};
+  flatbuffers::WriteScalar<flatbuffers::uoffset64_t>(
+      truncated_size_prefixed, sizeof(flatbuffers::uoffset_t));
+  flatbuffers::Verifier truncated_verifier(truncated_size_prefixed,
+                                           sizeof(truncated_size_prefixed));
+  const bool accepts_truncated =
+      truncated_verifier
+          .VerifySizePrefixedBuffer<Monster, flatbuffers::uoffset64_t>(
+              MonsterIdentifier());
+  TEST_EQ(false, accepts_truncated);
+
+  // An oversized 64-bit prefix must not wrap when the prefix length is added
+  // to it, even when the following payload is otherwise valid.
+  flatbuffers::FlatBufferBuilder payload_builder;
+  FinishMonsterBuffer(
+      payload_builder,
+      CreateMonster(payload_builder, nullptr, 0, 0,
+                    payload_builder.CreateString("SizePrefixOverflow")));
+  std::vector<uint8_t> overflow_buffer(sizeof(flatbuffers::uoffset64_t) +
+                                       payload_builder.GetSize());
+  flatbuffers::WriteScalar<flatbuffers::uoffset64_t>(
+      overflow_buffer.data(),
+      flatbuffers::numeric_limits<flatbuffers::uoffset64_t>::max());
+  std::memcpy(overflow_buffer.data() + sizeof(flatbuffers::uoffset64_t),
+              payload_builder.GetBufferPointer(), payload_builder.GetSize());
+  flatbuffers::Verifier overflow_verifier(overflow_buffer.data(),
+                                          overflow_buffer.size());
+  const bool accepts_wrapped_prefix =
+      overflow_verifier
+          .VerifySizePrefixedBuffer<Monster, flatbuffers::uoffset64_t>(
+              MonsterIdentifier());
+  TEST_EQ(false, accepts_wrapped_prefix);
 }
 
 template <class T, class Container>
@@ -1727,11 +1791,11 @@ static void Offset64Tests() {
 void CrossNamespacePackTest() {
   // Build a Consumer with a cross-namespace TableWithNative reference.
   foo::ConsumerT consumer;
-  consumer.c1 = std::make_unique<native::TableWithNativeT>();
+  consumer.c1.reset(new native::TableWithNativeT());
   consumer.c1->value = 42;
 
   // Add a vector element too.
-  consumer.c2.push_back(std::make_unique<native::TableWithNativeT>());
+  consumer.c2.emplace_back(new native::TableWithNativeT());
   consumer.c2[0]->value = 99;
 
   // Pack and verify round-trip.
@@ -1739,7 +1803,7 @@ void CrossNamespacePackTest() {
   fbb.Finish(foo::Consumer::Pack(fbb, &consumer));
 
   auto* packed = flatbuffers::GetRoot<foo::Consumer>(fbb.GetBufferPointer());
-  auto unpacked = packed->UnPack();
+  std::unique_ptr<foo::ConsumerT> unpacked(packed->UnPack());
   TEST_EQ(unpacked->c1->value, 42);
   TEST_EQ(unpacked->c2.size(), 1);
   TEST_EQ(unpacked->c2[0]->value, 99);
@@ -1832,8 +1896,10 @@ int FlatBufferTests(const std::string& tests_data_path) {
   FlexBuffersDeprecatedTest();
   UninitializedVectorTest();
   EqualOperatorTest();
+  StringLessThanTest();
   NumericUtilsTest();
   IsAsciiUtilsTest();
+  BoundedUTF8Test();
   ValidFloatTest();
   InvalidFloatTest();
   FixedLengthArrayTest();
@@ -1850,6 +1916,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   WarningsAsErrorsTest();
   NestedVerifierTest();
   SizeVerifierTest();
+  BinaryAnnotatorHandlesMissingUnionTypeTest();
   PrivateAnnotationsLeaks();
   JsonUnsortedArrayTest();
   VectorSpanTest();

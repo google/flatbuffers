@@ -5,6 +5,7 @@
 #include <string>
 
 #include "flatbuffers/idl.h"
+#include "flatbuffers/util.h"
 #include "test_assert.h"
 
 namespace flatbuffers {
@@ -53,10 +54,54 @@ static bool FloatCompare(float a, float b) { return fabs(a - b) < 0.001; }
 // Test that parsing errors occur as we'd expect.
 // Also useful for coverage, making sure these paths are run.
 void ErrorTest() {
+  // Schema identifier probing must respect the supplied serialized extent.
+  Parser schema_parser;
+  const uint8_t
+      truncated_identifier[sizeof(uoffset_t) + kFileIdentifierLength - 1] = {};
+  TEST_ASSERT(!schema_parser.Deserialize(truncated_identifier,
+                                         sizeof(truncated_identifier)));
+  const uint8_t truncated_size_prefixed_identifier[2 * sizeof(uoffset_t) +
+                                                   kFileIdentifierLength - 1] =
+      {};
+  TEST_ASSERT(
+      !schema_parser.Deserialize(truncated_size_prefixed_identifier,
+                                 sizeof(truncated_size_prefixed_identifier)));
+
   // In order they appear in idl_parser.cpp
   TestError("table X { Y:byte; } root_type X; { Y: 999 }", "does not fit");
   TestError("\"\0", "illegal");
+  TestError("\"abc", "illegal character in string constant");
   TestError("\"\\q", "escape code");
+  TestError("\"\\u12", "escape code");
+  TestError("table T { F:string; } root_type T; { F:\"\\xC2\" }",
+            "illegal UTF-8");
+  TestError("table T { F:string; } root_type T; { F:\"\\xE2\\x82\" }",
+            "illegal UTF-8");
+  TestError("table T { F:string; } root_type T; { F:\"\\xF0\\x90\\x80\" }",
+            "illegal UTF-8");
+  TestError("\"\\xA", "escape code");
+  TestError("\xEF", "invalid utf-8 byte order mark");
+  TestError("\xEF\xBB", "invalid utf-8 byte order mark");
+  {
+    const char* malformed_boms[] = {"\xEF", "\xEF\xBB", "\xEFx"};
+    const char* error_positions[] = {
+#ifdef _WIN32
+        "(1, 1): error: invalid utf-8 byte order mark",
+        "(1, 2): error: invalid utf-8 byte order mark",
+        "(1, 1): error: invalid utf-8 byte order mark",
+#else
+        "1: 1: error: invalid utf-8 byte order mark",
+        "1: 2: error: invalid utf-8 byte order mark",
+        "1: 1: error: invalid utf-8 byte order mark",
+#endif
+    };
+    for (size_t i = 0; i < sizeof(malformed_boms) / sizeof(malformed_boms[0]);
+         ++i) {
+      flatbuffers::Parser parser;
+      TEST_ASSERT(!parser.Parse(malformed_boms[i]));
+      TEST_ASSERT(parser.error_.find(error_positions[i]) != std::string::npos);
+    }
+  }
   TestError("table ///", "documentation");
   TestError("@", "illegal");
   TestError("table 1", "expecting");
@@ -266,6 +311,8 @@ void InvalidFloatTest() {
   TestError("table T { F:float; } root_type T; { F:+e1 }", invalid_msg);
   TestError("table T { F:float; } root_type T; { F:1.0e+ }", invalid_msg);
   TestError("table T { F:float; } root_type T; { F:1.0e- }", invalid_msg);
+  TestError("table T { F:float; } root_type T; { F:1e }", invalid_msg);
+  TestError("table T { F:float; } root_type T; { F:0x1p }", invalid_msg);
   // exponent pP is mandatory for hex-float
   TestError("table T { F:float; } root_type T; { F:0x0 }", invalid_msg);
   TestError("table T { F:float; } root_type T; { F:-0x. }", invalid_msg);
@@ -499,6 +546,27 @@ T TestValue(const char* json, const char* type_name,
 
 // Additional parser testing not covered elsewhere.
 void ValueTest() {
+  // Nested JSON must be sliced exactly through the complete value, including
+  // whitespace around the nested object.
+  {
+    flatbuffers::Parser nested_parser;
+    TEST_ASSERT(nested_parser.Parse(
+        "table Inner { x:int; } "
+        "table Outer { nested:[ubyte] (nested_flatbuffer: \"Inner\"); } "
+        "root_type Outer; { nested: { x: 42 } }"));
+  }
+
+  // Escaping an explicit-length truncated UTF-8 buffer must not read the
+  // byte after the supplied extent.
+  {
+    const char truncated_utf8[] = {static_cast<char>(0xE2),
+                                   static_cast<char>(0x82)};
+    std::string escaped;
+    TEST_ASSERT(flatbuffers::EscapeString(
+        truncated_utf8, sizeof(truncated_utf8), &escaped, true, false));
+    TEST_ASSERT(escaped == "\"\\xE2\\x82\"");
+  }
+
   // Test scientific notation numbers.
   TEST_EQ(
       FloatCompare(TestValue<float>("{ y:0.0314159e+2 }", "float"), 3.14159f),

@@ -124,6 +124,72 @@ void FlatBufferBuilderTest();
 void FlatBufferBuilderTest() {
   using flatbuffers::FlatBufferBuilder;
 
+  // A vtable field offset must cover a complete voffset_t within its declared
+  // extent. A truncated slot is treated as an absent field.
+  alignas(4) uint8_t short_vtable_buffer[14] = {};
+  WriteScalar<voffset_t>(short_vtable_buffer, 6);
+  WriteScalar<voffset_t>(short_vtable_buffer + 2, 4);
+  WriteScalar<voffset_t>(short_vtable_buffer + 4, 3);
+  short_vtable_buffer[6] = 0x12;
+  WriteScalar<soffset_t>(short_vtable_buffer + 8, 8);
+  const auto* short_vtable_table =
+      reinterpret_cast<const Table*>(short_vtable_buffer + 8);
+  TEST_EQ(short_vtable_table->GetOptionalFieldOffset(4), 3);
+  TEST_EQ(short_vtable_table->GetOptionalFieldOffset(5), 0);
+  TEST_EQ(short_vtable_table->GetOptionalFieldOffset(6), 0);
+
+  // Empty detached buffers keep a null end iterator without null arithmetic.
+  flatbuffers::DetachedBuffer empty_detached;
+  TEST_EQ(empty_detached.begin(), empty_detached.end());
+
+  // A nonempty detached buffer exposes exactly its owned byte range.
+  DefaultAllocator detached_allocator;
+  uint8_t* detached_data = detached_allocator.allocate(3);
+  flatbuffers::DetachedBuffer detached(&detached_allocator, false,
+                                       detached_data, 3, detached_data, 3);
+  size_t detached_range_size = 0;
+  for (auto it = detached.begin(); it != detached.end(); ++it) {
+    ++detached_range_size;
+  }
+  TEST_EQ(size_t(3), detached_range_size);
+
+  // Reallocation preserves the occupied front and back ranges.
+  DefaultAllocator allocator;
+  uint8_t* old_buffer = allocator.allocate(12);
+  old_buffer[0] = 0x11;
+  old_buffer[1] = 0x12;
+  old_buffer[2] = 0x13;
+  old_buffer[8] = 0x28;
+  old_buffer[9] = 0x29;
+  old_buffer[10] = 0x2a;
+  old_buffer[11] = 0x2b;
+  uint8_t* new_buffer = allocator.reallocate_downward(old_buffer, 12, 24, 4, 3);
+  TEST_EQ(0x11, new_buffer[0]);
+  TEST_EQ(0x12, new_buffer[1]);
+  TEST_EQ(0x13, new_buffer[2]);
+  TEST_EQ(0x28, new_buffer[20]);
+  TEST_EQ(0x29, new_buffer[21]);
+  TEST_EQ(0x2a, new_buffer[22]);
+  TEST_EQ(0x2b, new_buffer[23]);
+  allocator.deallocate(new_buffer, 24);
+
+  // Cursor offsets remain consistent when scratch and data compete for space.
+  flatbuffers::vector_downward<> downward(4, nullptr, false, 1);
+  const uint8_t payload[] = {0x31, 0x32, 0x33, 0x34};
+  downward.push(payload, sizeof(payload));
+  TEST_EQ(sizeof(payload), downward.size());
+  TEST_EQ(downward.capacity() - sizeof(payload), downward.offset());
+  downward.scratch_push_small<uint32_t>(0x12345678);
+  TEST_EQ(sizeof(uint32_t), downward.scratch_size());
+  TEST_EQ(size_t(0), downward.unused_buffer_size());
+  TEST_EQ(0x31, downward.data()[0]);
+  downward.scratch_pop(sizeof(uint32_t));
+  TEST_EQ(size_t(0), downward.scratch_size());
+  downward.pop(2);
+  TEST_EQ(size_t(2), downward.size());
+  TEST_EQ(0x33, downward.data()[0]);
+  TEST_EQ(0x34, downward.data()[1]);
+
   BuilderTests<FlatBufferBuilder>::all_tests();
   BuilderTests<TestHeapBuilder>::all_tests();
   BuilderTests<GrpcLikeMessageBuilder>::all_tests();

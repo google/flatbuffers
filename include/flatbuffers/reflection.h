@@ -73,9 +73,13 @@ static_assert(sizeof(kBaseTypeSize) / sizeof(size_t) ==
               "Size of sizes[] array does not match the count of BaseType "
               "enum values.");
 
-// Size of a basic type, don't use with structs.
+// Size of a basic type, don't use with structs. Invalid enum values have no
+// serialized size.
 constexpr size_t GetTypeSize(reflection::BaseType base_type) {
-  return kBaseTypeSize[base_type];
+  return static_cast<size_t>(base_type) <
+                 sizeof(kBaseTypeSize) / sizeof(kBaseTypeSize[0])
+             ? *std::next(kBaseTypeSize, static_cast<size_t>(base_type))
+             : 0;
 }
 
 // Same as above, but now correctly returns the size of a struct if
@@ -242,32 +246,88 @@ inline std::string GetAnyFieldS(const Struct& st,
                       st.GetAddressOf(field.offset()), nullptr, -1);
 }
 
+namespace reflection_internal {
+
+// The caller must provide a vector from a verified buffer. Computes an element
+// address only after checking the index and byte extent from its element count.
+inline bool GetAnyVectorElemAddress(const VectorOfAny* vec, size_t index,
+                                    size_t element_size,
+                                    const uint8_t** address) {
+  const size_t count = vec->size();
+  if (index >= count || (element_size && count > SIZE_MAX / element_size)) {
+    return false;
+  }
+  if (!element_size) {
+    *address = vec->Data();
+    return true;
+  }
+  const flatbuffers::span<const uint8_t> bytes(vec->Data(),
+                                               count * element_size);
+  *address = &bytes[index * element_size];
+  return true;
+}
+
+inline bool GetAnyVectorElemAddress(VectorOfAny* vec, size_t index,
+                                    size_t element_size, uint8_t** address) {
+  const size_t count = vec->size();
+  if (index >= count || (element_size && count > SIZE_MAX / element_size)) {
+    return false;
+  }
+  if (!element_size) {
+    *address = vec->Data();
+    return true;
+  }
+  flatbuffers::span<uint8_t> bytes(vec->Data(), count * element_size);
+  *address = &bytes[index * element_size];
+  return true;
+}
+
+}  // namespace reflection_internal
+
 // Get any vector element as a 64bit int, regardless of what type it is.
 inline int64_t GetAnyVectorElemI(const VectorOfAny* vec,
                                  reflection::BaseType elem_type, size_t i) {
-  return GetAnyValueI(elem_type, vec->Data() + GetTypeSize(elem_type) * i);
+  const uint8_t* elem;
+  if (!reflection_internal::GetAnyVectorElemAddress(
+          vec, i, GetTypeSize(elem_type), &elem))
+    return 0;
+  return GetAnyValueI(elem_type, elem);
 }
 
 // Get any vector element as a double, regardless of what type it is.
 inline double GetAnyVectorElemF(const VectorOfAny* vec,
                                 reflection::BaseType elem_type, size_t i) {
-  return GetAnyValueF(elem_type, vec->Data() + GetTypeSize(elem_type) * i);
+  const uint8_t* elem;
+  if (!reflection_internal::GetAnyVectorElemAddress(
+          vec, i, GetTypeSize(elem_type), &elem))
+    return 0.0;
+  return GetAnyValueF(elem_type, elem);
 }
 
 // Get any vector element as a string, regardless of what type it is.
 inline std::string GetAnyVectorElemS(const VectorOfAny* vec,
                                      reflection::BaseType elem_type, size_t i) {
-  return GetAnyValueS(elem_type, vec->Data() + GetTypeSize(elem_type) * i,
-                      nullptr, -1);
+  const uint8_t* elem;
+  if (!reflection_internal::GetAnyVectorElemAddress(
+          vec, i, GetTypeSize(elem_type), &elem))
+    return std::string();
+  return GetAnyValueS(elem_type, elem, nullptr, -1);
 }
 
 // Get a vector element that's a table/string/vector from a generic vector.
 // Pass Table/String/VectorOfAny as template parameter.
+// The containing buffer must be verified before following the relative offset.
 // Warning: does no typechecking.
 template <typename T>
 T* GetAnyVectorElemPointer(const VectorOfAny* vec, size_t i) {
-  auto elem_ptr = vec->Data() + sizeof(uoffset_t) * i;
-  return reinterpret_cast<T*>(elem_ptr + ReadScalar<uoffset_t>(elem_ptr));
+  const uint8_t* elem_ptr;
+  if (!reflection_internal::GetAnyVectorElemAddress(vec, i, sizeof(uoffset_t),
+                                                    &elem_ptr)) {
+    return nullptr;
+  }
+  auto* mutable_elem_ptr = const_cast<uint8_t*>(elem_ptr);
+  return reinterpret_cast<T*>(mutable_elem_ptr +
+                              ReadScalar<uoffset_t>(elem_ptr));
 }
 
 // Get the inline-address of a vector element. Useful for Structs (pass Struct
@@ -278,7 +338,11 @@ T* GetAnyVectorElemPointer(const VectorOfAny* vec, size_t i) {
 template <typename T>
 T* GetAnyVectorElemAddressOf(const VectorOfAny* vec, size_t i,
                              size_t elem_size) {
-  return reinterpret_cast<T*>(vec->Data() + elem_size * i);
+  const uint8_t* elem;
+  if (!reflection_internal::GetAnyVectorElemAddress(vec, i, elem_size, &elem)) {
+    return nullptr;
+  }
+  return reinterpret_cast<T*>(const_cast<uint8_t*>(elem));
 }
 
 // Similarly, for elements of tables.
@@ -378,19 +442,31 @@ inline void SetAnyFieldS(Struct* st, const reflection::Field& field,
 // Set any vector element as a 64bit int, regardless of type what it is.
 inline void SetAnyVectorElemI(VectorOfAny* vec, reflection::BaseType elem_type,
                               size_t i, int64_t val) {
-  SetAnyValueI(elem_type, vec->Data() + GetTypeSize(elem_type) * i, val);
+  uint8_t* elem;
+  if (!reflection_internal::GetAnyVectorElemAddress(
+          vec, i, GetTypeSize(elem_type), &elem))
+    return;
+  SetAnyValueI(elem_type, elem, val);
 }
 
-// Set any vector element as a double, regardless of type what it is.
+// Set any vector element as a double, regardless of what type it is.
 inline void SetAnyVectorElemF(VectorOfAny* vec, reflection::BaseType elem_type,
                               size_t i, double val) {
-  SetAnyValueF(elem_type, vec->Data() + GetTypeSize(elem_type) * i, val);
+  uint8_t* elem;
+  if (!reflection_internal::GetAnyVectorElemAddress(
+          vec, i, GetTypeSize(elem_type), &elem))
+    return;
+  SetAnyValueF(elem_type, elem, val);
 }
 
-// Set any vector element as a string, regardless of type what it is.
+// Set any vector element as a string, regardless of what type it is.
 inline void SetAnyVectorElemS(VectorOfAny* vec, reflection::BaseType elem_type,
                               size_t i, const char* val) {
-  SetAnyValueS(elem_type, vec->Data() + GetTypeSize(elem_type) * i, val);
+  uint8_t* elem;
+  if (!reflection_internal::GetAnyVectorElemAddress(
+          vec, i, GetTypeSize(elem_type), &elem))
+    return;
+  SetAnyValueS(elem_type, elem, val);
 }
 
 // ------------------------- RESIZING SETTERS -------------------------

@@ -17,6 +17,8 @@
 #ifndef FLATBUFFERS_VERIFIER_H_
 #define FLATBUFFERS_VERIFIER_H_
 
+#include <iterator>
+
 #include "flatbuffers/base.h"
 #include "flatbuffers/vector.h"
 
@@ -138,8 +140,8 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
     size_t end;
     return !str || (VerifyVectorOrString<uoffset_t>(
                         reinterpret_cast<const uint8_t*>(str), 1, &end) &&
-                    Verify(end, 1) &&           // Must have terminator
-                    Check(buf_[end] == '\0'));  // Terminating byte must be 0.
+                    Verify(end, 1) &&  // Must have terminator
+                    Check(*std::next(buf_, end) == '\0'));  // NUL terminator.
   }
 
   // Common code between vectors and strings.
@@ -192,10 +194,10 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
         tableo - static_cast<size_t>(ReadScalar<soffset_t>(table));
     // Check the vtable size field, then check vtable fits in its entirety.
     if (!(VerifyComplexity() && Verify<voffset_t>(vtableo) &&
-          VerifyAlignment(ReadScalar<voffset_t>(buf_ + vtableo),
+          VerifyAlignment(ReadScalar<voffset_t>(std::next(buf_, vtableo)),
                           sizeof(voffset_t))))
       return false;
-    const auto vsize = ReadScalar<voffset_t>(buf_ + vtableo);
+    const auto vsize = ReadScalar<voffset_t>(std::next(buf_, vtableo));
     return Check((vsize & 1) == 0) && Verify(vtableo, vsize);
   }
 
@@ -205,17 +207,24 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
     // check instead of static_assert, is that nested flatbuffers go through
     // this call and their size is determined at runtime.
     if (!Check(size_ >= FLATBUFFERS_MIN_BUFFER_SIZE)) return false;
+    if (!Verify(start, sizeof(uoffset_t))) return false;
 
-    // If an identifier is provided, check that we have a buffer
-    if (identifier && !Check((size_ >= 2 * sizeof(flatbuffers::uoffset_t) &&
-                              BufferHasIdentifier(buf_ + start, identifier)))) {
-      return false;
+    // If an identifier is provided, check the root offset and identifier bytes.
+    if (identifier) {
+      if (!Verify(start, sizeof(uoffset_t) + kFileIdentifierLength)) {
+        return false;
+      }
+      if (!Check(BufferHasIdentifier(std::next(buf_, start), size_ - start,
+                                     identifier))) {
+        return false;
+      }
     }
 
     // Call T::Verify, which must be in the generated code for this type.
     const auto o = VerifyOffset<uoffset_t>(start);
     if (!Check(o != 0)) return false;
-    if (!(reinterpret_cast<const T*>(buf_ + start + o)->Verify(*this))) {
+    if (!(reinterpret_cast<const T*>(std::next(buf_, start + o))
+              ->Verify(*this))) {
       return false;
     }
     if (TrackVerifierBufferSize) {
@@ -255,23 +264,24 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
   template <typename T, typename SizeT = uoffset_t>
   bool VerifySizePrefixedBuffer(const char* const identifier) {
     return Verify<SizeT>(0U) &&
-           // Ensure the prefixed size is within the bounds of the provided
-           // length.
-           Check(ReadScalar<SizeT>(buf_) + sizeof(SizeT) <= size_) &&
+           // Compare with the remaining extent to avoid addition overflow.
+           Check(ReadScalar<SizeT>(buf_) <= size_ - sizeof(SizeT)) &&
            VerifyBufferFromStart<T>(identifier, sizeof(SizeT));
   }
 
   template <typename OffsetT = uoffset_t, typename SOffsetT = soffset_t>
   size_t VerifyOffset(const size_t start) const {
     if (!Verify<OffsetT>(start)) return 0;
-    const auto o = ReadScalar<OffsetT>(buf_ + start);
+    const auto o = ReadScalar<OffsetT>(std::next(buf_, start));
     // May not point to itself.
     if (!Check(o != 0)) return 0;
     // Can't wrap around larger than the max size.
     if (!Check(static_cast<SOffsetT>(o) >= 0)) return 0;
     // Must be inside the buffer to create a pointer from it (pointer outside
     // buffer is UB).
-    if (!Verify(start + o, 1)) return 0;
+    if (!Check(o < size_ - start)) return 0;
+    const auto target = start + static_cast<size_t>(o);
+    if (!Verify(target, 1)) return 0;
     return o;
   }
 

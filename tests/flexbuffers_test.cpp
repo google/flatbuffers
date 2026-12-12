@@ -22,6 +22,100 @@ static bool IsAligned(const void* ptr, std::size_t alignment) {
 }
 
 void FlexBuffersTest() {
+  {
+    const uint8_t one_byte[] = {0};
+    const uint8_t invalid_width[] = {0, 0, 0, 8};
+    TEST_ASSERT(flexbuffers::GetRoot(nullptr, 0).IsNull());
+    TEST_ASSERT(flexbuffers::GetRoot(one_byte, 0).IsNull());
+    TEST_ASSERT(flexbuffers::GetRoot(one_byte, sizeof(one_byte)).IsNull());
+    TEST_ASSERT(
+        flexbuffers::GetRoot(invalid_width, sizeof(invalid_width)).IsNull());
+    const uint8_t truncated_trailer[] = {0, 0};
+    TEST_ASSERT(!flexbuffers::VerifyBuffer(nullptr, 0));
+    TEST_ASSERT(!flexbuffers::VerifyBuffer(nullptr, 3));
+    TEST_ASSERT(!flexbuffers::VerifyBuffer(one_byte, sizeof(one_byte)));
+    TEST_ASSERT(!flexbuffers::VerifyBuffer(truncated_trailer,
+                                           sizeof(truncated_trailer)));
+    TEST_ASSERT(
+        !flexbuffers::VerifyBuffer(invalid_width, sizeof(invalid_width)));
+    // The root offset points to the two key bytes, marked as an FBT_KEY.
+    const uint8_t unterminated_key[] = {
+        'k', 'x', 2,
+        flexbuffers::PackedType(flexbuffers::BIT_WIDTH_8, flexbuffers::FBT_KEY),
+        static_cast<uint8_t>(flexbuffers::BIT_WIDTH_8)};
+    TEST_ASSERT(
+        !flexbuffers::VerifyBuffer(unterminated_key, sizeof(unterminated_key)));
+    TEST_EQ(flexbuffers::Blob::EmptyBlob().size(), 0);
+    TEST_EQ(flexbuffers::Vector::EmptyVector().size(), 0);
+    TEST_EQ(flexbuffers::TypedVector::EmptyTypedVector().size(), 0);
+    TEST_EQ(flexbuffers::Map::EmptyMap().size(), 0);
+  }
+  {
+    flexbuffers::Builder string_pool_builder(
+        512, flexbuffers::BUILDER_FLAG_SHARE_KEYS_AND_STRINGS);
+    const char embedded_nul[] = {97, 0, 98};
+    string_pool_builder.Vector([&]() {
+      string_pool_builder.String(embedded_nul, sizeof(embedded_nul));
+      string_pool_builder.String("a", 1);
+      string_pool_builder.String(embedded_nul, sizeof(embedded_nul));
+    });
+    string_pool_builder.Finish();
+    const auto values =
+        flexbuffers::GetRoot(string_pool_builder.GetBuffer()).AsVector();
+    TEST_EQ(values.size(), 3);
+    TEST_EQ(values[0].AsString().length(), sizeof(embedded_nul));
+    TEST_EQ(values[1].AsString().length(), 1);
+    TEST_ASSERT(values[0].AsString().c_str() == values[2].AsString().c_str());
+    TEST_ASSERT(values[0].AsString().c_str() != values[1].AsString().c_str());
+  }
+  {
+    flexbuffers::Builder key_sort_builder(512,
+                                          flexbuffers::BUILDER_FLAG_SHARE_KEYS);
+    const char key_7f[] = {static_cast<char>(0x7f)};
+    const char key_80[] = {static_cast<char>(0x80)};
+    key_sort_builder.Map([&]() {
+      key_sort_builder.Key(key_80, sizeof(key_80));
+      key_sort_builder.Int(2);
+      key_sort_builder.Key("prefix-long");
+      key_sort_builder.Int(4);
+      key_sort_builder.Key(key_7f, sizeof(key_7f));
+      key_sort_builder.Int(1);
+      key_sort_builder.Key("prefix");
+      key_sort_builder.Int(3);
+    });
+    TEST_EQ(key_sort_builder.HasDuplicateKeys(), false);
+    key_sort_builder.Finish();
+    const auto sorted_keys =
+        flexbuffers::GetRoot(key_sort_builder.GetBuffer()).AsMap().Keys();
+    TEST_EQ_STR(sorted_keys[0].AsKey(), "prefix");
+    TEST_EQ_STR(sorted_keys[1].AsKey(), "prefix-long");
+    TEST_EQ(static_cast<uint8_t>(sorted_keys[2].AsKey()[0]), 0x7f);
+    TEST_EQ(static_cast<uint8_t>(sorted_keys[3].AsKey()[0]), 0x80);
+  }
+  {
+    flexbuffers::Builder duplicate_key_builder;
+    duplicate_key_builder.Map([&]() {
+      duplicate_key_builder.Key("duplicate");
+      duplicate_key_builder.Int(1);
+      duplicate_key_builder.Key("duplicate");
+      duplicate_key_builder.Int(2);
+    });
+    TEST_EQ(duplicate_key_builder.HasDuplicateKeys(), true);
+  }
+  {
+    flexbuffers::Builder bounded_key_builder;
+    const char key[] = {'b', 'o', 'u', 'n', 'd'};
+    const char value[] = {'s', 'a', 'f', 'e'};
+    bounded_key_builder.Map([&]() {
+      bounded_key_builder.Key(key, sizeof(key));
+      bounded_key_builder.String(value, sizeof(value));
+    });
+    bounded_key_builder.Finish();
+    auto bounded_key_map =
+        flexbuffers::GetRoot(bounded_key_builder.GetBuffer()).AsMap();
+    TEST_EQ_STR(bounded_key_map["bound"].AsString().c_str(), "safe");
+  }
+
   flexbuffers::Builder slb(512,
                            flexbuffers::BUILDER_FLAG_SHARE_KEYS_AND_STRINGS);
 
@@ -111,6 +205,8 @@ void FlexBuffersTest() {
   TEST_EQ(tvecb.ElementType(), flexbuffers::FBT_BOOL);
   TEST_EQ(map["foo"].AsUInt8(), 100);
   TEST_EQ(map["unknown"].IsNull(), true);
+  TEST_EQ(map["aardvark"].IsNull(), true);
+  TEST_EQ(map["zzzz"].IsNull(), true);
   auto mymap = map["mymap"].AsMap();
   // These should be equal by pointer equality, since key and value are shared.
   TEST_EQ(mymap.Keys()[0].AsKey(), map.Keys()[4].AsKey());
@@ -127,6 +223,17 @@ void FlexBuffersTest() {
   TEST_EQ(vec[5].AsBool(), false);              // Is false before change
   TEST_EQ(vec[5].MutateBool(true), true);       // Can change a bool
   TEST_EQ(vec[5].AsBool(), true);               // Changed bool is now true
+  // A root bool can share a wider parent slot. Mutation must not read past
+  // the one-byte bool argument while writing that wider slot.
+  flexbuffers::Builder wide_bool_builder;
+  wide_bool_builder.ForceMinimumBitWidth(flexbuffers::BIT_WIDTH_64);
+  wide_bool_builder.Bool(true);
+  wide_bool_builder.Finish();
+  auto wide_bool = flexbuffers::GetRoot(wide_bool_builder.GetBuffer());
+  TEST_EQ(wide_bool.MutateBool(false), true);
+  TEST_EQ(wide_bool.AsBool(), false);
+  TEST_EQ(wide_bool.MutateBool(true), true);
+  TEST_EQ(wide_bool.AsBool(), true);
 
   // Parse from JSON:
   flatbuffers::Parser parser;

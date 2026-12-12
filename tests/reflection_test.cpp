@@ -16,6 +16,25 @@ using namespace MyGame::Example;
 
 void ReflectionTest(const std::string& tests_data_path, uint8_t* flatbuf,
                     size_t length) {
+  // Invalid enum values must not index outside the type-size table.
+  static_assert(GetTypeSize(static_cast<reflection::BaseType>(
+                    reflection::MaxBaseType + 1)) == 0,
+                "Out-of-range base types have no serialized size");
+  volatile int out_of_range_base_type = reflection::MaxBaseType + 1;
+  TEST_EQ(
+      GetTypeSize(static_cast<reflection::BaseType>(out_of_range_base_type)),
+      0U);
+  TEST_EQ_STR(reflection::EnumNameBaseType(reflection::MaxBaseType),
+              "MaxBaseType");
+  TEST_EQ_STR(reflection::EnumNameBaseType(static_cast<reflection::BaseType>(
+                  reflection::MaxBaseType + 1)),
+              "");
+  TEST_EQ_STR(reflection::EnumNameAdvancedFeatures(
+                  reflection::DefaultVectorsAndStrings),
+              "DefaultVectorsAndStrings");
+  TEST_EQ_STR(reflection::EnumNameAdvancedFeatures(
+                  static_cast<reflection::AdvancedFeatures>(3)),
+              "");
   // Load a binary schema.
   std::string bfbsfile;
   TEST_EQ(flatbuffers::LoadFile((tests_data_path + "monster_test.bfbs").c_str(),
@@ -126,6 +145,60 @@ void ReflectionTest(const std::string& tests_data_path, uint8_t* flatbuf,
   auto hp_string = flatbuffers::GetAnyFieldS(root, hp_field, &schema);
   TEST_EQ_STR(hp_string.c_str(), "80");
 
+  // Generic vector access keeps valid values and rejects indexes past the
+  // vector extent without computing an out-of-range element address.
+  const auto any_inventory_field = fields->LookupByKey("inventory");
+  auto inventory = flatbuffers::GetFieldAnyV(root, *any_inventory_field);
+  const auto typed_inventory = GetMonster(flatbuf)->inventory();
+  TEST_NOTNULL(inventory);
+  TEST_EQ(inventory->size(), typed_inventory->size());
+  for (size_t i = 0; i < inventory->size(); ++i) {
+    TEST_EQ(flatbuffers::GetAnyVectorElemI(
+                inventory, any_inventory_field->type()->element(), i),
+            typed_inventory->Get(i));
+  }
+  const auto inventory_size = static_cast<size_t>(inventory->size());
+  const auto first_inventory_address =
+      flatbuffers::GetAnyVectorElemAddressOf<uint8_t>(inventory, 0, 1);
+  TEST_NOTNULL(first_inventory_address);
+  TEST_EQ(*first_inventory_address, typed_inventory->Get(0));
+  TEST_EQ(flatbuffers::GetAnyVectorElemAddressOf<uint8_t>(inventory,
+                                                          inventory_size, 1),
+          static_cast<uint8_t*>(nullptr));
+  TEST_EQ(
+      flatbuffers::GetAnyVectorElemI(
+          inventory, any_inventory_field->type()->element(), inventory_size),
+      0);
+  TEST_EQ(
+      flatbuffers::GetAnyVectorElemF(
+          inventory, any_inventory_field->type()->element(), inventory_size),
+      0.0);
+  TEST_EQ_STR(
+      flatbuffers::GetAnyVectorElemS(
+          inventory, any_inventory_field->type()->element(), inventory_size)
+          .c_str(),
+      "");
+  const auto any_strings_field = fields->LookupByKey("testarrayofstring");
+  const auto any_strings = flatbuffers::GetFieldAnyV(root, *any_strings_field);
+  const auto typed_strings = GetMonster(flatbuf)->testarrayofstring();
+  TEST_EQ(any_strings->size(), typed_strings->size());
+  for (size_t i = 0; i < any_strings->size(); ++i) {
+    const auto string_element =
+        flatbuffers::GetAnyVectorElemPointer<flatbuffers::String>(any_strings,
+                                                                  i);
+    TEST_NOTNULL(string_element);
+    TEST_EQ_STR(string_element->c_str(), typed_strings->Get(i)->c_str());
+  }
+  TEST_EQ(flatbuffers::GetAnyVectorElemPointer<flatbuffers::String>(
+              any_strings, static_cast<size_t>(any_strings->size())),
+          static_cast<flatbuffers::String*>(nullptr));
+
+  flatbuffers::SetAnyVectorElemI(
+      inventory, any_inventory_field->type()->element(), inventory_size, 99);
+  TEST_EQ(flatbuffers::GetAnyVectorElemI(
+              inventory, any_inventory_field->type()->element(), 0),
+          typed_inventory->Get(0));
+
   // Get struct field through reflection
   auto pos_struct = flatbuffers::GetFieldStruct(root, *pos_field_ptr);
   TEST_NOTNULL(pos_struct);
@@ -187,6 +260,10 @@ void ReflectionTest(const std::string& tests_data_path, uint8_t* flatbuf,
                                      &resizingbuf);
   // rinventory still valid, so lets read from it.
   TEST_EQ(rinventory->Get(10), 50);
+#ifdef NDEBUG
+  rinventory->Mutate(110, 100);
+  TEST_EQ(rinventory->Get(10), 50);
+#endif
 
   // For reflection uses not covered already, there is a more powerful way:
   // we can simply generate whatever object we want to add/modify in a
@@ -216,6 +293,11 @@ void ReflectionTest(const std::string& tests_data_path, uint8_t* flatbuf,
   rtestarrayofstring->MutateOffset(2, string_ptr);
   TEST_EQ_STR(rtestarrayofstring->Get(0)->c_str(), "bob");
   TEST_EQ_STR(rtestarrayofstring->Get(2)->c_str(), "hank");
+#ifdef NDEBUG
+  // Out-of-range mutable-vector operations are ignored in release builds.
+  rtestarrayofstring->MutateOffset(3, string_ptr);
+  TEST_EQ_STR(rtestarrayofstring->Get(2)->c_str(), "hank");
+#endif
   // Test integrity of all resize operations above.
   flatbuffers::Verifier resize_verifier(
       reinterpret_cast<const uint8_t*>(resizingbuf.data()), resizingbuf.size());

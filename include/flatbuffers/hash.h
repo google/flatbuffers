@@ -99,10 +99,9 @@ const NamedHashFunction<uint64_t> kHashFunctions64[] = {
 
 inline NamedHashFunction<uint16_t>::HashFunction FindHashFunction16(
     const char* name) {
-  std::size_t size = sizeof(kHashFunctions16) / sizeof(kHashFunctions16[0]);
-  for (std::size_t i = 0; i < size; ++i) {
-    if (std::strcmp(name, kHashFunctions16[i].name) == 0) {
-      return kHashFunctions16[i].function;
+  for (const auto& hash_function : kHashFunctions16) {
+    if (std::strcmp(name, hash_function.name) == 0) {
+      return hash_function.function;
     }
   }
   return nullptr;
@@ -110,10 +109,9 @@ inline NamedHashFunction<uint16_t>::HashFunction FindHashFunction16(
 
 inline NamedHashFunction<uint32_t>::HashFunction FindHashFunction32(
     const char* name) {
-  std::size_t size = sizeof(kHashFunctions32) / sizeof(kHashFunctions32[0]);
-  for (std::size_t i = 0; i < size; ++i) {
-    if (std::strcmp(name, kHashFunctions32[i].name) == 0) {
-      return kHashFunctions32[i].function;
+  for (const auto& hash_function : kHashFunctions32) {
+    if (std::strcmp(name, hash_function.name) == 0) {
+      return hash_function.function;
     }
   }
   return nullptr;
@@ -121,10 +119,9 @@ inline NamedHashFunction<uint32_t>::HashFunction FindHashFunction32(
 
 inline NamedHashFunction<uint64_t>::HashFunction FindHashFunction64(
     const char* name) {
-  std::size_t size = sizeof(kHashFunctions64) / sizeof(kHashFunctions64[0]);
-  for (std::size_t i = 0; i < size; ++i) {
-    if (std::strcmp(name, kHashFunctions64[i].name) == 0) {
-      return kHashFunctions64[i].function;
+  for (const auto& hash_function : kHashFunctions64) {
+    if (std::strcmp(name, hash_function.name) == 0) {
+      return hash_function.function;
     }
   }
   return nullptr;

@@ -314,6 +314,8 @@ void AccessFlatBufferTest(const uint8_t* flatbuf, size_t length, bool pooled) {
   TEST_NOTNULL(vecoftables->LookupByKey("Barney"));
   TEST_NOTNULL(vecoftables->LookupByKey("Fred"));
   TEST_NOTNULL(vecoftables->LookupByKey("Wilma"));
+  TEST_NULL(vecoftables->LookupByKey("Aaron"));
+  TEST_NULL(vecoftables->LookupByKey("Zulu"));
 
   // Verify the same objects are returned for char*-based and string-based
   // lookups.

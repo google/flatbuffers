@@ -20,6 +20,9 @@
 #include <ctype.h>
 #include <errno.h>
 
+#include <iterator>
+#include <limits>
+
 #include "flatbuffers/base.h"
 #include "flatbuffers/stl_emulation.h"
 
@@ -296,8 +299,8 @@ inline bool StringToIntegerImpl(T* val, const char* const str,
   FLATBUFFERS_ASSERT(str);
   if (base <= 0) {
     auto s = str;
-    while (*s && !is_digit(*s)) s++;
-    if (s[0] == '0' && is_alpha_char(s[1], 'X'))
+    while (*s && !is_digit(*s)) s = std::next(s);
+    if (*s == '0' && is_alpha_char(*std::next(s), 'X'))
       return StringToIntegerImpl(val, str, 16, check_errno);
     // if a prefix not match, try base=10
     return StringToIntegerImpl(val, str, 10, check_errno);
@@ -378,8 +381,8 @@ inline bool StringToNumber<uint64_t>(const char* str, uint64_t* val) {
   // Fix this behaviour (except -0).
   if (*val) {
     auto s = str;
-    while (*s && !is_digit(*s)) s++;
-    s = (s > str) ? (s - 1) : s;  // step back to one symbol
+    while (*s && !is_digit(*s)) s = std::next(s);
+    s = (s > str) ? std::prev(s) : s;  // step back to one symbol
     if (*s == '-') {
       // For unsigned types return the max to distinguish from
       // "no conversion can be performed".
@@ -537,62 +540,58 @@ inline int ToUTF8(uint32_t ucc, std::string* out) {
   return -1;
 }
 
-// Converts whatever prefix of the incoming string corresponds to a valid
-// UTF-8 sequence into a unicode code. The incoming pointer will have been
-// advanced past all bytes parsed.
-// returns -1 upon corrupt UTF-8 encoding (ignore the incoming pointer in
-// this case).
-inline int FromUTF8(const char** in) {
+// Converts a UTF-8 sequence when the caller has an explicit byte extent.
+// On failure, the input pointer is unspecified; consumed is zero.
+namespace internal {
+inline int FromUTF8Bounded(const char** in, size_t available,
+                           size_t* consumed) {
+  *consumed = 0;
+  if (!available) return -1;
+  const char* current = *in;
+  const auto lead = static_cast<unsigned char>(*current);
+  if (lead < 0x80) {
+    *in = std::next(current);
+    *consumed = 1;
+    return lead;
+  }
   int len = 0;
   // Count leading 1 bits.
   for (int mask = 0x80; mask >= 0x04; mask >>= 1) {
-    if (**in & mask) {
-      len++;
+    if (lead & mask) {
+      ++len;
     } else {
       break;
     }
   }
-  if ((static_cast<unsigned char>(**in) << len) & 0x80)
-    return -1;  // Bit after leading 1's must be 0.
-  if (!len) return *(*in)++;
-  // UTF-8 encoded values with a length are between 2 and 4 bytes.
-  if (len < 2 || len > 4) {
+  if ((static_cast<unsigned char>(lead << len) & 0x80) != 0) return -1;
+  if (len < 2 || len > 4 || static_cast<size_t>(len) > available) return -1;
+
+  int codepoint = lead & ((1 << (7 - len)) - 1);
+  current = std::next(current);
+  for (int i = 1; i < len; ++i) {
+    const auto continuation = static_cast<unsigned char>(*current);
+    if ((continuation & 0xC0) != 0x80) return -1;
+    codepoint = (codepoint << 6) | (continuation & 0x3F);
+    current = std::next(current);
+  }
+  if (codepoint >= 0xD800 && codepoint <= 0xDFFF) return -1;
+  if ((len == 2 && (codepoint < 0x80 || codepoint > 0x7FF)) ||
+      (len == 3 && (codepoint < 0x800 || codepoint > 0xFFFF)) ||
+      (len == 4 && (codepoint < 0x10000 || codepoint > 0x10FFFF)))
     return -1;
-  }
-  // Grab initial bits of the code.
-  int ucc = *(*in)++ & ((1 << (7 - len)) - 1);
-  for (int i = 0; i < len - 1; i++) {
-    if ((**in & 0xC0) != 0x80) return -1;  // Upper bits must 1 0.
-    ucc <<= 6;
-    ucc |= *(*in)++ & 0x3F;  // Grab 6 more bits of the code.
-  }
-  // UTF-8 cannot encode values between 0xD800 and 0xDFFF (reserved for
-  // UTF-16 surrogate pairs).
-  if (ucc >= 0xD800 && ucc <= 0xDFFF) {
-    return -1;
-  }
-  // UTF-8 must represent code points in their shortest possible encoding.
-  switch (len) {
-    case 2:
-      // Two bytes of UTF-8 can represent code points from U+0080 to U+07FF.
-      if (ucc < 0x0080 || ucc > 0x07FF) {
-        return -1;
-      }
-      break;
-    case 3:
-      // Three bytes of UTF-8 can represent code points from U+0800 to U+FFFF.
-      if (ucc < 0x0800 || ucc > 0xFFFF) {
-        return -1;
-      }
-      break;
-    case 4:
-      // Four bytes of UTF-8 can represent code points from U+10000 to U+10FFFF.
-      if (ucc < 0x10000 || ucc > 0x10FFFF) {
-        return -1;
-      }
-      break;
-  }
-  return ucc;
+
+  *in = current;
+  *consumed = static_cast<size_t>(len);
+  return codepoint;
+}
+}  // namespace internal
+
+// Converts a NUL-terminated UTF-8 sequence. The pointer advances past all
+// bytes parsed on success; on error, callers must ignore its new value.
+inline int FromUTF8(const char** in) {
+  size_t consumed = 0;
+  return internal::FromUTF8Bounded(in, (std::numeric_limits<size_t>::max)(),
+                                   &consumed);
 }
 
 #ifndef FLATBUFFERS_PREFER_PRINTF
@@ -628,8 +627,9 @@ inline bool EscapeString(const char* s, size_t length, std::string* _text,
                          bool allow_non_utf8, bool natural_utf8) {
   std::string& text = *_text;
   text += "\"";
-  for (uoffset_t i = 0; i < length; i++) {
-    char c = s[i];
+  for (size_t i = 0; i < length; i++) {
+    const char* current = std::next(s, static_cast<std::ptrdiff_t>(i));
+    char c = *current;
     switch (c) {
       case '\n':
         text += "\\n";
@@ -657,8 +657,9 @@ inline bool EscapeString(const char* s, size_t length, std::string* _text,
           text += c;
         } else {
           // Not printable ASCII data. Let's see if it's valid UTF-8 first:
-          const char* utf8 = s + i;
-          int ucc = FromUTF8(&utf8);
+          const char* utf8 = current;
+          size_t utf8_length = 0;
+          int ucc = internal::FromUTF8Bounded(&utf8, length - i, &utf8_length);
           if (ucc < 0) {
             if (allow_non_utf8) {
               text += "\\x";
@@ -681,7 +682,7 @@ inline bool EscapeString(const char* s, size_t length, std::string* _text,
           } else {
             if (natural_utf8) {
               // utf8 points to past all utf-8 bytes parsed
-              text.append(s + i, static_cast<size_t>(utf8 - s - i));
+              text.append(current, utf8_length);
             } else if (ucc <= 0xFFFF) {
               // Parses as Unicode within JSON's \uXXXX range, so use that.
               text += "\\u";
@@ -698,7 +699,7 @@ inline bool EscapeString(const char* s, size_t length, std::string* _text,
               text += IntToStringHex(low_surrogate, 4);
             }
             // Skip past characters recognized.
-            i = static_cast<uoffset_t>(utf8 - s - 1);
+            i += utf8_length - 1;
           }
         }
         break;
@@ -716,10 +717,11 @@ inline std::string BufferToHexText(const void* buffer, size_t buffer_size,
   size_t start_offset = 0;
   const char* s = reinterpret_cast<const char*>(buffer);
   for (size_t i = 0; s && i < buffer_size; i++) {
+    const char* current = std::next(s, static_cast<std::ptrdiff_t>(i));
     // Last iteration or do we have more?
     bool have_more = i + 1 < buffer_size;
     text += "0x";
-    text += IntToStringHex(static_cast<uint8_t>(s[i]), 2);
+    text += IntToStringHex(static_cast<uint8_t>(*current), 2);
     if (have_more) {
       text += ',';
     }
