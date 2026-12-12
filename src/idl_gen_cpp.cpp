@@ -1404,23 +1404,8 @@ class CppGenerator : public BaseGenerator {
     GenEnumStringTable(enum_def);
 
     // Generate type traits for unions to map from a type to union enum value.
-    if (enum_def.is_union && !enum_def.uses_multiple_type_instances) {
-      for (auto it = enum_def.Vals().begin(); it != enum_def.Vals().end();
-           ++it) {
-        const auto& ev = **it;
-
-        if (it == enum_def.Vals().begin()) {
-          code_ += "template<typename T> struct {{ENUM_NAME}}Traits {";
-        } else {
-          auto name = GetUnionElement(ev, false, opts_);
-          code_ += "template<> struct {{ENUM_NAME}}Traits<" + name + "> {";
-        }
-
-        auto value = GetEnumValUse(enum_def, ev);
-        code_ += "  static const {{ENUM_NAME}} enum_value = " + value + ";";
-        code_ += "};";
-        code_ += "";
-      }
+    if (enum_def.is_union) {
+      GenUnionTraits(enum_def, Name(enum_def) + "Traits", false);
     }
 
     GenEnumObjectBasedAPI(enum_def);
@@ -1434,6 +1419,44 @@ class CppGenerator : public BaseGenerator {
     }
   }
 
+  // Generate type traits for unions to map from a type to union enum value.
+  void GenUnionTraits(const EnumDef& enum_def, const std::string& traits_name,
+                      bool native_type) {
+    if (enum_def.uses_multiple_type_instances) {
+      return;
+    }
+
+    const EnumVal* none_ev = nullptr;
+    for (const auto* ev : enum_def.Vals()) {
+      if (ev->union_type.base_type == BASE_TYPE_NONE) {
+        none_ev = ev;
+        break;
+      }
+    }
+    if (!none_ev) {
+      return;
+    }
+
+    const auto enum_name = Name(enum_def);
+    code_ += "template<typename T> struct " + traits_name + " {";
+    code_ += "  static const " + enum_name +
+             " enum_value = " + GetEnumValUse(enum_def, *none_ev) + ";";
+    code_ += "};";
+    code_ += "";
+
+    for (const auto* ev : enum_def.Vals()) {
+      if (ev->union_type.base_type == BASE_TYPE_NONE) {
+        continue;
+      }
+      auto name = GetUnionElement(*ev, native_type, opts_);
+      code_ += "template<> struct " + traits_name + "<" + name + "> {";
+      code_ += "  static const " + enum_name +
+               " enum_value = " + GetEnumValUse(enum_def, *ev) + ";";
+      code_ += "};";
+      code_ += "";
+    }
+  }
+
   // Generate a union type and a trait type for it.
   void GenEnumObjectBasedAPI(const EnumDef& enum_def) {
     if (!(opts_.generate_object_based_api && enum_def.is_union)) {
@@ -1443,24 +1466,7 @@ class CppGenerator : public BaseGenerator {
     FLATBUFFERS_ASSERT(enum_def.Lookup("NONE"));
     code_.SetValue("NONE", GetEnumValUse(enum_def, *enum_def.Lookup("NONE")));
 
-    if (!enum_def.uses_multiple_type_instances) {
-      for (auto it = enum_def.Vals().begin(); it != enum_def.Vals().end();
-           ++it) {
-        const auto& ev = **it;
-
-        if (it == enum_def.Vals().begin()) {
-          code_ += "template<typename T> struct {{NAME}}UnionTraits {";
-        } else {
-          auto name = GetUnionElement(ev, true, opts_);
-          code_ += "template<> struct {{NAME}}UnionTraits<" + name + "> {";
-        }
-
-        auto value = GetEnumValUse(enum_def, ev);
-        code_ += "  static const {{ENUM_NAME}} enum_value = " + value + ";";
-        code_ += "};";
-        code_ += "";
-      }
-    }
+    GenUnionTraits(enum_def, Name(enum_def) + "UnionTraits", true);
 
     code_ += "struct {{NAME}}Union {";
     code_ += "  {{NAME}} type;";

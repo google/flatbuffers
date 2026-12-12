@@ -259,3 +259,181 @@ class CppTests:
         ],
         unlink=False,
     )
+
+  def UnionPositiveUnderlyingTypeControl(self):
+    schema = Path(script_path, "union_pos_underlying_control.fbs")
+    header = Path(script_path, "union_pos_underlying_control_generated.h")
+    schema.write_text(
+        "table A { a: int; }\n"
+        "union PosABC: int { A = 555 }\n"
+        "table R { u: PosABC; }\n"
+        "root_type R;\n"
+    )
+    try:
+      flatc(["--cpp", "--scoped-enums", "--gen-object-api", schema.name])
+      contents = get_file_contents(header.name)
+      primary = (
+          "template<typename T> struct PosABCTraits {\n"
+          "  static const PosABC enum_value = PosABC::NONE;\n"
+          "};"
+      )
+      spec = (
+          "template<> struct PosABCTraits<A> {\n"
+          "  static const PosABC enum_value = PosABC::A;\n"
+          "};"
+      )
+      union_primary = (
+          "template<typename T> struct PosABCUnionTraits {\n"
+          "  static const PosABC enum_value = PosABC::NONE;\n"
+          "};"
+      )
+      union_spec = (
+          "template<> struct PosABCUnionTraits<AT> {\n"
+          "  static const PosABC enum_value = PosABC::A;\n"
+          "};"
+      )
+      assert primary in contents and spec in contents
+      assert contents.index(primary) < contents.index(spec)
+      assert union_primary in contents and union_spec in contents
+      assert contents.index(union_primary) < contents.index(union_spec)
+      assert "PosABCTraits<NONE>" not in contents
+      assert "PosABCUnionTraits<NONE>" not in contents
+    finally:
+      schema.unlink(missing_ok=True)
+      header.unlink(missing_ok=True)
+
+  def UnionNegativeUnderlyingTypeTraits(self):
+    schema = Path(script_path, "union_neg_underlying.fbs")
+    header = Path(script_path, "union_neg_underlying_generated.h")
+    schema.write_text(
+        "struct S { x: int; }\n"
+        "table A { a: int; }\n"
+        "table ItemB { b: int; }\n"
+        "union ABC: int { MinA: A = -2147483648, NegS: S = -5, "
+        "NegStr: string = -1, PosB: ItemB = 6 }\n"
+        "union Multi: int { FirstA: A = -5, SecondA: A = 6 }\n"
+        "union Empty {}\n"
+        "table R { u: ABC; m: Multi; }\n"
+        "root_type R;\n"
+    )
+    try:
+      # Default prefixed enums without object API.
+      flatc(["--cpp", schema.name])
+      contents = get_file_contents(header.name)
+      primary = (
+          "template<typename T> struct ABCTraits {\n"
+          "  static const ABC enum_value = ABC_NONE;\n"
+          "};"
+      )
+      spec_a = (
+          "template<> struct ABCTraits<A> {\n"
+          "  static const ABC enum_value = ABC_MinA;\n"
+          "};"
+      )
+      spec_s = (
+          "template<> struct ABCTraits<S> {\n"
+          "  static const ABC enum_value = ABC_NegS;\n"
+          "};"
+      )
+      spec_str = (
+          "template<> struct ABCTraits<::flatbuffers::String> {\n"
+          "  static const ABC enum_value = ABC_NegStr;\n"
+          "};"
+      )
+      spec_b = (
+          "template<> struct ABCTraits<ItemB> {\n"
+          "  static const ABC enum_value = ABC_PosB;\n"
+          "};"
+      )
+      assert primary in contents
+      for spec in (spec_a, spec_s, spec_str, spec_b):
+        assert spec in contents
+        assert contents.index(primary) < contents.index(spec)
+      assert "ABCTraits<NONE>" not in contents
+      assert "MultiTraits" not in contents
+
+      # Scoped enums with object API, compare, mutable, and reflection names.
+      flatc([
+          "--cpp",
+          "--scoped-enums",
+          "--gen-object-api",
+          "--gen-compare",
+          "--gen-mutable",
+          "--reflect-names",
+          schema.name,
+      ])
+      contents = get_file_contents(header.name)
+      primary = (
+          "template<typename T> struct ABCTraits {\n"
+          "  static const ABC enum_value = ABC::NONE;\n"
+          "};"
+      )
+      union_primary = (
+          "template<typename T> struct ABCUnionTraits {\n"
+          "  static const ABC enum_value = ABC::NONE;\n"
+          "};"
+      )
+      union_specs = (
+          "template<> struct ABCUnionTraits<AT> {\n"
+          "  static const ABC enum_value = ABC::MinA;\n"
+          "};",
+          "template<> struct ABCUnionTraits<S> {\n"
+          "  static const ABC enum_value = ABC::NegS;\n"
+          "};",
+          "template<> struct ABCUnionTraits<std::string> {\n"
+          "  static const ABC enum_value = ABC::NegStr;\n"
+          "};",
+          "template<> struct ABCUnionTraits<ItemBT> {\n"
+          "  static const ABC enum_value = ABC::PosB;\n"
+          "};",
+      )
+      assert primary in contents
+      assert union_primary in contents
+      for spec in union_specs:
+        assert spec in contents
+        assert contents.index(union_primary) < contents.index(spec)
+      assert "ABCTraits<NONE>" not in contents
+      assert "ABCUnionTraits<NONE>" not in contents
+      assert "MultiUnionTraits" not in contents
+
+      # Binary schema (.bfbs) -> C++ codegen path (single-instance union).
+      bfbs_schema = Path(script_path, "union_neg_bfbs.fbs")
+      bfbs_header = Path(script_path, "union_neg_bfbs_generated.h")
+      bfbs_schema.write_text(
+          "table A { a: int; }\n"
+          "union ABC: int { A = -5 }\n"
+          "table R { u: ABC; }\n"
+          "root_type R;\n"
+      )
+      bfbs_file = Path(script_path, "union_neg_bfbs.bfbs")
+      try:
+        flatc(["--binary", "--schema", bfbs_schema.name])
+        flatc(["--cpp", "--gen-object-api", bfbs_file.name])
+        contents = get_file_contents(bfbs_header.name)
+        bfbs_primary = (
+            "template<typename T> struct ABCTraits {\n"
+            "  static const ABC enum_value = ABC_NONE;\n"
+            "};"
+        )
+        bfbs_union_primary = (
+            "template<typename T> struct ABCUnionTraits {\n"
+            "  static const ABC enum_value = ABC_NONE;\n"
+            "};"
+        )
+        assert bfbs_primary in contents
+        assert bfbs_union_primary in contents
+        assert contents.index(bfbs_primary) < contents.index(
+            "template<> struct ABCTraits<A>"
+        )
+        assert contents.index(bfbs_union_primary) < contents.index(
+            "template<> struct ABCUnionTraits<AT>"
+        )
+        assert "ABCTraits<NONE>" not in contents
+        assert "ABCUnionTraits<NONE>" not in contents
+      finally:
+        bfbs_schema.unlink(missing_ok=True)
+        bfbs_file.unlink(missing_ok=True)
+        bfbs_header.unlink(missing_ok=True)
+    finally:
+      schema.unlink(missing_ok=True)
+      header.unlink(missing_ok=True)
