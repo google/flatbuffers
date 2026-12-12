@@ -9,7 +9,7 @@ import java.util.*;
 @SuppressWarnings("unused")
 public final class SecondTableInA extends Table {
   public static void ValidateVersion() {
-    Constants.FLATBUFFERS_25_12_19();
+    Constants.FLATBUFFERS_26_12_11();
   }
 
   public static SecondTableInA getRootAsSecondTableInA(ByteBuffer _bb) {

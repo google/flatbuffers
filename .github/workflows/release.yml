@@ -21,6 +21,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24.23.0'
+          package-manager-cache: false
 
       - name: Install dependencies
         run: npm install --only=dev
@@ -55,6 +56,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24.23.0'
+          package-manager-cache: false
       - name: Download package
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -69,6 +71,8 @@ jobs:
   publish-npm:
     name: Publish NPM
     needs: [build-npm, validate-npm]
+    # Temporarily disabled pending NPM_TOKEN refresh (see #8906).
+    if: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -82,6 +86,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24.23.0'
+          package-manager-cache: false
 
       - name: Publish package
         shell: bash
@@ -148,7 +153,9 @@ jobs:
         working-directory: ./python
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.10'
 
@@ -170,12 +177,16 @@ jobs:
 
   publish-nuget:
     name: Publish NuGet
+    # Temporarily disabled pending NUGET_API_KEY refresh (see #8906).
+    if: false
     runs-on: windows-latest
     defaults:
       run:
         working-directory: ./net/flatbuffers
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           dotnet-version: '8.0.x'
@@ -193,19 +204,22 @@ jobs:
 
   publish-maven:
     name: Publish Maven
+    # Temporarily disabled pending OSSRH -> Maven Central Portal migration (see #8906).
+    if: false
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: ./java
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Set up Maven Central Repository
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           java-version: '11'
           distribution: 'adopt'
-          cache: 'maven'
           server-id: ossrh
           server-username: OSSRH_USERNAME
           server-password: OSSRH_PASSWORD
@@ -221,18 +235,21 @@ jobs:
           
   publish-maven-kotlin:
     name: Publish Maven - Kotlin
+    # Temporarily disabled pending Maven Central Portal migration, GPG wiring, and versioning (see #8906).
+    if: false
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: ./kotlin
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - name: Set up Maven Central Repository
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           java-version: '11'
           distribution: 'adopt'
-          cache: 'maven'
           server-id: ossrh
           server-username: OSSRH_USERNAME
           server-password: OSSRH_PASSWORD
@@ -252,10 +269,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: stable
-          
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
       - name: Publish Flatbuffers
         uses: katyo/publish-crates@02cc2f1ad653fb25c7d1ff9eb590a8a50d06186b # v2
         with:

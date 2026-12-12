@@ -726,7 +726,7 @@ class JavaGenerator : public BaseGenerator {
       // Force compile time error if not using the same version runtime.
       code += "  public static void ValidateVersion() {";
       code += " Constants.";
-      code += "FLATBUFFERS_25_12_19(); ";
+      code += "FLATBUFFERS_26_12_11(); ";
       code += "}\n";
 
       // Generate a special accessor for the table that when used as the root
@@ -2176,7 +2176,6 @@ class JavaGenerator : public BaseGenerator {
       if (field.deprecated) continue;
       if (field.value.type.base_type == BASE_TYPE_UTYPE) continue;
       if (field.value.type.element == BASE_TYPE_UTYPE) continue;
-      const auto get_field = namer_.Method("get", field);
 
       code += "    this." + namer_.Field(field) + " = ";
       const auto type_name =
