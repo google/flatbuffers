@@ -17,6 +17,10 @@ on:
     # Run daily at 4:45 A.M. to catch dependencies that break us.
     - cron: '45 4 * * *'
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build-linux:
     permissions:
