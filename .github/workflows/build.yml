@@ -22,6 +22,85 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: Detect Changed Paths
+    runs-on: ubuntu-24.04
+    outputs:
+      android: ${{ steps.filter.outputs.android }}
+      java: ${{ steps.filter.outputs.java }}
+      kotlin: ${{ steps.filter.outputs.kotlin }}
+      rust: ${{ steps.filter.outputs.rust }}
+      python: ${{ steps.filter.outputs.python }}
+      go: ${{ steps.filter.outputs.go }}
+      php: ${{ steps.filter.outputs.php }}
+      swift: ${{ steps.filter.outputs.swift }}
+      dart: ${{ steps.filter.outputs.dart }}
+      nim: ${{ steps.filter.outputs.nim }}
+      bazel: ${{ steps.filter.outputs.bazel }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      if: github.event_name == 'pull_request'
+      with:
+        persist-credentials: false
+    - name: Classify changed files
+      id: filter
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        set -euo pipefail
+        keys=(android java kotlin rust python go php swift dart nim bazel)
+        emit_all() {
+          for k in "${keys[@]}"; do
+            echo "${k}=$1" >> "$GITHUB_OUTPUT"
+          done
+        }
+        if [[ "$EVENT_NAME" != "pull_request" ]]; then
+          emit_all true
+          exit 0
+        fi
+        if ! git fetch --no-tags --depth=1 origin "$BASE_SHA" || ! changed=$(git diff --name-only "$BASE_SHA" HEAD); then
+          echo "Falling back to running all jobs."
+          emit_all true
+          exit 0
+        fi
+        echo "Changed files:"
+        echo "$changed"
+        has_match() {
+          grep -Eq "$1" <<< "$changed"
+        }
+        # Shared core/compiler/schema/workflow files trigger all language jobs.
+        core=false
+        if has_match '^(\.github/workflows/build\.yml|CMakeLists\.txt|CMake/|include/|reflection/|grpc/|tests/.*\.fbs$)'; then
+          core=true
+        elif awk '/^src\// && !/^src\/(idl_gen_(csharp|dart|go|java|kotlin|kotlin_kmp|lobster|php|python|rust|swift|ts)|bfbs_gen_(lua|nim))\.cpp$/ { found=1 } END { exit !found }' <<< "$changed"; then
+          core=true
+        fi
+        if [[ "$core" == "true" ]]; then
+          emit_all true
+          exit 0
+        fi
+        set_flag() {
+          local key="$1"
+          local pat="$2"
+          if has_match "$pat"; then
+            echo "${key}=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "${key}=false" >> "$GITHUB_OUTPUT"
+          fi
+        }
+        set_flag android '^(android/|java/|kotlin/|src/idl_gen_(java|kotlin))'
+        set_flag java '^(java/|tests/.*\.java$|tests/Java|src/idl_gen_java)'
+        set_flag kotlin '^(kotlin/|java/|tests/.*\.kt$|src/idl_gen_kotlin)'
+        set_flag rust '^(rust/|tests/rust|tests/Rust|tests/.*\.rs$|src/idl_gen_rust)'
+        set_flag python '^(python/|tests/py|tests/Python|tests/.*\.py$|src/idl_gen_python)'
+        set_flag go '^(go/|tests/Go|tests/.*\.go$|src/idl_gen_go)'
+        set_flag php '^(php/|tests/php|tests/.*\.php$|src/idl_gen_php)'
+        set_flag swift '^(swift/|Package\.swift$|tests/swift/|tests/.*\.swift$|src/idl_gen_swift)'
+        set_flag dart '^(dart/|tests/Dart|tests/.*\.dart$|src/idl_gen_dart)'
+        set_flag nim '^(nim/|tests/nim/|tests/.*\.nim$|src/(idl|bfbs)_gen_nim)'
+        set_flag bazel '^(BUILD\.bazel$|MODULE\.bazel|WORKSPACE|\.bazel|.*\.bzl$|bazel/|src/|tests/|ts/|swift/|rust/|python/|java/|go/|dart/|net/|package\.json$|pnpm-lock\.yaml$)'
+
   build-linux:
     permissions:
       contents: write
@@ -115,7 +194,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        std: [11, 14, 17, 20, 23]
+        # Test floor (11), cpp17 (17), and ceiling (23) on PRs; run full matrix on push/schedule.
+        std: ${{ fromJSON(github.event_name == 'pull_request' && '[11, 17, 23]' || '[11, 14, 17, 20, 23]') }}
         cxx: [g++-13, clang++-18]
         exclude:
           # Clang++15 10.3.0 stdlibc++ doesn't fully support std 23
@@ -127,11 +207,15 @@ jobs:
       with:
         persist-credentials: false
     - name: cmake
+      env:
+        CXX: ${{ matrix.cxx }}
+        CPP_STD: ${{ matrix.std }}
+        BUILD_CPP17: ${{ matrix.std >= 17 && 'On' || 'Off' }}
       run: >
-        CXX=${{ matrix.cxx }} cmake -G "Unix Makefiles"
+        cmake -G "Unix Makefiles"
         -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_STRICT_MODE=ON
-        -DFLATBUFFERS_CPP_STD=${{ matrix.std }}
-        -DFLATBUFFERS_BUILD_CPP17=${{ matrix.std >= 17 && 'On' || 'Off'}}
+        -DFLATBUFFERS_CPP_STD="$CPP_STD"
+        -DFLATBUFFERS_BUILD_CPP17="$BUILD_CPP17"
     - name: build
       run: make -j
     - name: test
@@ -145,7 +229,8 @@ jobs:
     runs-on: windows-2022
     strategy:
       matrix:
-        std: [11, 14, 17, 20, 23]
+        # Test floor (11), cpp17 (17), and ceiling (23) on PRs; run full matrix on push/schedule.
+        std: ${{ fromJSON(github.event_name == 'pull_request' && '[11, 17, 23]' || '[11, 14, 17, 20, 23]') }}
       fail-fast: false
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -154,13 +239,17 @@ jobs:
     - name: Add msbuild to PATH
       uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2.0.0
     - name: cmake
+      env:
+        CPP_STD: ${{ matrix.std }}
+        BUILD_CPP17: ${{ matrix.std >= 17 && 'On' || 'Off' }}
       run: >
         cmake -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release
         -DFLATBUFFERS_STRICT_MODE=ON
-        -DFLATBUFFERS_CPP_STD=${{ matrix.std }}
-        -DFLATBUFFERS_BUILD_CPP17=${{ matrix.std >= 17 && 'On' || 'Off'}}
+        "-DFLATBUFFERS_CPP_STD=$($env:CPP_STD)"
+        "-DFLATBUFFERS_BUILD_CPP17=$($env:BUILD_CPP17)"
+        .
     - name: build
-      run: msbuild.exe FlatBuffers.sln /p:Configuration=Release /p:Platform=x64
+      run: msbuild.exe FlatBuffers.sln /m /p:Configuration=Release /p:Platform=x64 /p:UseMultiToolTask=true /p:EnforceProcessCountAcrossBuilds=true
     - name: test
       run: Release\flattests.exe
     - name: test C++17
@@ -183,7 +272,7 @@ jobs:
     - name: cmake
       run: cmake -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_BUILD_CPP17=ON -DFLATBUFFERS_STRICT_MODE=ON .
     - name: build
-      run: msbuild.exe FlatBuffers.sln /p:Configuration=Release /p:Platform=x64
+      run: msbuild.exe FlatBuffers.sln /m /p:Configuration=Release /p:Platform=x64 /p:UseMultiToolTask=true /p:EnforceProcessCountAcrossBuilds=true
     - name: test
       run: Release\flattests.exe
     - name: upload build artifacts
@@ -241,6 +330,8 @@ jobs:
         .\FlatBuffers.Test.exe
 
   build-mac-intel:
+    # Build Mac (universal build) already covers x86_64 + arm64 on PRs; keep Intel-only for push/tags/schedule.
+    if: github.event_name != 'pull_request'
     permissions:
       contents: write
     outputs:
@@ -332,6 +423,8 @@ jobs:
 
   build-android:
    name: Build Android (on Linux)
+   needs: [changes]
+   if: github.event_name != 'pull_request' || needs.changes.outputs.android == 'true'
    runs-on: ubuntu-24.04
    steps:
    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -384,7 +477,7 @@ jobs:
     - name: cmake
       run: cmake -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_BUILD_CPP17=ON -DFLATBUFFERS_STRICT_MODE=ON .
     - name: build
-      run: msbuild.exe FlatBuffers.sln /p:Configuration=Release /p:Platform=x64
+      run: msbuild.exe FlatBuffers.sln /m /p:Configuration=Release /p:Platform=x64 /p:UseMultiToolTask=true /p:EnforceProcessCountAcrossBuilds=true
     - name: Generate
       run: python3 scripts/check_generate_code.py --flatc Release\flatc.exe
     - name: Generate gRPC
@@ -392,6 +485,7 @@ jobs:
 
   build-benchmarks:
     name: Build Benchmarks (on Linux)
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     strategy:
       matrix:
@@ -412,6 +506,8 @@ jobs:
 
   build-java:
     name: Build Java
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.java == 'true'
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -423,6 +519,8 @@ jobs:
 
   build-kotlin-macos:
     name: Build Kotlin MacOS
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.kotlin == 'true'
     runs-on: macos-15
     steps:
     - name: Checkout
@@ -449,6 +547,8 @@ jobs:
 
   build-kotlin-linux:
     name: Build Kotlin Linux
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.kotlin == 'true'
     runs-on: ubuntu-24.04
     steps:
     - name: Checkout
@@ -475,6 +575,8 @@ jobs:
 
   build-rust-linux:
     name: Build Rust Linux
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -486,6 +588,8 @@ jobs:
 
   build-rust-windows:
     name: Build Rust Windows
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
     runs-on: windows-2022
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -497,6 +601,8 @@ jobs:
 
   build-python:
     name: Build Python
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.python == 'true'
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -511,6 +617,8 @@ jobs:
 
   build-go:
     name: Build Go
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.go == 'true'
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -525,6 +633,8 @@ jobs:
 
   build-php:
    name: Build PHP
+   needs: [changes]
+   if: github.event_name != 'pull_request' || needs.changes.outputs.php == 'true'
    runs-on: ubuntu-24.04
    steps:
    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -541,10 +651,13 @@ jobs:
 
   build-swift:
     name: Test Swift Linux
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.swift == 'true'
     strategy:
       fail-fast: false
       matrix:
-        swift: ["6.0", "6.1", "6.2"]
+        # Test oldest (6.0) and newest (6.2) on PRs; run full matrix on push/schedule.
+        swift: ${{ fromJSON(github.event_name == 'pull_request' && '["6.0", "6.2"]' || '["6.0", "6.1", "6.2"]') }}
     runs-on: ubuntu-24.04
     container: swift:${{ matrix.swift }}-noble
     steps:
@@ -558,6 +671,8 @@ jobs:
 
   build-swift-windows:
     name: Test swift windows
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.swift == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -571,6 +686,8 @@ jobs:
 
   build-swift-wasm:
     name: Test Swift Wasm
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.swift == 'true'
     runs-on: ubuntu-24.04
     steps:
        - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -612,6 +729,8 @@ jobs:
 
   build-dart:
     name: Build Dart
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.dart == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -629,6 +748,8 @@ jobs:
 
   build-nim:
     name: Build Nim
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.nim == 'true'
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -647,6 +768,8 @@ jobs:
 
   bazel:
     name: Bazel
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.bazel == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
