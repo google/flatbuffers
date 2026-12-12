@@ -2007,8 +2007,7 @@ class PythonGenerator : public BaseGenerator {
     code += "\n";
   }
 
-  void InitializeFromPackedBuf(const StructDef& struct_def,
-                               std::string* code_ptr) const {
+  void InitializeFromPackedBuf(std::string* code_ptr) const {
     auto& code = *code_ptr;
 
     code += GenIndents(1) + "@classmethod";
@@ -2596,7 +2595,7 @@ class PythonGenerator : public BaseGenerator {
 
     InitializeFromBuf(struct_def, &code);
 
-    InitializeFromPackedBuf(struct_def, &code);
+    InitializeFromPackedBuf(&code);
 
     InitializeFromObjForObject(struct_def, &code);
 
