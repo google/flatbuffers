@@ -328,7 +328,6 @@ jobs:
 
   build-android:
    name: Build Android (on Linux)
-   if: false #disabled due to continual failure
    runs-on: ubuntu-24.04
    steps:
    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -350,7 +349,7 @@ jobs:
        echo "${PWD}" >> $GITHUB_PATH
    - name: build
      working-directory: android
-     run: gradle clean build
+     run: ./gradlew clean build
 
   build-generator:
     name: Check Generated Code
@@ -446,7 +445,6 @@ jobs:
 
   build-kotlin-linux:
     name: Build Kotlin Linux
-    if: false #disabled due to continual failure
     runs-on: ubuntu-24.04
     steps:
     - name: Checkout
@@ -469,10 +467,7 @@ jobs:
        echo "${PWD}" >> $GITHUB_PATH
     - name: Build
       working-directory: kotlin
-      # we are using docker's version of gradle
-      # so no need for wrapper validation or user
-      # gradlew
-      run: gradle jvmMainClasses jvmTest jsTest jsBrowserTest
+      run: ./gradlew jvmMainClasses jvmTest jsTest jsBrowserTest
 
   build-rust-linux:
     name: Build Rust Linux
