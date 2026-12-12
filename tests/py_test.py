@@ -1053,6 +1053,24 @@ class TestByteLayout(unittest.TestCase):
     b.EndVector()
     self.assertBuilderEquals(b, [2, 0, 0, 0, 0xBA, 0xDC, 0xCD, 0xAB])
 
+  def test_shared_string_encoding(self):
+    b = flatbuffers.Builder(0)
+    text = u'café'
+    ascii_off = b.CreateSharedString(text, 'ascii', 'ignore')
+    utf8_off = b.CreateSharedString(text)
+    self.assertNotEqual(ascii_off, utf8_off)
+    self.assertEqual(utf8_off, b.CreateSharedString(text))
+    self.assertRaises(UnicodeEncodeError, b.CreateSharedString, text, 'ascii')
+    self.assertGreater(b.CreateSharedString('tea'), utf8_off)
+
+  def test_shared_string_bytearray(self):
+    b = flatbuffers.Builder(0)
+    data = bytearray(b'abc')
+    off = b.CreateSharedString(data)
+    data[0] = 100
+    self.assertNotEqual(off, b.CreateSharedString(data))
+    self.assertEqual(off, b.CreateSharedString(b'abc'))
+
   def test_create_ascii_shared_string(self):
     b = flatbuffers.Builder(0)
     b.CreateSharedString('foo', encoding='ascii')

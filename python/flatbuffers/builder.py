@@ -461,13 +461,22 @@ class Builder(object):
     before calling CreateString.
     """
 
-    if not self.sharedStrings:
+    if isinstance(s, compat.string_types):
+      # Encodings and error policies can produce different wire bytes.
+      key = (s, encoding, errors)
+    elif isinstance(s, compat.binary_types):
+      # Snapshot mutable input and keep it distinct from text keys.
+      key = bytes(s)
+    else:
+      raise TypeError("non-string passed to CreateString")
+
+    if self.sharedStrings is None:
       self.sharedStrings = {}
-    elif s in self.sharedStrings:
-      return self.sharedStrings[s]
+    elif key in self.sharedStrings:
+      return self.sharedStrings[key]
 
     off = self.CreateString(s, encoding, errors)
-    self.sharedStrings[s] = off
+    self.sharedStrings[key] = off
 
     return off
 
@@ -475,9 +484,6 @@ class Builder(object):
     """CreateString writes a null-terminated byte string as a vector."""
 
     self.assertNotNested()
-    ## @cond FLATBUFFERS_INTERNAL
-    self.nested = True
-    ## @endcond
 
     if isinstance(s, compat.string_types):
       x = s.encode(encoding, errors)
@@ -486,6 +492,9 @@ class Builder(object):
     else:
       raise TypeError("non-string passed to CreateString")
 
+    ## @cond FLATBUFFERS_INTERNAL
+    self.nested = True
+    ## @endcond
     payload_len = len(x)
     self.Prep(N.UOffsetTFlags.bytewidth, (payload_len + 1) * N.Uint8Flags.bytewidth)
     self.Place(0, N.Uint8Flags)
