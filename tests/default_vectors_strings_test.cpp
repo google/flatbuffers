@@ -16,6 +16,7 @@ namespace tests {
 
 using flatbuffers::FlatBufferBuilder64;
 using flatbuffers::Offset;
+using flatbuffers::SizeVerifier;
 using flatbuffers::String;
 using flatbuffers::Verifier;
 
@@ -32,6 +33,13 @@ void DefaultVectorsStringsTest_EmptyOnDefault_Const() {
   Verifier verifier(builder.GetBufferPointer(), builder.GetSize());
   TEST_ASSERT(
       DefaultVectorsStringsTest::VerifyTableWithDefaultVectorsBuffer(verifier));
+
+  SizeVerifier::Options strict_options;
+  strict_options.check_object_size = true;
+  SizeVerifier strict_verifier(builder.GetBufferPointer(), builder.GetSize(),
+                               strict_options);
+  TEST_ASSERT(DefaultVectorsStringsTest::VerifyTableWithDefaultVectorsBuffer(
+      strict_verifier));
 
   const auto* table = DefaultVectorsStringsTest::GetTableWithDefaultVectors(
       builder.GetBufferPointer());
@@ -197,6 +205,13 @@ void DefaultVectorsStringsTest_WithValues() {
   Verifier verifier(builder.GetBufferPointer(), builder.GetSize());
   TEST_ASSERT(
       DefaultVectorsStringsTest::VerifyTableWithDefaultVectorsBuffer(verifier));
+
+  SizeVerifier::Options strict_options;
+  strict_options.check_object_size = true;
+  SizeVerifier strict_verifier(builder.GetBufferPointer(), builder.GetSize(),
+                               strict_options);
+  TEST_ASSERT(DefaultVectorsStringsTest::VerifyTableWithDefaultVectorsBuffer(
+      strict_verifier));
 
   const auto* table = DefaultVectorsStringsTest::GetTableWithDefaultVectors(
       builder.GetBufferPointer());
