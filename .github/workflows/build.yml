@@ -494,14 +494,13 @@ jobs:
   build-swift:
     name: Test Swift Linux
     strategy:
+      fail-fast: false
       matrix:
         swift: ["6.0", "6.1", "6.2"]
     runs-on: ubuntu-24.04
+    container: swift:${{ matrix.swift }}-noble
     steps:
     - uses: actions/checkout@v6
-    - uses: swift-actions/setup-swift@v2
-      with:
-        swift-version: ${{ matrix.swift }}
     - name: Get swift version
       run: swift --version
     - name: test
