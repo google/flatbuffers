@@ -42,6 +42,13 @@
 
 namespace flatbuffers {
 
+namespace bounded {
+class FlexBufferView;
+class TableView;
+template <typename T, typename OffsetT>
+class OffsetVectorView;
+}  // namespace bounded
+
 // The order of these matters for Is*() functions below.
 // Additionally, Parser::ParseType assumes bool..string is a contiguous range
 // of type tokens.
@@ -188,6 +195,7 @@ inline const char* StringOf(const BaseType t) {
 
 struct StructDef;
 struct EnumDef;
+struct EnumVal;
 class Parser;
 
 // Represents any type in the IDL, which is a combination of the BaseType
@@ -221,6 +229,12 @@ struct Type {
   EnumDef* enum_def;      // set if t == BASE_TYPE_UNION / BASE_TYPE_UTYPE,
                           // or for an integral type derived from an enum.
   uint16_t fixed_length;  // only set if t == BASE_TYPE_ARRAY
+
+ private:
+  friend struct FieldDef;
+  friend struct EnumDef;
+  friend struct EnumVal;
+  bool Deserialize(const Parser& parser, const bounded::TableView& type);
 };
 
 // Represents a parsed scalar value, its type, and field offset.
@@ -248,6 +262,16 @@ class SymbolTable {
     vec.emplace_back(e);
     auto it = dict.find(name);
     if (it != dict.end()) return true;
+    dict[name] = e;
+    return false;
+  }
+
+  // Adds an entry only when its name is unique. On duplicates, ownership of
+  // e remains with the caller. Use this when deserializing untrusted input so
+  // rejecting a duplicate cannot leave a deleted pointer in vec.
+  bool AddUnique(const std::string& name, T* e) {
+    if (dict.find(name) != dict.end()) return true;
+    vec.emplace_back(e);
     dict[name] = e;
     return false;
   }
@@ -392,6 +416,10 @@ struct FieldDef : public Definition {
   // sibling_union_field on a union field points to the union type field
   // and vice-versa.
   FieldDef* sibling_union_field;
+
+ private:
+  friend struct StructDef;
+  bool Deserialize(Parser& parser, const bounded::TableView& bounded_field);
 };
 
 struct StructDef : public Definition {
@@ -434,6 +462,16 @@ struct StructDef : public Definition {
 
   flatbuffers::unique_ptr<std::string> original_location;
   std::vector<voffset_t> reserved_ids;
+
+ private:
+  friend class Parser;
+  bool Deserialize(Parser& parser, const bounded::TableView& bounded_object);
+  bool DeserializeWithFieldIndexes(
+      Parser& parser, const reflection::Object* object,
+      const std::vector<uoffset_t>& field_indexes,
+      const bounded::OffsetVectorView<bounded::TableView, uoffset_t>*
+          bounded_fields,
+      const bounded::TableView* bounded_object);
 };
 
 struct EnumDef;
@@ -469,6 +507,8 @@ struct EnumVal {
 
   EnumVal(const std::string& _name, int64_t _val) : name(_name), value(_val) {}
   EnumVal() : value(0) {}
+
+  bool Deserialize(Parser& parser, const bounded::TableView& val);
 
   int64_t value;
 };
@@ -518,6 +558,9 @@ struct EnumDef : public Definition {
   Type underlying_type;
 
  private:
+  friend class Parser;
+  bool Deserialize(Parser& parser, const bounded::TableView& values);
+
   bool IsUInt64() const {
     return (BASE_TYPE_ULONG == underlying_type.base_type);
   }
@@ -607,6 +650,8 @@ inline bool EqualByName(const Type& a, const Type& b) {
            a.enum_def->name == b.enum_def->name));
 }
 
+struct ServiceDef;
+
 struct RPCCall : public Definition {
   Offset<reflection::RPCCall> Serialize(FlatBufferBuilder* builder,
                                         const Parser& parser) const;
@@ -614,6 +659,10 @@ struct RPCCall : public Definition {
   bool Deserialize(Parser& parser, const reflection::RPCCall* call);
 
   StructDef *request, *response;
+
+ private:
+  friend struct ServiceDef;
+  bool DeserializeBounded(Parser& parser, const bounded::TableView& call);
 };
 
 struct ServiceDef : public Definition {
@@ -622,6 +671,10 @@ struct ServiceDef : public Definition {
   bool Deserialize(Parser& parser, const reflection::Service* service);
 
   SymbolTable<RPCCall> calls;
+
+ private:
+  friend class Parser;
+  bool DeserializeBounded(Parser& parser, const bounded::TableView& service);
 };
 
 struct IncludedFile {
@@ -1055,6 +1108,12 @@ class Parser : public ParserState {
   bool Parse(const char* _source, const char** include_paths = nullptr,
              const char* source_filename = nullptr);
 
+  // Extent-carrying overload for callers that own both source and filename as
+  // strings. Parsing behavior matches the C-string overload while recursive
+  // include hashing can use the owned extents directly.
+  bool Parse(const std::string& _source, const char** include_paths,
+             const std::string& source_filename);
+
   bool ParseJson(const char* json, const char* json_filename = nullptr);
 
   // Returns the number of characters were consumed when parsing a JSON string.
@@ -1114,6 +1173,9 @@ class Parser : public ParserState {
 
  private:
   class ParseDepthGuard;
+
+  bool DeserializeSchema(const reflection::Schema* schema,
+                         const bounded::TableView* bounded_schema_root);
 
   void Message(const std::string& msg);
   void Warning(const std::string& msg);
@@ -1197,6 +1259,10 @@ class Parser : public ParserState {
   FLATBUFFERS_CHECKED_ERROR ParseRoot(const char* _source,
                                       const char** include_paths,
                                       const char* source_filename);
+  FLATBUFFERS_CHECKED_ERROR ParseRoot(
+      const char* _source, const char** include_paths,
+      const char* source_filename, const std::string* source_contents,
+      const std::string* source_filename_contents);
   FLATBUFFERS_CHECKED_ERROR CheckPrivateLeak();
   FLATBUFFERS_CHECKED_ERROR CheckPrivatelyLeakedFields(
       const Definition& def, const Definition& value_type);
@@ -1204,6 +1270,16 @@ class Parser : public ParserState {
                                     const char** include_paths,
                                     const char* source_filename,
                                     const char* include_filename);
+  FLATBUFFERS_CHECKED_ERROR DoParse(const char* _source,
+                                    const char** include_paths,
+                                    const char* source_filename,
+                                    const char* include_filename,
+                                    const std::string* source_contents);
+  FLATBUFFERS_CHECKED_ERROR DoParse(
+      const char* _source, const char** include_paths,
+      const char* source_filename, const char* include_filename,
+      const std::string* source_contents,
+      const std::string* source_filename_contents);
   FLATBUFFERS_CHECKED_ERROR DoParseJson();
   FLATBUFFERS_CHECKED_ERROR CheckClash(std::vector<FieldDef*>& fields,
                                        StructDef* struct_def,
@@ -1292,10 +1368,23 @@ extern const char* GenerateTextFile(const Parser& parser,
 extern const char* GenTextFromTable(const Parser& parser, const void* table,
                                     const std::string& tablename,
                                     std::string* text);
+// Extent-aware overload. buffer and length describe the complete serialized
+// input, and table must point to a table within that buffer.
+extern const char* GenTextFromTable(const Parser& parser, const void* buffer,
+                                    size_t length, const void* table,
+                                    const std::string& tablename,
+                                    std::string* text);
 extern const char* GenText(const Parser& parser, const void* flatbuffer,
                            std::string* text);
+// Extent-aware overload. length is the complete input size and includes any
+// size prefix when parser.opts.size_prefixed is set.
+extern const char* GenText(const Parser& parser, const void* flatbuffer,
+                           size_t length, std::string* text);
 extern const char* GenTextFile(const Parser& parser, const std::string& path,
                                const std::string& file_name);
+extern const char* GenTextFile(const Parser& parser, const std::string& path,
+                               const std::string& file_name,
+                               const bounded::FlexBufferView& flexbuffer);
 
 // Generate GRPC Cpp interfaces.
 // See idl_gen_grpc.cpp.

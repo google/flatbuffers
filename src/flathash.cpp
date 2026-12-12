@@ -55,17 +55,23 @@ int main(int argc, char* argv[]) {
     return 1;
   }
 
-  const char* hash_algorithm = argv[1];
+  const flatbuffers::span<char*> arguments(argv, static_cast<size_t>(argc));
+  char** hash_algorithm_argument = nullptr;
+  if (!flatbuffers::TryGetSpanElement(arguments, 1, hash_algorithm_argument) ||
+      !*hash_algorithm_argument) {
+    return 1;
+  }
+  const std::string hash_algorithm(*hash_algorithm_argument);
 
-  flatbuffers::NamedHashFunction<uint16_t>::HashFunction hash_function16 =
-      flatbuffers::FindHashFunction16(hash_algorithm);
-  flatbuffers::NamedHashFunction<uint32_t>::HashFunction hash_function32 =
-      flatbuffers::FindHashFunction32(hash_algorithm);
-  flatbuffers::NamedHashFunction<uint64_t>::HashFunction hash_function64 =
-      flatbuffers::FindHashFunction64(hash_algorithm);
+  flatbuffers::NamedHashFunction<uint16_t>::HashFunctionForString
+      hash_function16 = flatbuffers::FindHashFunction16(hash_algorithm);
+  flatbuffers::NamedHashFunction<uint32_t>::HashFunctionForString
+      hash_function32 = flatbuffers::FindHashFunction32(hash_algorithm);
+  flatbuffers::NamedHashFunction<uint64_t>::HashFunctionForString
+      hash_function64 = flatbuffers::FindHashFunction64(hash_algorithm);
 
   if (!hash_function16 && !hash_function32 && !hash_function64) {
-    printf("\"%s\" is not a known hash algorithm.\n", hash_algorithm);
+    printf("\"%s\" is not a known hash algorithm.\n", hash_algorithm.c_str());
     return 1;
   }
 
@@ -73,9 +79,15 @@ int main(int argc, char* argv[]) {
   bool annotate = false;
   bool escape_dash = false;
   for (int i = 2; i < argc; i++) {
-    const char* arg = argv[i];
-    if (!escape_dash && arg[0] == '-') {
-      std::string opt = arg;
+    char** argument = nullptr;
+    if (!flatbuffers::TryGetSpanElement(arguments, static_cast<size_t>(i),
+                                        argument) ||
+        !*argument) {
+      return 1;
+    }
+    const std::string arg(*argument);
+    if (!escape_dash && arg.compare(0, 1, "-") == 0) {
+      const std::string& opt = arg;
       if (opt == "-d")
         output_format = kDecimal;
       else if (opt == "-x")
@@ -87,7 +99,7 @@ int main(int argc, char* argv[]) {
       else if (opt == "--")
         escape_dash = true;
       else
-        printf("Unrecognized argument: \"%s\"\n", arg);
+        printf("Unrecognized argument: \"%s\"\n", arg.c_str());
     } else {
       std::stringstream ss;
       if (output_format == kDecimal) {

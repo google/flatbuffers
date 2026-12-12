@@ -290,11 +290,16 @@ std::string StripFileName(const std::string& filepath) {
 
 std::string StripPrefix(const std::string& filepath,
                         const std::string& prefix_to_remove) {
-  if (!strncmp(filepath.c_str(), prefix_to_remove.c_str(),
-               prefix_to_remove.size())) {
-    return filepath.substr(prefix_to_remove.size());
+  size_t index = 0;
+  for (; index < prefix_to_remove.size(); ++index) {
+    const char filepath_character =
+        index < filepath.size() ? filepath[index] : '\0';
+    const char prefix_character = prefix_to_remove[index];
+    if (filepath_character != prefix_character) return filepath;
+    // Preserve strncmp's stop-at-NUL behavior for std::strings containing NUL.
+    if (filepath_character == '\0') break;
   }
-  return filepath;
+  return filepath.substr(prefix_to_remove.size());
 }
 
 std::string ConCatPathFileName(const std::string& path,

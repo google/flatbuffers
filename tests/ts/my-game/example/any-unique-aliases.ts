@@ -19,7 +19,7 @@ export function unionToAnyUniqueAliases(
   accessor: (obj:Monster|MyGame_Example2_Monster|TestSimpleTableWithEnum) => Monster|MyGame_Example2_Monster|TestSimpleTableWithEnum|null
 ): Monster|MyGame_Example2_Monster|TestSimpleTableWithEnum|null {
   switch(AnyUniqueAliases[type]) {
-    case 'NONE': return null; 
+    case 'NONE': return null;
     case 'M': return accessor(new Monster())! as Monster;
     case 'TS': return accessor(new TestSimpleTableWithEnum())! as TestSimpleTableWithEnum;
     case 'M2': return accessor(new MyGame_Example2_Monster())! as MyGame_Example2_Monster;
@@ -28,12 +28,12 @@ export function unionToAnyUniqueAliases(
 }
 
 export function unionListToAnyUniqueAliases(
-  type: AnyUniqueAliases, 
-  accessor: (index: number, obj:Monster|MyGame_Example2_Monster|TestSimpleTableWithEnum) => Monster|MyGame_Example2_Monster|TestSimpleTableWithEnum|null, 
+  type: AnyUniqueAliases,
+  accessor: (index: number, obj:Monster|MyGame_Example2_Monster|TestSimpleTableWithEnum) => Monster|MyGame_Example2_Monster|TestSimpleTableWithEnum|null,
   index: number
 ): Monster|MyGame_Example2_Monster|TestSimpleTableWithEnum|null {
   switch(AnyUniqueAliases[type]) {
-    case 'NONE': return null; 
+    case 'NONE': return null;
     case 'M': return accessor(index, new Monster())! as Monster;
     case 'TS': return accessor(index, new TestSimpleTableWithEnum())! as TestSimpleTableWithEnum;
     case 'M2': return accessor(index, new MyGame_Example2_Monster())! as MyGame_Example2_Monster;

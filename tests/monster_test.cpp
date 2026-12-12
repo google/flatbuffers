@@ -218,7 +218,11 @@ void AccessFlatBufferTest(const uint8_t* flatbuf, size_t length, bool pooled) {
   // clang-format on
 
   TEST_EQ(strcmp(MonsterIdentifier(), "MONS"), 0);
-  TEST_EQ(MonsterBufferHasIdentifier(flatbuf), true);
+  TEST_EQ(flatbuffers::BufferHasIdentifier(
+              flatbuf, length,
+              flatbuffers::span<const char>(
+                  MonsterIdentifier(), flatbuffers::kFileIdentifierLength)),
+          true);
   TEST_EQ(strcmp(MonsterExtension(), "mon"), 0);
 
   // Access the buffer from the root.
@@ -314,6 +318,8 @@ void AccessFlatBufferTest(const uint8_t* flatbuf, size_t length, bool pooled) {
   TEST_NOTNULL(vecoftables->LookupByKey("Barney"));
   TEST_NOTNULL(vecoftables->LookupByKey("Fred"));
   TEST_NOTNULL(vecoftables->LookupByKey("Wilma"));
+  TEST_NULL(vecoftables->LookupByKey("Aaron"));
+  TEST_NULL(vecoftables->LookupByKey("Zulu"));
 
   // Verify the same objects are returned for char*-based and string-based
   // lookups.
@@ -417,8 +423,17 @@ void AccessFlatBufferTest(const uint8_t* flatbuf, size_t length, bool pooled) {
   TEST_EQ(flatbuffers::IsFieldPresent(monster, Monster::VT_HP), true);
   TEST_EQ(flatbuffers::IsFieldPresent(monster, Monster::VT_MANA), false);
 
-  // Obtaining a buffer from a root:
-  TEST_EQ(GetBufferStartFromRootPointer(monster), flatbuf);
+  // Obtain the buffer from a root while retaining and validating its extent.
+  const uint8_t* bounded_buffer_start = nullptr;
+  TEST_ASSERT(flatbuffers::GetBufferStartFromRootPointer(
+      flatbuffers::bounded::BufferView(flatbuf, length), monster,
+      bounded_buffer_start));
+  TEST_EQ(bounded_buffer_start, flatbuf);
+  const uint8_t* invalid_buffer_start = flatbuf;
+  TEST_ASSERT(!flatbuffers::GetBufferStartFromRootPointer(
+      flatbuffers::bounded::BufferView(flatbuf, length), flatbuf,
+      invalid_buffer_start));
+  TEST_NULL(invalid_buffer_start);
 }
 
 // Change a FlatBuffer in-place, after it has been constructed.
@@ -851,6 +866,21 @@ void ParseAndGenerateTextTest(const std::string& tests_data_path, bool binary) {
   // If this fails, check registry.lasterror_.
   TEST_EQ(ok, true);
   TEST_EQ_STR(text.c_str(), jsonfile.c_str());
+  TEST_EQ(registry.FlatBufferToText(buf.data(), sizeof(uoffset_t), &text),
+          false);
+
+  std::vector<uint8_t> invalid_registry_buffer(buf.data(),
+                                               buf.data() + buf.size());
+  flatbuffers::WriteScalar<flatbuffers::uoffset_t>(
+      invalid_registry_buffer.data(),
+      (std::numeric_limits<flatbuffers::uoffset_t>::max)());
+  std::string invalid_registry_text;
+  TEST_EQ(registry.FlatBufferToText(invalid_registry_buffer.data(),
+                                    invalid_registry_buffer.size(),
+                                    &invalid_registry_text),
+          false);
+  TEST_ASSERT(registry.GetLastError().find("invalid FlatBuffer root") !=
+              std::string::npos);
 
   // Generate text for UTF-8 strings without escapes.
   std::string jsonfile_utf8;

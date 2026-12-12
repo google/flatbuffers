@@ -25,6 +25,7 @@
 
 #include "annotated_binary_text_gen.h"
 #include "binary_annotator.h"
+#include "flatbuffers/bounded_flexbuffers.h"
 #include "flatbuffers/code_generator.h"
 #include "flatbuffers/idl.h"
 #include "flatbuffers/util.h"
@@ -45,7 +46,7 @@ void FlatCompiler::ParseFile(
   inc_directories.push_back(local_include_directory.c_str());
   inc_directories.push_back(nullptr);
 
-  if (!parser.Parse(contents.c_str(), &inc_directories[0], filename.c_str())) {
+  if (!parser.Parse(contents, &inc_directories[0], filename)) {
     Error(parser.error_, false, false);
   }
   if (!parser.error_.empty()) {
@@ -115,6 +116,8 @@ const static FlatCOption flatc_options[] = {
     {"", "gen-name-strings", "",
      "Generate type name functions for C++ and Rust."},
     {"", "gen-object-api", "", "Generate an additional object-based API."},
+    {"", "gen-bounded", "",
+     "Generate an additional extent-aware bounded C++ view API."},
     {"", "gen-compare", "", "Generate operator== for object-based API types."},
     {"", "gen-nullable", "",
      "Add Clang _Nullable for C++ pointer. or @Nullable for Java"},
@@ -530,6 +533,8 @@ FlatCOptions FlatCompiler::ParseFromCommandLineArguments(int argc,
         opts.generate_name_strings = true;
       } else if (arg == "--gen-object-api") {
         opts.generate_object_based_api = true;
+      } else if (arg == "--gen-bounded") {
+        opts.cpp_includes.push_back("__flatbuffers_gen_bounded_access__");
       } else if (arg == "--gen-compare") {
         opts.gen_compare = true;
       } else if (arg == "--gen-absl-hash") {
@@ -850,6 +855,8 @@ std::unique_ptr<Parser> FlatCompiler::GenerateCode(const FlatCOptions& options,
     std::string contents;
     if (!flatbuffers::LoadFile(filename.c_str(), true, &contents))
       Error("unable to load file: " + filename);
+    bounded::FlexBufferView bounded_flexbuffer;
+    bool has_bounded_flexbuffer = false;
 
     bool is_binary = static_cast<size_t>(file_it - options.filenames.begin()) >=
                      options.binary_files_from;
@@ -875,8 +882,10 @@ std::unique_ptr<Parser> FlatCompiler::GenerateCode(const FlatCOptions& options,
                 filename +
                 "\" matches the schema, use --raw-binary to read this file"
                 " anyway.");
-        } else if (!flatbuffers::BufferHasIdentifier(
-                       contents.c_str(), parser->file_identifier_.c_str(),
+        } else if (!BufferHasIdentifier(
+                       contents.data(), contents.size(),
+                       span<const char>(parser->file_identifier_.data(),
+                                        parser->file_identifier_.size()),
                        opts.size_prefixed)) {
           Error("binary \"" + filename +
                 "\" does not have expected file_identifier \"" +
@@ -887,7 +896,7 @@ std::unique_ptr<Parser> FlatCompiler::GenerateCode(const FlatCOptions& options,
     } else {
       // Check if file contains 0 bytes.
       if (!opts.use_flexbuffers && !is_binary_schema &&
-          contents.length() != strlen(contents.c_str())) {
+          contents.find('\0') != std::string::npos) {
         Error("input file appears to be binary: " + filename, true);
       }
       if (is_schema || is_binary_schema) {
@@ -905,9 +914,11 @@ std::unique_ptr<Parser> FlatCompiler::GenerateCode(const FlatCOptions& options,
           auto data = reinterpret_cast<const uint8_t*>(contents.c_str());
           auto size = contents.size();
           std::vector<uint8_t> reuse_tracker;
-          if (!flexbuffers::VerifyBuffer(data, size, &reuse_tracker))
+          if (!bounded::FlexBufferView::Create(data, size, bounded_flexbuffer,
+                                               &reuse_tracker)) {
             Error("flexbuffers file failed to verify: " + filename, false);
-          parser->flex_root_ = flexbuffers::GetRoot(data, size);
+          }
+          has_bounded_flexbuffer = true;
         } else {
           parser->flex_builder_.Clear();
           ParseFile(*parser, filename, contents, options.include_directories);
@@ -966,8 +977,18 @@ std::unique_ptr<Parser> FlatCompiler::GenerateCode(const FlatCOptions& options,
       } else {
         flatbuffers::EnsureDirExists(options.output_path);
 
-        // Prefer bfbs generators if present.
-        if (code_generator->SupportsBfbsGeneration()) {
+        // FlexBuffers JSON input retains its original byte extent here. Pass
+        // the verified view directly instead of rendering a raw Reference
+        // whose public representation does not retain that extent.
+        if (has_bounded_flexbuffer &&
+            code_generator->Language() == IDLOptions::kJson) {
+          const char* err = GenTextFile(*parser, options.output_path, filebase,
+                                        bounded_flexbuffer);
+          if (err) {
+            Error("Unable to generate " + code_generator->LanguageName() +
+                  " for " + filebase + " (" + err + ")");
+          }
+        } else if (code_generator->SupportsBfbsGeneration()) {
           CodeGenOptions code_gen_options;
           code_gen_options.output_path = options.output_path;
           code_gen_options.file_saver = options.opts.file_saver;

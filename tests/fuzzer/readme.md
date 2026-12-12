@@ -10,12 +10,13 @@ For details about **libFuzzer** see: https://llvm.org/docs/LibFuzzer.html
 
 To build and run these tests LLVM compiler (with clang frontend) and CMake should be installed before.
 
-The fuzzer section include four tests:
+The fuzzer section includes the following targets:
 - `annotator_fuzzer` checks that inputs given to the flatc --annotate are always parsable;
 - `verifier_fuzzer` checks stability of deserialization engine for `Monster` schema;
 - `parser_fuzzer` checks stability of schema and json parser under various inputs;
 - `scalar_parser` focused on validation of the parser while parse numeric scalars in schema and/or json files;
 - `flexverifier_fuzzer` checks stability of deserialization engine for FlexBuffers only;
+- `bfbs_view_fuzzer` fuzzes extent and semantic validation of BFBS and exercises the bounded BinaryAnnotator path for framed schema-plus-buffer inputs.
 
 ## Build
 ```sh
@@ -31,6 +32,10 @@ Set environment variable `FLATBUFFERS_TEST_LOCALE` to run a fuzzer with a specif
 >FLATBUFFERS_TEST_LOCALE="" ./scalar_parser
 >FLATBUFFERS_TEST_LOCALE="ru_RU.CP1251" ./parser_fuzzer
 ```
+
+## BFBS view fuzzer input
+
+The `bfbs_view_fuzzer` first treats each input as a BFBS schema. It also accepts framed inputs whose first four bytes are a little-endian BFBS length, followed by that many BFBS bytes and then an arbitrary FlatBuffer payload. This format seeds the production BinaryAnnotator constructor that receives both extents.
 
 ## Run fuzzer
 These are examples of running a fuzzer.

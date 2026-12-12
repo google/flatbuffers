@@ -32,7 +32,7 @@ class _GalaxyReader extends fb.TableReader<Galaxy> {
   const _GalaxyReader();
 
   @override
-  Galaxy createObject(fb.BufferContext bc, int offset) => 
+  Galaxy createObject(fb.BufferContext bc, int offset) =>
     Galaxy._(bc, offset);
 }
 
@@ -104,7 +104,7 @@ class _UniverseReader extends fb.TableReader<Universe> {
   const _UniverseReader();
 
   @override
-  Universe createObject(fb.BufferContext bc, int offset) => 
+  Universe createObject(fb.BufferContext bc, int offset) =>
     Universe._(bc, offset);
 }
 

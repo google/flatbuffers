@@ -7,6 +7,24 @@
 #include "greeter.grpc.fb.h"
 #include "greeter_generated.h"
 
+namespace {
+
+bool ReadMessage(const flatbuffers::grpc::Message<HelloReply>& message,
+                 std::string& output) {
+  HelloReplyBoundedView response;
+  flatbuffers::bounded::StringView text;
+  const char* data;
+  size_t size;
+  if (!message.GetBoundedRootView(response) || !response.GetMessage(text) ||
+      !text.GetSpan(data, size)) {
+    return false;
+  }
+  output.assign(data, size);
+  return true;
+}
+
+}  // namespace
+
 class GreeterClient {
  public:
   GreeterClient(std::shared_ptr<grpc::Channel> channel)
@@ -25,8 +43,8 @@ class GreeterClient {
 
     auto status = stub_->SayHello(&context, request_msg, &response_msg);
     if (status.ok()) {
-      const HelloReply* response = response_msg.GetRoot();
-      return response->message()->str();
+      std::string response;
+      return ReadMessage(response_msg, response) ? response : "RPC failed";
     } else {
       std::cerr << status.error_code() << ": " << status.error_message()
                 << std::endl;
@@ -49,8 +67,12 @@ class GreeterClient {
 
     auto stream = stub_->SayManyHellos(&context, request_msg);
     while (stream->Read(&response_msg)) {
-      const HelloReply* response = response_msg.GetRoot();
-      callback(response->message()->str());
+      std::string response;
+      if (!ReadMessage(response_msg, response)) {
+        callback("RPC failed");
+        break;
+      }
+      callback(response);
     }
     auto status = stream->Finish();
     if (!status.ok()) {

@@ -228,7 +228,8 @@ bool Parse(flatbuffers::Parser& parser, const std::string& json,
            std::string* _text) {
   auto done = parser.ParseJson(json.c_str());
   if (done) {
-    TEST_NULL(GenText(parser, parser.builder_.GetBufferPointer(), _text));
+    TEST_NULL(GenText(parser, parser.builder_.GetBufferPointer(),
+                     parser.builder_.GetSize(), _text));
   } else {
     *_text = parser.error_;
   }
@@ -370,9 +371,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       // Compare with print.
       std::string ref_string, def_string;
       FLATBUFFERS_ASSERT(
-          !GenText(parser, parser.builder_.GetBufferPointer(), &ref_string));
+          !GenText(parser, parser.builder_.GetBufferPointer(),
+                   parser.builder_.GetSize(), &ref_string));
       FLATBUFFERS_ASSERT(!GenText(
-          def_parser, def_parser.builder_.GetBufferPointer(), &def_string));
+          def_parser, def_parser.builder_.GetBufferPointer(),
+          def_parser.builder_.GetSize(), &def_string));
       if (ref_string != def_string) {
         TEST_OUTPUT_LINE("Stage 3.2 failed: '%s' != '%s'", def_string.c_str(),
                          ref_string.c_str());

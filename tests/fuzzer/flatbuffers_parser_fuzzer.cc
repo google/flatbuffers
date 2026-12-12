@@ -56,7 +56,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (verifier.VerifyTableStart(buf) && root->VerifyTableStart(verifier)) {
       if (parser.root_struct_def_) {
         std::string json_output;
-        flatbuffers::GenText(parser, buf, &json_output);
+        flatbuffers::GenText(parser, buf, parser.builder_.GetSize(),
+                             &json_output);
       }
     }
   }

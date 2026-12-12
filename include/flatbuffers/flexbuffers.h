@@ -18,9 +18,13 @@
 #define FLATBUFFERS_FLEXBUFFERS_H_
 
 #include <algorithm>
+#include <limits>
 #include <map>
+#include <string>
 // Used to select STL variant.
 #include "flatbuffers/base.h"
+#include "flatbuffers/bounded_access.h"
+#include "flatbuffers/flexbuffers_types.h"
 // We use the basic binary writing functions from the regular FlatBuffers.
 #include "flatbuffers/util.h"
 
@@ -38,103 +42,8 @@ namespace flexbuffers {
 class Reference;
 class Map;
 
-// These are used in the lower 2 bits of a type field to determine the size of
-// the elements (and or size field) of the item pointed to (e.g. vector).
-enum BitWidth {
-  BIT_WIDTH_8 = 0,
-  BIT_WIDTH_16 = 1,
-  BIT_WIDTH_32 = 2,
-  BIT_WIDTH_64 = 3,
-};
-
-// These are used as the upper 6 bits of a type field to indicate the actual
-// type.
-enum Type {
-  FBT_NULL = 0,
-  FBT_INT = 1,
-  FBT_UINT = 2,
-  FBT_FLOAT = 3,
-  // Types above stored inline, types below (except FBT_BOOL) store an offset.
-  FBT_KEY = 4,
-  FBT_STRING = 5,
-  FBT_INDIRECT_INT = 6,
-  FBT_INDIRECT_UINT = 7,
-  FBT_INDIRECT_FLOAT = 8,
-  FBT_MAP = 9,
-  FBT_VECTOR = 10,      // Untyped.
-  FBT_VECTOR_INT = 11,  // Typed any size (stores no type table).
-  FBT_VECTOR_UINT = 12,
-  FBT_VECTOR_FLOAT = 13,
-  FBT_VECTOR_KEY = 14,
-  // DEPRECATED, use FBT_VECTOR or FBT_VECTOR_KEY instead.
-  // Read test.cpp/FlexBuffersDeprecatedTest() for details on why.
-  FBT_VECTOR_STRING_DEPRECATED = 15,
-  FBT_VECTOR_INT2 = 16,  // Typed tuple (no type table, no size field).
-  FBT_VECTOR_UINT2 = 17,
-  FBT_VECTOR_FLOAT2 = 18,
-  FBT_VECTOR_INT3 = 19,  // Typed triple (no type table, no size field).
-  FBT_VECTOR_UINT3 = 20,
-  FBT_VECTOR_FLOAT3 = 21,
-  FBT_VECTOR_INT4 = 22,  // Typed quad (no type table, no size field).
-  FBT_VECTOR_UINT4 = 23,
-  FBT_VECTOR_FLOAT4 = 24,
-  FBT_BLOB = 25,
-  FBT_BOOL = 26,
-  FBT_VECTOR_BOOL =
-      36,  // To Allow the same type of conversion of type to vector type
-
-  FBT_MAX_TYPE = 37
-};
-
-inline bool IsInline(Type t) { return t <= FBT_FLOAT || t == FBT_BOOL; }
-
-inline bool IsTypedVectorElementType(Type t) {
-  return (t >= FBT_INT && t <= FBT_STRING) || t == FBT_BOOL;
-}
-
-inline bool IsTypedVector(Type t) {
-  return (t >= FBT_VECTOR_INT && t <= FBT_VECTOR_STRING_DEPRECATED) ||
-         t == FBT_VECTOR_BOOL;
-}
-
-inline bool IsFixedTypedVector(Type t) {
-  return t >= FBT_VECTOR_INT2 && t <= FBT_VECTOR_FLOAT4;
-}
-
-inline Type ToTypedVector(Type t, size_t fixed_len = 0) {
-  FLATBUFFERS_ASSERT(IsTypedVectorElementType(t));
-  switch (fixed_len) {
-    case 0:
-      return static_cast<Type>(t - FBT_INT + FBT_VECTOR_INT);
-    case 2:
-      return static_cast<Type>(t - FBT_INT + FBT_VECTOR_INT2);
-    case 3:
-      return static_cast<Type>(t - FBT_INT + FBT_VECTOR_INT3);
-    case 4:
-      return static_cast<Type>(t - FBT_INT + FBT_VECTOR_INT4);
-    default:
-      FLATBUFFERS_ASSERT(0);
-      return FBT_NULL;
-  }
-}
-
-inline Type ToTypedVectorElementType(Type t) {
-  FLATBUFFERS_ASSERT(IsTypedVector(t));
-  return static_cast<Type>(t - FBT_VECTOR_INT + FBT_INT);
-}
-
-inline Type ToFixedTypedVectorElementType(Type t, uint8_t* len) {
-  FLATBUFFERS_ASSERT(IsFixedTypedVector(t));
-  auto fixed_type = t - FBT_VECTOR_INT2;
-  *len = static_cast<uint8_t>(fixed_type / 3 +
-                              2);  // 3 types each, starting from length 2.
-  return static_cast<Type>(fixed_type % 3 + FBT_INT);
-}
-
 // TODO: implement proper support for 8/16bit floats, or decide not to
 // support them.
-typedef int16_t half;
-typedef int8_t quarter;
 
 // TODO: can we do this without conditionals using intrinsics or inline asm
 // on some platforms? Given branch prediction the method below should be
@@ -270,8 +179,8 @@ class Blob : public Sized {
       : Sized(data_buf, byte_width) {}
 
   static Blob EmptyBlob() {
-    static const uint8_t empty_blob[] = {0 /*len*/};
-    return Blob(empty_blob + 1, 1);
+    static const uint8_t empty_blob[] = {0 /*len*/, 0 /*empty payload*/};
+    return Blob(&empty_blob[1], 1);
   }
   bool IsTheEmptyBlob() const { return data_ == EmptyBlob().data_; }
   const uint8_t* data() const { return data_; }
@@ -284,8 +193,8 @@ class Vector : public Sized {
   Reference operator[](size_t i) const;
 
   static Vector EmptyVector() {
-    static const uint8_t empty_vector[] = {0 /*len*/};
-    return Vector(empty_vector + 1, 1);
+    static const uint8_t empty_vector[] = {0 /*len*/, 0 /*empty payload*/};
+    return Vector(&empty_vector[1], 1);
   }
   bool IsTheEmptyVector() const { return data_ == EmptyVector().data_; }
 };
@@ -298,8 +207,9 @@ class TypedVector : public Sized {
   Reference operator[](size_t i) const;
 
   static TypedVector EmptyTypedVector() {
-    static const uint8_t empty_typed_vector[] = {0 /*len*/};
-    return TypedVector(empty_typed_vector + 1, 1, FBT_INT);
+    static const uint8_t empty_typed_vector[] = {0 /*len*/,
+                                                 0 /*empty payload*/};
+    return TypedVector(&empty_typed_vector[1], 1, FBT_INT);
   }
   bool IsTheEmptyVector() const {
     return data_ == TypedVector::EmptyTypedVector().data_;
@@ -359,9 +269,10 @@ class Map : public Vector {
 
   static Map EmptyMap() {
     static const uint8_t empty_map[] = {
-        0 /*keys_len*/, 0 /*keys_offset*/, 1 /*keys_width*/, 0 /*len*/
+        0 /*keys_len*/, 0 /*keys_offset*/, 1 /*keys_width*/, 0 /*len*/,
+        0 /*empty payload*/
     };
-    return Map(empty_map + 4, 1);
+    return Map(&empty_map[4], 1);
   }
 
   bool IsTheEmptyMap() const { return data_ == EmptyMap().data_; }
@@ -420,6 +331,9 @@ class Reference {
         type_(static_cast<Type>(packed_type >> 2)) {}
 
   Type GetType() const { return type_; }
+  const uint8_t* GetData() const { return data_; }
+  uint8_t GetParentWidth() const { return parent_width_; }
+  uint8_t GetByteWidth() const { return byte_width_; }
 
   bool IsNull() const { return type_ == FBT_NULL; }
   bool IsBool() const { return type_ == FBT_BOOL; }
@@ -471,8 +385,11 @@ class Reference {
           return static_cast<int64_t>(ReadDouble(Indirect(), byte_width_));
         case FBT_NULL:
           return 0;
-        case FBT_STRING:
-          return flatbuffers::StringToInt(AsString().c_str());
+        case FBT_STRING: {
+          const auto string = AsString();
+          return flatbuffers::StringToInt(
+              flatbuffers::span<const char>(string.c_str(), string.length()));
+        }
         case FBT_VECTOR:
           return static_cast<int64_t>(AsVector().size());
         case FBT_BOOL:
@@ -507,8 +424,11 @@ class Reference {
           return static_cast<uint64_t>(ReadDouble(Indirect(), byte_width_));
         case FBT_NULL:
           return 0;
-        case FBT_STRING:
-          return flatbuffers::StringToUInt(AsString().c_str());
+        case FBT_STRING: {
+          const auto string = AsString();
+          return flatbuffers::StringToUInt(
+              flatbuffers::span<const char>(string.c_str(), string.length()));
+        }
         case FBT_VECTOR:
           return static_cast<uint64_t>(AsVector().size());
         case FBT_BOOL:
@@ -542,8 +462,11 @@ class Reference {
         case FBT_NULL:
           return 0.0;
         case FBT_STRING: {
+          const auto string = AsString();
           double d;
-          flatbuffers::StringToNumber(AsString().c_str(), &d);
+          flatbuffers::StringToNumberCString(
+              flatbuffers::span<const char>(string.c_str(), string.length()),
+              &d);
           return d;
         }
         case FBT_VECTOR:
@@ -762,7 +685,8 @@ class Reference {
   }
 
   bool MutateBool(bool b) {
-    return type_ == FBT_BOOL && Mutate(data_, b, parent_width_, BIT_WIDTH_8);
+    return type_ == FBT_BOOL &&
+           Mutate(data_, static_cast<uint64_t>(b), parent_width_, BIT_WIDTH_8);
   }
 
   bool MutateUInt(uint64_t u) {
@@ -823,13 +747,12 @@ class Reference {
   template <typename T>
   bool Mutate(const uint8_t* dest, T t, size_t byte_width,
               BitWidth value_width) {
-    auto fits = static_cast<size_t>(static_cast<size_t>(1U) << value_width) <=
-                byte_width;
-    if (fits) {
-      t = flatbuffers::EndianScalar(t);
-      memcpy(const_cast<uint8_t*>(dest), &t, byte_width);
-    }
-    return fits;
+    const auto fits = static_cast<size_t>(static_cast<size_t>(1U)
+                                          << value_width) <= byte_width;
+    if (!fits || byte_width > sizeof(T)) return false;
+    t = flatbuffers::EndianScalar(t);
+    memcpy(const_cast<uint8_t*>(dest), &t, byte_width);
+    return true;
   }
 
   template <typename T>
@@ -974,30 +897,35 @@ int KeyCompare(const void* key, const void* elem) {
 
 inline Reference Map::operator[](const char* key) const {
   auto keys = Keys();
-  // We can't pass keys.byte_width_ to the comparison function, so we have
-  // to pick the right one ahead of time.
-  int (*comp)(const void*, const void*) = nullptr;
+  // Preserve the prior rejection of unsupported serialized key widths.
   switch (keys.byte_width_) {
     case 1:
-      comp = KeyCompare<uint8_t>;
-      break;
     case 2:
-      comp = KeyCompare<uint16_t>;
-      break;
     case 4:
-      comp = KeyCompare<uint32_t>;
-      break;
     case 8:
-      comp = KeyCompare<uint64_t>;
       break;
     default:
       FLATBUFFERS_ASSERT(false);
       return Reference();
   }
-  auto res = std::bsearch(key, keys.data_, keys.size(), keys.byte_width_, comp);
-  if (!res) return Reference(nullptr, 1, NullPackedType());
-  auto i = (reinterpret_cast<uint8_t*>(res) - keys.data_) / keys.byte_width_;
-  return (*static_cast<const Vector*>(this))[i];
+
+  // FlexBuffers stores map keys in sorted order. Search by key-vector index so
+  // lookup stays within the declared count. As with every accessor, untrusted
+  // serialized buffers must be verified before reading their contents.
+  size_t first = 0;
+  size_t last = keys.size();
+  while (first < last) {
+    const size_t middle = first + (last - first) / 2;
+    const int comparison = strcmp(key, keys[middle].AsKey());
+    if (comparison < 0) {
+      last = middle;
+    } else if (comparison > 0) {
+      first = middle + 1;
+    } else {
+      return (*static_cast<const Vector*>(this))[middle];
+    }
+  }
+  return Reference(nullptr, 1, NullPackedType());
 }
 
 inline Reference Map::operator[](const std::string& key) const {
@@ -1007,11 +935,17 @@ inline Reference Map::operator[](const std::string& key) const {
 inline Reference GetRoot(const uint8_t* buffer, size_t size) {
   // See Finish() below for the serialization counterpart of this.
   // The root starts at the end of the buffer, so we parse backwards from there.
-  auto end = buffer + size;
-  auto byte_width = *--end;
-  auto packed_type = *--end;
-  end -= byte_width;  // The root data item.
-  return Reference(end, byte_width, packed_type);
+  if (size < 2) return Reference();
+  const flatbuffers::bounded::BufferView bytes(buffer, size);
+  uint16_t trailer;
+  if (!bytes.ReadFromEnd(trailer)) return Reference();
+  const auto packed_type = static_cast<uint8_t>(trailer & 0xff);
+  const auto byte_width = static_cast<uint8_t>(trailer >> 8);
+  if (byte_width > size - 2) return Reference();
+  const auto root_offset = size - 2 - byte_width;
+  const uint8_t* root_data;
+  if (!bytes.GetSpan(root_offset, byte_width, root_data)) return Reference();
+  return Reference(root_data, byte_width, packed_type);
 }
 
 inline Reference GetRoot(const std::vector<uint8_t>& buffer) {
@@ -1149,8 +1083,17 @@ class Builder FLATBUFFERS_FINAL_CLASS {
 
   size_t Key(const char* str, size_t len) {
     auto sloc = buf_.size();
-    WriteBytes(str, len + 1);
+    WriteBytesWithTrailing(str, len, 1);
     if (flags_ & BUILDER_FLAG_SHARE_KEYS) {
+      const flatbuffers::bounded::BufferView bytes(buf_.data(), buf_.size());
+      uint8_t terminator;
+      const bool has_terminator =
+          sloc < bytes.size() && len < bytes.size() - sloc &&
+          bytes.GetByte(sloc + len, terminator) && terminator == 0;
+      if (!has_terminator) {
+        FLATBUFFERS_ASSERT(false);
+        return 0;
+      }
       auto it = key_pool.find(sloc);
       if (it != key_pool.end()) {
         // Already in the buffer. Remove key we just serialized, and use
@@ -1250,6 +1193,10 @@ class Builder FLATBUFFERS_FINAL_CLASS {
   // TODO(wvo): allow this to specify an alignment greater than the natural
   // alignment.
   size_t EndVector(size_t start, bool typed, bool fixed) {
+    if (start > stack_.size()) {
+      FLATBUFFERS_ASSERT(false);
+      return 0;
+    }
     auto vec = CreateVector(start, stack_.size() - start, 1, typed, fixed);
     // Remove temp elements and return vector.
     stack_.resize(start);
@@ -1259,6 +1206,11 @@ class Builder FLATBUFFERS_FINAL_CLASS {
 
   size_t EndMap(size_t start) {
     // We should have interleaved keys and values on the stack.
+    const size_t stack_size = stack_.size();
+    if (start > stack_size || ((stack_size - start) & 1U)) {
+      FLATBUFFERS_ASSERT(false);
+      return 0;
+    }
     auto len = MapElementCount(start);
     // Make sure keys are all strings:
     for (auto key = start; key < stack_.size(); key += 2) {
@@ -1279,24 +1231,64 @@ class Builder FLATBUFFERS_FINAL_CLASS {
     // step automatically when appliccable, and encourage people to write in
     // sorted fashion.
     // std::sort is typically already a lot faster on sorted data though.
-    auto dict = reinterpret_cast<TwoValue*>(stack_.data() + start);
-    std::sort(dict, dict + len,
-              [&](const TwoValue& a, const TwoValue& b) -> bool {
-                auto as = reinterpret_cast<const char*>(buf_.data() + a.key.u_);
-                auto bs = reinterpret_cast<const char*>(buf_.data() + b.key.u_);
-                auto comp = strcmp(as, bs);
-                // We want to disallow duplicate keys, since this results in a
-                // map where values cannot be found.
-                // But we can't assert here (since we don't want to fail on
-                // random JSON input) or have an error mechanism.
-                // Instead, we set has_duplicate_keys_ in the builder to
-                // signal this.
-                // TODO: Have to check for pointer equality, as some sort
-                // implementation apparently call this function with the same
-                // element?? Why?
-                if (!comp && &a != &b) has_duplicate_keys_ = true;
-                return comp < 0;
-              });
+    bool keys_are_terminated = true;
+    for (size_t key_index = start; key_index < stack_size; key_index += 2) {
+      const size_t key_offset = static_cast<size_t>(stack_[key_index].u_);
+      if (key_offset >= buf_.size()) {
+        FLATBUFFERS_ASSERT(false);
+        keys_are_terminated = false;
+        break;
+      }
+      auto byte = std::next(buf_.cbegin(), key_offset);
+      const auto buffer_end = buf_.cend();
+      while (byte != buffer_end && *byte) ++byte;
+      if (byte == buffer_end) {
+        FLATBUFFERS_ASSERT(false);
+        keys_are_terminated = false;
+        break;
+      }
+    }
+    if (len > 1) {
+      auto dict = reinterpret_cast<TwoValue*>(std::next(stack_.data(), start));
+      const auto dict_end = std::next(dict, len);
+      std::sort(
+          dict, dict_end, [&](const TwoValue& a, const TwoValue& b) -> bool {
+            if (!keys_are_terminated) return false;
+            auto a_byte =
+                std::next(buf_.cbegin(), static_cast<size_t>(a.key.u_));
+            auto b_byte =
+                std::next(buf_.cbegin(), static_cast<size_t>(b.key.u_));
+            const auto buffer_end = buf_.cend();
+            int comp = 0;
+            while (a_byte != buffer_end && b_byte != buffer_end) {
+              const uint8_t a_value = *a_byte;
+              const uint8_t b_value = *b_byte;
+              if (a_value != b_value) {
+                comp = a_value < b_value ? -1 : 1;
+                break;
+              }
+              if (a_value == 0) break;
+              ++a_byte;
+              ++b_byte;
+            }
+            if (comp == 0 && a_byte == buffer_end && b_byte != buffer_end) {
+              comp = -1;
+            } else if (comp == 0 && b_byte == buffer_end &&
+                       a_byte != buffer_end) {
+              comp = 1;
+            }
+            // We want to disallow duplicate keys, since this results in
+            // a map where values cannot be found.
+            // But we can't assert here (since we don't want to fail on
+            // random JSON input) or have an error mechanism. Instead, we
+            // set has_duplicate_keys_ in the builder to signal this.
+            // TODO: Have to check for pointer equality, as some sort
+            // implementation apparently call this function with the same
+            // element?? Why?
+            if (!comp && &a != &b) has_duplicate_keys_ = true;
+            return comp < 0;
+          });
+    }
     // First create a vector out of all keys.
     // TODO(wvo): if kBuilderFlagShareKeyVectors is true, see if we can share
     // the first vector.
@@ -1339,12 +1331,24 @@ class Builder FLATBUFFERS_FINAL_CLASS {
 
   template <typename T>
   void Vector(const T* elems, size_t len) {
+    const flatbuffers::bounded::ArrayView<const T> input(elems, len);
+    if (!input.IsValid()) {
+      FLATBUFFERS_ASSERT(false);
+      return;
+    }
     if (flatbuffers::is_scalar<T>::value) {
       // This path should be a lot quicker and use less space.
       ScalarVector(elems, len, false);
     } else {
       auto start = StartVector();
-      for (size_t i = 0; i < len; i++) Add(elems[i]);
+      for (size_t i = 0; i < len; i++) {
+        const T* element;
+        if (!input.Get(i, element)) {
+          FLATBUFFERS_ASSERT(false);
+          return;
+        }
+        Add(*element);
+      }
       EndVector(start, false, false);
     }
   }
@@ -1432,6 +1436,10 @@ class Builder FLATBUFFERS_FINAL_CLASS {
   }
 
   size_t MapElementCount(size_t start) {
+    if (start > stack_.size()) {
+      FLATBUFFERS_ASSERT(false);
+      return 0;
+    }
     // Make sure it is an even number:
     auto len = stack_.size() - start;
     FLATBUFFERS_ASSERT(!(len & 1));
@@ -1541,8 +1549,18 @@ class Builder FLATBUFFERS_FINAL_CLASS {
   }
 
   void WriteBytes(const void* val, size_t size) {
-    buf_.insert(buf_.end(), reinterpret_cast<const uint8_t*>(val),
-                reinterpret_cast<const uint8_t*>(val) + size);
+    WriteBytesWithTrailing(val, size, 0);
+  }
+
+  // Append exactly size input bytes. Vector resize value-initializes the
+  // trailing bytes, which are used for FlexBuffers string terminators.
+  void WriteBytesWithTrailing(const void* val, size_t size, size_t trailing) {
+    const auto offset = buf_.size();
+    buf_.resize(offset + size + trailing);
+    if (size) {
+      std::copy_n(reinterpret_cast<const uint8_t*>(val), size,
+                  buf_.begin() + offset);
+    }
   }
 
   template <typename T>
@@ -1710,7 +1728,7 @@ class Builder FLATBUFFERS_FINAL_CLASS {
     auto byte_width = Align(alignment);
     Write<uint64_t>(len, byte_width);
     auto sloc = buf_.size();
-    WriteBytes(data, len + trailing);
+    WriteBytesWithTrailing(data, len, trailing);
     stack_.push_back(Value(static_cast<uint64_t>(sloc), type, alignment));
     return sloc;
   }
@@ -1726,10 +1744,22 @@ class Builder FLATBUFFERS_FINAL_CLASS {
     // TODO: instead of asserting, could write vector with larger elements
     // instead, though that would be wasteful.
     FLATBUFFERS_ASSERT(WidthU(len) <= bit_width);
+    const flatbuffers::bounded::ArrayView<const T> input(elems, len);
+    if (!input.IsValid()) {
+      FLATBUFFERS_ASSERT(false);
+      return 0;
+    }
     Align(bit_width);
     if (!fixed) Write<uint64_t>(len, byte_width);
     auto vloc = buf_.size();
-    for (size_t i = 0; i < len; i++) Write(elems[i], byte_width);
+    for (size_t i = 0; i < len; i++) {
+      const T* element;
+      if (!input.Get(i, element)) {
+        FLATBUFFERS_ASSERT(false);
+        return 0;
+      }
+      Write(*element, byte_width);
+    }
     stack_.push_back(Value(static_cast<uint64_t>(vloc),
                            ToTypedVector(vector_type, fixed ? len : 0),
                            bit_width));
@@ -1811,9 +1841,27 @@ class Builder FLATBUFFERS_FINAL_CLASS {
   struct KeyOffsetCompare {
     explicit KeyOffsetCompare(const std::vector<uint8_t>& buf) : buf_(&buf) {}
     bool operator()(size_t a, size_t b) const {
-      auto stra = reinterpret_cast<const char*>(buf_->data() + a);
-      auto strb = reinterpret_cast<const char*>(buf_->data() + b);
-      return strcmp(stra, strb) < 0;
+      const bool a_is_valid = a < buf_->size();
+      const bool b_is_valid = b < buf_->size();
+      if (!a_is_valid || !b_is_valid) {
+        FLATBUFFERS_ASSERT(a_is_valid && b_is_valid);
+        if (a_is_valid != b_is_valid) return !a_is_valid;
+        return a < b;
+      }
+      auto a_byte = std::next(buf_->cbegin(), static_cast<ptrdiff_t>(a));
+      auto b_byte = std::next(buf_->cbegin(), static_cast<ptrdiff_t>(b));
+      const auto bytes_end = buf_->cend();
+      // Builder keys are NUL terminated. Treat a missing terminator as the
+      // end of the owned buffer so malformed internal state cannot read past
+      // its extent; valid-key ordering remains strcmp-compatible.
+      for (;;) {
+        const uint8_t a_value = a_byte == bytes_end ? 0 : *a_byte;
+        const uint8_t b_value = b_byte == bytes_end ? 0 : *b_byte;
+        if (a_value != b_value) return a_value < b_value;
+        if (a_value == 0) return false;
+        ++a_byte;
+        ++b_byte;
+      }
     }
     const std::vector<uint8_t>* buf_;
   };
@@ -1823,10 +1871,31 @@ class Builder FLATBUFFERS_FINAL_CLASS {
     explicit StringOffsetCompare(const std::vector<uint8_t>& buf)
         : buf_(&buf) {}
     bool operator()(const StringOffset& a, const StringOffset& b) const {
-      auto stra = buf_->data() + a.first;
-      auto strb = buf_->data() + b.first;
-      auto cr = memcmp(stra, strb, (std::min)(a.second, b.second) + 1);
-      return cr < 0 || (cr == 0 && a.second < b.second);
+      const flatbuffers::bounded::BufferView bytes(buf_->data(), buf_->size());
+      const auto in_range = [&bytes](const StringOffset& value) {
+        return value.first < bytes.size() &&
+               value.second < bytes.size() - value.first;
+      };
+      const bool a_is_valid = in_range(a);
+      const bool b_is_valid = in_range(b);
+      if (!a_is_valid || !b_is_valid) {
+        FLATBUFFERS_ASSERT(a_is_valid && b_is_valid);
+        if (a_is_valid != b_is_valid) return !a_is_valid;
+        return a < b;
+      }
+      const auto common_size = (std::min)(a.second, b.second) + 1;
+      const uint8_t* stra_bytes = nullptr;
+      const uint8_t* strb_bytes = nullptr;
+      if (!bytes.GetSpan(a.first, common_size, stra_bytes) ||
+          !bytes.GetSpan(b.first, common_size, strb_bytes)) {
+        FLATBUFFERS_ASSERT(false);
+        return a < b;
+      }
+      const auto* stra = reinterpret_cast<const char*>(stra_bytes);
+      const auto* strb = reinterpret_cast<const char*>(strb_bytes);
+      const auto comparison =
+          std::char_traits<char>::compare(stra, strb, common_size);
+      return comparison < 0 || (comparison == 0 && a.second < b.second);
     }
     const std::vector<uint8_t>* buf_;
   };
@@ -1885,150 +1954,200 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
     return Check(elem_len <= elem);
   }
 
-  bool VerifyFromPointer(const uint8_t* p, size_t len) {
-    auto o = static_cast<size_t>(p - buf_);
-    return VerifyFrom(o, len);
-  }
-  bool VerifyBeforePointer(const uint8_t* p, size_t len) {
-    auto o = static_cast<size_t>(p - buf_);
-    return VerifyBefore(o, len);
-  }
-
   bool VerifyByteWidth(size_t width) {
     return Check(width == 1 || width == 2 || width == 4 || width == 8);
   }
 
   bool VerifyType(int type) { return Check(type >= 0 && type < FBT_MAX_TYPE); }
 
-  bool VerifyOffset(uint64_t off, const uint8_t* p) {
+  bool VerifyOffset(uint64_t off, size_t offset) {
     return Check(off <= static_cast<uint64_t>(size_)) &&
-           off <= static_cast<uint64_t>(p - buf_);
+           off <= static_cast<uint64_t>(offset);
   }
 
-  bool VerifyAlignment(const uint8_t* p, size_t size) const {
-    auto o = static_cast<size_t>(p - buf_);
-    return Check((o & (size - 1)) == 0 || !check_alignment_);
+  bool VerifyAlignment(size_t offset, size_t alignment) const {
+    return Check((offset & (alignment - 1)) == 0 || !check_alignment_);
   }
 
-// Macro, since we want to escape from parent function & use lazy args.
-#define FLEX_CHECK_VERIFIED(P, PACKED_TYPE)                     \
+  // Macro, since we want to escape from parent function & use lazy args.
+#define FLEX_CHECK_VERIFIED(OFFSET, PACKED_TYPE)                \
   if (reuse_tracker_) {                                         \
+    const size_t reuse_offset = OFFSET;                         \
     auto packed_type = PACKED_TYPE;                             \
-    auto existing = (*reuse_tracker_)[P - buf_];                \
+    auto& existing = reuse_tracker_->at(reuse_offset);          \
     if (existing == packed_type) return true;                   \
     /* Fail verification if already set with different type! */ \
     if (!Check(existing == 0)) return false;                    \
-    (*reuse_tracker_)[P - buf_] = packed_type;                  \
+    existing = packed_type;                                     \
   }
 
-  bool VerifyVector(Reference r, const uint8_t* p, Type elem_type) {
+  bool VerifyVector(Reference r, size_t p_offset, Type elem_type,
+                    size_t* verified_num_elems = nullptr) {
     // Any kind of nesting goes thru this function, so guard against that
     // here, both with simple nesting checks, and the reuse tracker if on.
     depth_++;
     num_vectors_++;
     if (!Check(depth_ <= max_depth_ && num_vectors_ <= max_vectors_))
       return false;
-    auto size_byte_width = r.byte_width_;
-    if (!VerifyBeforePointer(p, size_byte_width)) return false;
-    FLEX_CHECK_VERIFIED(p - size_byte_width,
+    const auto size_byte_width = r.byte_width_;
+    if (!VerifyBefore(p_offset, size_byte_width)) return false;
+    const size_t length_offset = p_offset - size_byte_width;
+    // p_offset was derived from a verified reference and VerifyBefore proves
+    // this prefix ends exactly at p_offset.
+    const uint8_t* length_data =
+        std::next(buf_, static_cast<ptrdiff_t>(length_offset));
+    uint64_t encoded_num_elems =
+        ReadUInt64(length_data, static_cast<uint8_t>(size_byte_width));
+    if (!Check(encoded_num_elems <=
+               static_cast<uint64_t>((std::numeric_limits<size_t>::max)()))) {
+      return false;
+    }
+    FLEX_CHECK_VERIFIED(length_offset,
                         PackedType(Builder::WidthB(size_byte_width), r.type_));
-    auto sized = Sized(p, size_byte_width);
-    auto num_elems = sized.size();
-    auto elem_byte_width = r.type_ == FBT_STRING || r.type_ == FBT_BLOB
-                               ? uint8_t(1)
-                               : r.byte_width_;
-    auto max_elems = SIZE_MAX / elem_byte_width;
+    const auto num_elems = static_cast<size_t>(encoded_num_elems);
+    const auto elem_byte_width = r.type_ == FBT_STRING || r.type_ == FBT_BLOB
+                                     ? uint8_t(1)
+                                     : r.byte_width_;
+    const auto max_elems = SIZE_MAX / elem_byte_width;
     if (!Check(num_elems < max_elems))
       return false;  // Protect against byte_size overflowing.
-    auto byte_size = num_elems * elem_byte_width;
-    if (!VerifyFromPointer(p, byte_size)) return false;
+    const auto byte_size = num_elems * elem_byte_width;
+    if (!VerifyFrom(p_offset, byte_size)) return false;
+    const uint8_t* elements = std::next(buf_, static_cast<ptrdiff_t>(p_offset));
     if (elem_type == FBT_NULL) {
       // Verify type bytes after the vector.
-      if (!VerifyFromPointer(p + byte_size, num_elems)) return false;
-      auto v = Vector(p, size_byte_width);
-      for (size_t i = 0; i < num_elems; i++)
-        if (!VerifyRef(v[i])) return false;
+      const size_t type_offset = p_offset + byte_size;
+      if (!VerifyFrom(type_offset, num_elems)) return false;
+      const uint8_t* type_data =
+          std::next(buf_, static_cast<ptrdiff_t>(type_offset));
+      for (size_t i = 0; i < num_elems; i++) {
+        const size_t element_delta = i * elem_byte_width;
+        const size_t elem_offset = p_offset + element_delta;
+        const auto packed_type = *std::next(type_data, i);
+        const auto* element_data =
+            std::next(elements, static_cast<ptrdiff_t>(element_delta));
+        if (!VerifyRef(Reference(element_data, elem_byte_width, packed_type),
+                       elem_offset)) {
+          return false;
+        }
+      }
     } else if (elem_type == FBT_KEY) {
-      auto v = TypedVector(p, elem_byte_width, FBT_KEY);
-      for (size_t i = 0; i < num_elems; i++)
-        if (!VerifyRef(v[i])) return false;
+      for (size_t i = 0; i < num_elems; i++) {
+        const size_t element_delta = i * elem_byte_width;
+        const size_t elem_offset = p_offset + element_delta;
+        const auto* element_data =
+            std::next(elements, static_cast<ptrdiff_t>(element_delta));
+        if (!VerifyRef(Reference(element_data, elem_byte_width, 1, FBT_KEY),
+                       elem_offset)) {
+          return false;
+        }
+      }
     } else {
       FLATBUFFERS_ASSERT(IsInline(elem_type));
     }
+    if (verified_num_elems) *verified_num_elems = num_elems;
     depth_--;
     return true;
   }
 
-  bool VerifyKeys(const uint8_t* p, uint8_t byte_width) {
+  bool VerifyKeys(size_t p_offset, uint8_t byte_width) {
     // The vector part of the map has already been verified.
     const size_t num_prefixed_fields = 3;
-    if (!VerifyBeforePointer(p, byte_width * num_prefixed_fields)) return false;
-    p -= byte_width * num_prefixed_fields;
-    auto off = ReadUInt64(p, byte_width);
-    if (!VerifyOffset(off, p)) return false;
-    auto key_byte_with =
-        static_cast<uint8_t>(ReadUInt64(p + byte_width, byte_width));
-    if (!VerifyByteWidth(key_byte_with)) return false;
-    return VerifyVector(Reference(p, byte_width, key_byte_with, FBT_VECTOR_KEY),
-                        p - off, FBT_KEY);
+    const size_t prefix_size = byte_width * num_prefixed_fields;
+    if (!VerifyBefore(p_offset, prefix_size)) return false;
+    const size_t keys_offset = p_offset - prefix_size;
+    // p_offset is a verified map target and VerifyBefore proves the prefix
+    // ends at that target.
+    const uint8_t* prefix_data =
+        std::next(buf_, static_cast<ptrdiff_t>(keys_offset));
+    const uint8_t* key_width_data =
+        std::next(prefix_data, static_cast<ptrdiff_t>(byte_width));
+    const uint64_t encoded_offset = ReadUInt64(prefix_data, byte_width);
+    const uint64_t encoded_key_byte_width =
+        ReadUInt64(key_width_data, byte_width);
+    if (!VerifyOffset(encoded_offset, keys_offset) ||
+        !Check(encoded_key_byte_width <=
+               (std::numeric_limits<uint8_t>::max)())) {
+      return false;
+    }
+    const auto key_byte_width = static_cast<uint8_t>(encoded_key_byte_width);
+    if (!VerifyByteWidth(key_byte_width)) return false;
+    const size_t key_vector_offset =
+        keys_offset - static_cast<size_t>(encoded_offset);
+    return VerifyVector(
+        Reference(prefix_data, byte_width, key_byte_width, FBT_VECTOR_KEY),
+        key_vector_offset, FBT_KEY);
   }
 
-  bool VerifyKey(const uint8_t* p) {
-    FLEX_CHECK_VERIFIED(p, PackedType(BIT_WIDTH_8, FBT_KEY));
-    while (p < buf_ + size_)
-      if (!*p++) return true;
-    return false;
+  bool VerifyKey(size_t offset) {
+    if (offset >= size_) return false;
+    FLEX_CHECK_VERIFIED(offset, PackedType(BIT_WIDTH_8, FBT_KEY));
+    const uint8_t* key_data = std::next(buf_, static_cast<ptrdiff_t>(offset));
+    const uint8_t* key_end =
+        std::next(key_data, static_cast<ptrdiff_t>(size_ - offset));
+    return std::find(key_data, key_end, uint8_t(0)) != key_end;
   }
 
 #undef FLEX_CHECK_VERIFIED
 
-  bool VerifyTerminator(const String& s) {
-    return VerifyFromPointer(reinterpret_cast<const uint8_t*>(s.c_str()),
-                             s.size() + 1);
+  bool VerifyTerminator(size_t offset, size_t byte_width, size_t string_size) {
+    if (!VerifyBefore(offset, byte_width) ||
+        string_size == (std::numeric_limits<size_t>::max)() ||
+        !VerifyFrom(offset, string_size + 1)) {
+      return false;
+    }
+    // Verify the terminator byte is within the buffer. FlexBuffers pooling
+    // may leave a nonzero byte immediately after a string's logical extent.
+    return true;
   }
 
-  bool VerifyRef(Reference r) {
-    // r.parent_width_ and r.data_ already verified.
-    if (!VerifyByteWidth(r.byte_width_) || !VerifyType(r.type_)) {
+  bool VerifyRef(Reference r, size_t data_offset) {
+    if (!VerifyByteWidth(r.parent_width_) || !VerifyByteWidth(r.byte_width_) ||
+        !VerifyType(r.type_)) {
       return false;
     }
     if (IsInline(r.type_)) {
       // Inline scalars, don't require further verification.
-      return true;
+      return VerifyFrom(data_offset, r.parent_width_);
     }
-    // All remaining types are an offset.
-    auto off = ReadUInt64(r.data_, r.parent_width_);
-    if (!VerifyOffset(off, r.data_)) return false;
-    auto p = r.Indirect();
-    if (!VerifyAlignment(p, r.byte_width_)) return false;
+    // Reference data pointers are derived from the root span or a vector span
+    // whose complete extent was validated before traversal.
+    if (!VerifyFrom(data_offset, r.parent_width_)) return false;
+    const uint64_t off = ReadUInt64(r.data_, r.parent_width_);
+    if (!VerifyOffset(off, data_offset)) return false;
+    const size_t p_offset = data_offset - static_cast<size_t>(off);
+    if (!VerifyAlignment(p_offset, r.byte_width_)) return false;
     switch (r.type_) {
       case FBT_INDIRECT_INT:
       case FBT_INDIRECT_UINT:
       case FBT_INDIRECT_FLOAT:
-        return VerifyFromPointer(p, r.byte_width_);
+        return VerifyFrom(p_offset, r.byte_width_);
       case FBT_KEY:
-        return VerifyKey(p);
+        return VerifyKey(p_offset);
       case FBT_MAP:
-        return VerifyVector(r, p, FBT_NULL) && VerifyKeys(p, r.byte_width_);
+        return VerifyVector(r, p_offset, FBT_NULL) &&
+               VerifyKeys(p_offset, r.byte_width_);
       case FBT_VECTOR:
-        return VerifyVector(r, p, FBT_NULL);
+        return VerifyVector(r, p_offset, FBT_NULL);
       case FBT_VECTOR_INT:
-        return VerifyVector(r, p, FBT_INT);
+        return VerifyVector(r, p_offset, FBT_INT);
       case FBT_VECTOR_BOOL:
       case FBT_VECTOR_UINT:
-        return VerifyVector(r, p, FBT_UINT);
+        return VerifyVector(r, p_offset, FBT_UINT);
       case FBT_VECTOR_FLOAT:
-        return VerifyVector(r, p, FBT_FLOAT);
+        return VerifyVector(r, p_offset, FBT_FLOAT);
       case FBT_VECTOR_KEY:
-        return VerifyVector(r, p, FBT_KEY);
+        return VerifyVector(r, p_offset, FBT_KEY);
       case FBT_VECTOR_STRING_DEPRECATED:
         // Use of FBT_KEY here intentional, see elsewhere.
-        return VerifyVector(r, p, FBT_KEY);
+        return VerifyVector(r, p_offset, FBT_KEY);
       case FBT_BLOB:
-        return VerifyVector(r, p, FBT_UINT);
-      case FBT_STRING:
-        return VerifyVector(r, p, FBT_UINT) &&
-               VerifyTerminator(String(p, r.byte_width_));
+        return VerifyVector(r, p_offset, FBT_UINT);
+      case FBT_STRING: {
+        size_t string_size = 0;
+        return VerifyVector(r, p_offset, FBT_UINT, &string_size) &&
+               VerifyTerminator(p_offset, r.byte_width_, string_size);
+      }
       case FBT_VECTOR_INT2:
       case FBT_VECTOR_UINT2:
       case FBT_VECTOR_FLOAT2:
@@ -2039,9 +2158,9 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
       case FBT_VECTOR_UINT4:
       case FBT_VECTOR_FLOAT4: {
         uint8_t len = 0;
-        auto vtype = ToFixedTypedVectorElementType(r.type_, &len);
+        const auto vtype = ToFixedTypedVectorElementType(r.type_, &len);
         if (!VerifyType(vtype)) return false;
-        return VerifyFromPointer(p, static_cast<size_t>(r.byte_width_) * len);
+        return VerifyFrom(p_offset, static_cast<size_t>(r.byte_width_) * len);
       }
       default:
         return false;
@@ -2050,12 +2169,27 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
 
  public:
   bool VerifyBuffer() {
-    if (!Check(size_ >= 3)) return false;
-    auto end = buf_ + size_;
-    auto byte_width = *--end;
-    auto packed_type = *--end;
-    return VerifyByteWidth(byte_width) && Check(end - buf_ >= byte_width) &&
-           VerifyRef(Reference(end - byte_width, byte_width, packed_type));
+    if (!Check(buf_ != nullptr && size_ >= 3 &&
+               size_ <= static_cast<size_t>(
+                            (std::numeric_limits<ptrdiff_t>::max)()))) {
+      return false;
+    }
+    const flatbuffers::bounded::BufferView bytes(buf_, size_);
+    uint8_t byte_width = 0;
+    uint8_t packed_type = 0;
+    if (!bytes.GetByte(size_ - 1, byte_width) ||
+        !bytes.GetByte(size_ - 2, packed_type)) {
+      return Check(false);
+    }
+    if (!VerifyByteWidth(byte_width) || !Check(byte_width <= size_ - 2))
+      return false;
+    const auto root_offset = size_ - 2 - byte_width;
+    const uint8_t* root_data = nullptr;
+    if (!bytes.GetSpan(root_offset, byte_width, root_data)) {
+      return Check(false);
+    }
+    return VerifyRef(Reference(root_data, byte_width, packed_type),
+                     root_offset);
   }
 
  private:

@@ -80,14 +80,18 @@ class LuaBfbsGenerator : public BaseBfbsGenerator {
         flatc_version_(flatc_version),
         namer_(LuaDefaultConfig(), LuaKeywords()) {}
 
-  Status GenerateFromSchema(const r::Schema* schema,
-                            const CodeGenOptions& options)
+  Status GenerateFromBfbsView(const BfbsView& schema_view,
+                              const CodeGenOptions& options)
       FLATBUFFERS_OVERRIDE {
     options_ = options;
-    if (!GenerateEnums(schema->enums())) {
-      return ERROR;
+    std::string file_ident;
+    if (!schema_view.GetSchemaStringField(r::Schema::VT_FILE_IDENT,
+                                          file_ident)) {
+      return FAILED_VERIFICATION;
     }
-    if (!GenerateObjects(schema->objects(), schema->root_table())) {
+    const r::Object* root_table = nullptr;
+    if (!GetSchemaRootTable(root_table) || !GenerateEnums() ||
+        !GenerateObjects(root_table, file_ident)) {
       return ERROR;
     }
     return OK;
@@ -140,384 +144,435 @@ class LuaBfbsGenerator : public BaseBfbsGenerator {
   }
 
  protected:
-  bool GenerateEnums(
-      const flatbuffers::Vector<flatbuffers::Offset<r::Enum>>* enums) {
-    ForAllEnums(enums, [&](const r::Enum* enum_def) {
-      std::string code;
+  bool GenerateEnums() {
+    if (!ForAllSchemaEnums([&](const r::Enum* enum_def) {
+          std::string code;
 
-      StartCodeBlock(enum_def);
+          StartCodeBlock(enum_def);
 
-      std::string ns;
-      const std::string enum_name =
-          namer_.Type(namer_.Denamespace(enum_def, ns));
+          std::string ns;
+          const std::string enum_name =
+              namer_.Type(namer_.Denamespace(ReadSchemaEnumName(enum_def), ns));
 
-      GenerateDocumentation(enum_def->documentation(), "", code);
-      code += "local " + enum_name + " = {\n";
+          GenerateDocumentation(enum_def, reflection::Enum::VT_DOCUMENTATION,
+                                "", code);
+          code += "local " + enum_name + " = {\n";
 
-      ForAllEnumValues(enum_def, [&](const reflection::EnumVal* enum_val) {
-        GenerateDocumentation(enum_val->documentation(), "  ", code);
-        code += "  " + namer_.Variant(enum_val->name()->str()) + " = " +
-                NumToString(enum_val->value()) + ",\n";
-      });
-      code += "}\n";
-      code += "\n";
+          ForAllSchemaEnumValues(
+              enum_def, [&](const reflection::EnumVal* enum_val) {
+                GenerateDocumentation(enum_val,
+                                      reflection::EnumVal::VT_DOCUMENTATION,
+                                      "  ", code);
+                std::string enum_value_name;
+                int64_t enum_value = 0;
+                GetSchemaStringField(enum_val, reflection::EnumVal::VT_NAME,
+                                     enum_value_name);
+                GetSchemaScalarField(enum_val, reflection::EnumVal::VT_VALUE,
+                                     int64_t{0}, enum_value);
+                code += "  " + namer_.Variant(enum_value_name) + " = " +
+                        NumToString(enum_value) + ",\n";
+              });
+          code += "}\n";
+          code += "\n";
 
-      EmitCodeBlock(code, enum_name, ns, enum_def->declaration_file()->str());
-    });
+          EmitCodeBlock(code, enum_name, ns,
+                        ReadSchemaStringField(
+                            enum_def, reflection::Enum::VT_DECLARATION_FILE));
+        })) {
+      return false;
+    }
     return true;
   }
 
-  bool GenerateObjects(
-      const flatbuffers::Vector<flatbuffers::Offset<r::Object>>* objects,
-      const r::Object* root_object) {
-    ForAllObjects(objects, [&](const r::Object* object) {
-      std::string code;
+  bool GenerateObjects(const r::Object* root_object,
+                       const std::string& file_ident) {
+    if (!ForAllSchemaObjects([&](const r::Object* object) {
+          std::string code;
 
-      StartCodeBlock(object);
+          StartCodeBlock(object);
 
-      // Register the main flatbuffers module.
-      RegisterRequires("flatbuffers", "flatbuffers");
+          // Register the main flatbuffers module.
+          RegisterRequires("flatbuffers", "flatbuffers");
 
-      std::string ns;
-      const std::string object_name =
-          namer_.Type(namer_.Denamespace(object, ns));
+          std::string ns;
+          const std::string object_name =
+              namer_.Type(namer_.Denamespace(ReadSchemaObjectName(object), ns));
 
-      GenerateDocumentation(object->documentation(), "", code);
+          GenerateDocumentation(object, reflection::Object::VT_DOCUMENTATION,
+                                "", code);
 
-      code += "local " + object_name + " = {}\n";
-      code += "local mt = {}\n";
-      code += "\n";
-      code += "function " + object_name + ".New()\n";
-      code += "  local o = {}\n";
-      code += "  setmetatable(o, {__index = mt})\n";
-      code += "  return o\n";
-      code += "end\n";
-      code += "\n";
-
-      if (object == root_object) {
-        // emit file identifier if present
-        const auto ident = schema_->file_ident();
-        if (ident && ident->size() == 4) {
-          code += "local FileIdentifier = \"" + ident->str() + "\"\n";
+          code += "local " + object_name + " = {}\n";
+          code += "local mt = {}\n";
           code += "\n";
-        }
+          code += "function " + object_name + ".New()\n";
+          code += "  local o = {}\n";
+          code += "  setmetatable(o, {__index = mt})\n";
+          code += "  return o\n";
+          code += "end\n";
+          code += "\n";
 
-        code += "function " + object_name + ".GetRootAs" + object_name +
-                "(buf, offset)\n";
-        code += "  if type(buf) == \"string\" then\n";
-        code += "    buf = flatbuffers.binaryArray.New(buf)\n";
-        code += "  end\n";
-        code += "\n";
-        code += "  local n = flatbuffers.N.UOffsetT:Unpack(buf, offset)\n";
-        code += "  local o = " + object_name + ".New()\n";
-        code += "  o:Init(buf, n + offset)\n";
-        code += "  return o\n";
-        code += "end\n";
-        code += "\n";
-      }
-
-      // Generates a init method that receives a pre-existing accessor object,
-      // so that objects can be reused.
-
-      code += "function mt:Init(buf, pos)\n";
-      code += "  self.view = flatbuffers.view.New(buf, pos)\n";
-      code += "end\n";
-      code += "\n";
-
-      // Create all the field accessors.
-      ForAllFields(object, /*reverse=*/false, [&](const r::Field* field) {
-        // Skip writing deprecated fields altogether.
-        if (field->deprecated()) {
-          return;
-        }
-
-        const std::string field_name = namer_.Field(*field);
-        const r::BaseType base_type = field->type()->base_type();
-
-        // Generate some fixed strings so we don't repeat outselves later.
-        const std::string getter_signature =
-            "function mt:" + field_name + "()\n";
-        const std::string offset_prefix = "local o = self.view:Offset(" +
-                                          NumToString(field->offset()) + ")\n";
-        const std::string offset_prefix_2 = "if o ~= 0 then\n";
-
-        GenerateDocumentation(field->documentation(), "", code);
-
-        if (IsScalar(base_type)) {
-          code += getter_signature;
-
-          if (object->is_struct()) {
-            // TODO(derekbailey): it would be nice to modify the view:Get to
-            // just pass in the offset and not have to add it its own
-            // self.view.pos.
-            code += "  return " + GenerateGetter(field->type()) +
-                    "self.view.pos + " + NumToString(field->offset()) + ")\n";
-          } else {
-            // Table accessors
-            code += "  " + offset_prefix;
-            code += "  " + offset_prefix_2;
-
-            std::string getter =
-                GenerateGetter(field->type()) + "self.view.pos + o)";
-            if (IsBool(base_type)) {
-              getter = "(" + getter + " ~=0)";
+          if (object == root_object) {
+            // emit file identifier if present
+            if (file_ident.size() == 4) {
+              code += "local FileIdentifier = \"" + file_ident + "\"\n";
+              code += "\n";
             }
-            code += "    return " + getter + "\n";
+
+            code += "function " + object_name + ".GetRootAs" + object_name +
+                    "(buf, offset)\n";
+            code += "  if type(buf) == \"string\" then\n";
+            code += "    buf = flatbuffers.binaryArray.New(buf)\n";
             code += "  end\n";
-            code += "  return " + DefaultValue(field) + "\n";
-          }
-          code += "end\n";
-          code += "\n";
-        } else {
-          switch (base_type) {
-            case r::String: {
-              code += getter_signature;
-              code += "  " + offset_prefix;
-              code += "  " + offset_prefix_2;
-              code += "    return " + GenerateGetter(field->type()) +
-                      "self.view.pos + o)\n";
-              code += "  end\n";
-              code += "end\n";
-              code += "\n";
-              break;
-            }
-            case r::Obj: {
-              if (object->is_struct()) {
-                code += "function mt:" + field_name + "(obj)\n";
-                code += "  obj:Init(self.view.bytes, self.view.pos + " +
-                        NumToString(field->offset()) + ")\n";
-                code += "  return obj\n";
-                code += "end\n";
-                code += "\n";
-              } else {
-                code += getter_signature;
-                code += "  " + offset_prefix;
-                code += "  " + offset_prefix_2;
-
-                const r::Object* field_object = GetObject(field->type());
-                if (!field_object) {
-                  // TODO(derekbailey): this is an error condition. we
-                  // should report it better.
-                  return;
-                }
-                code += "    local x = " +
-                        std::string(
-                            field_object->is_struct()
-                                ? "self.view.pos + o\n"
-                                : "self.view:Indirect(self.view.pos + o)\n");
-                const std::string require_name = RegisterRequires(field);
-                code += "    local obj = " + require_name + ".New()\n";
-                code += "    obj:Init(self.view.bytes, x)\n";
-                code += "    return obj\n";
-                code += "  end\n";
-                code += "end\n";
-                code += "\n";
-              }
-              break;
-            }
-            case r::Union: {
-              code += getter_signature;
-              code += "  " + offset_prefix;
-              code += "  " + offset_prefix_2;
-              code +=
-                  "   local obj = "
-                  "flatbuffers.view.New(flatbuffers.binaryArray.New("
-                  "0), 0)\n";
-              code += "    " + GenerateGetter(field->type()) + "obj, o)\n";
-              code += "    return obj\n";
-              code += "  end\n";
-              code += "end\n";
-              code += "\n";
-              break;
-            }
-            case r::Array:
-            case r::Vector: {
-              const r::BaseType vector_base_type = field->type()->element();
-              int32_t element_size = field->type()->element_size();
-              code += "function mt:" + field_name + "(j)\n";
-              code += "  " + offset_prefix;
-              code += "  " + offset_prefix_2;
-
-              if (IsStructOrTable(vector_base_type)) {
-                code += "    local x = self.view:Vector(o)\n";
-                code +=
-                    "    x = x + ((j-1) * " + NumToString(element_size) + ")\n";
-                if (IsTable(field->type(), /*use_element=*/true)) {
-                  code += "    x = self.view:Indirect(x)\n";
-                } else {
-                  // Vector of structs are inline, so we need to query the
-                  // size of the struct.
-                  const reflection::Object* obj =
-                      GetObjectByIndex(field->type()->index());
-                  element_size = obj->bytesize();
-                }
-
-                // Include the referenced type, thus we need to make sure
-                // we set `use_element` to true.
-                const std::string require_name =
-                    RegisterRequires(field, /*use_element=*/true);
-                code += "    local obj = " + require_name + ".New()\n";
-                code += "    obj:Init(self.view.bytes, x)\n";
-                code += "    return obj\n";
-              } else {
-                code += "    local a = self.view:Vector(o)\n";
-                code += "    return " + GenerateGetter(field->type()) +
-                        "a + ((j-1) * " + NumToString(element_size) + "))\n";
-              }
-              code += "  end\n";
-              // Only generate a default value for those types that are
-              // supported.
-              if (!IsStructOrTable(vector_base_type)) {
-                code +=
-                    "  return " +
-                    std::string(vector_base_type == r::String ? "''\n" : "0\n");
-              }
-              code += "end\n";
-              code += "\n";
-
-              // If the vector is composed of single byte values, we
-              // generate a helper function to get it as a byte string in
-              // Lua.
-              if (IsSingleByte(vector_base_type)) {
-                code += "function mt:" + field_name + "AsString(start, stop)\n";
-                code += "  return self.view:VectorAsString(" +
-                        NumToString(field->offset()) + ", start, stop)\n";
-                code += "end\n";
-                code += "\n";
-              }
-
-              // We also make a new accessor to query just the length of the
-              // vector.
-              code += "function mt:" + field_name + "Length()\n";
-              code += "  " + offset_prefix;
-              code += "  " + offset_prefix_2;
-              code += "    return self.view:VectorLen(o)\n";
-              code += "  end\n";
-              code += "  return 0\n";
-              code += "end\n";
-              code += "\n";
-              break;
-            }
-            default: {
-              return;
-            }
-          }
-        }
-        return;
-      });
-
-      // Create all the builders
-      if (object->is_struct()) {
-        code += "function " + object_name + ".Create" + object_name +
-                "(builder" + GenerateStructBuilderArgs(object) + ")\n";
-        code += AppendStructBuilderBody(object);
-        code += "  return builder:Offset()\n";
-        code += "end\n";
-        code += "\n";
-      } else {
-        // Table builders
-        code += "function " + object_name + ".Start(builder)\n";
-        code += "  builder:StartObject(" +
-                NumToString(object->fields()->size()) + ")\n";
-        code += "end\n";
-        code += "\n";
-
-        ForAllFields(object, /*reverse=*/false, [&](const r::Field* field) {
-          if (field->deprecated()) {
-            return;
-          }
-
-          const std::string field_name = namer_.Field(*field);
-          const std::string variable_name = namer_.Variable(*field);
-
-          code += "function " + object_name + ".Add" + field_name +
-                  "(builder, " + variable_name + ")\n";
-          code += "  builder:Prepend" + GenerateMethod(field) + "Slot(" +
-                  NumToString(field->id()) + ", " + variable_name + ", " +
-                  DefaultValue(field) + ")\n";
-          code += "end\n";
-          code += "\n";
-
-          if (IsVector(field->type()->base_type())) {
-            code += "function " + object_name + ".Start" + field_name +
-                    "Vector(builder, numElems)\n";
-
-            const int32_t element_size = field->type()->element_size();
-            int32_t alignment = 0;
-            if (IsStruct(field->type(), /*use_element=*/true)) {
-              alignment = GetObjectByIndex(field->type()->index())->minalign();
-            } else {
-              alignment = element_size;
-            }
-
-            code += "  return builder:StartVector(" +
-                    NumToString(element_size) + ", numElems, " +
-                    NumToString(alignment) + ")\n";
+            code += "\n";
+            code += "  local n = flatbuffers.N.UOffsetT:Unpack(buf, offset)\n";
+            code += "  local o = " + object_name + ".New()\n";
+            code += "  o:Init(buf, n + offset)\n";
+            code += "  return o\n";
             code += "end\n";
             code += "\n";
           }
-        });
 
-        code += "function " + object_name + ".End(builder)\n";
-        code += "  return builder:EndObject()\n";
-        code += "end\n";
-        code += "\n";
+          // Generates a init method that receives a pre-existing accessor
+          // object, so that objects can be reused.
 
-        if (object == root_object) {
-          code += "function " + object_name + ".Finish" + object_name +
-                  "Buffer(builder, offset)\n";
-          // emit file identifier if present
-          const auto ident = schema_->file_ident();
-          if (ident && ident->size() == 4) {
-            code += "  builder:FinishWithIdentifier(offset, FileIdentifier)\n";
-          } else {
-            code += "  builder:Finish(offset)\n";
-          }
+          code += "function mt:Init(buf, pos)\n";
+          code += "  self.view = flatbuffers.view.New(buf, pos)\n";
           code += "end\n";
           code += "\n";
 
-          // size prefixed option
-          code += "function " + object_name + ".FinishSizePrefixed" +
-                  object_name + "Buffer(builder, offset)\n";
-          // emit file identifier if present
-          if (ident && ident->size() == 4) {
-            code +=
-                "  builder:FinishSizePrefixedWithIdentifier(offset, "
-                "FileIdentifier)\n";
-          } else {
-            code += "  builder:FinishSizePrefixed(offset)\n";
-          }
-          code += "end\n";
-          code += "\n";
-        }
-      }
+          // Create all the field accessors.
+          ForAllFields(object, /*reverse=*/false, [&](const r::Field* field) {
+            // Skip writing deprecated fields altogether.
+            if (ReadSchemaScalarField(field, reflection::Field::VT_DEPRECATED,
+                                      uint8_t{0}) != 0) {
+              return;
+            }
 
-      EmitCodeBlock(code, object_name, ns, object->declaration_file()->str());
-    });
+            const std::string field_name =
+                namer_.Field(ReadSchemaFieldName(field));
+            const r::BaseType base_type =
+                GetSchemaTypeBaseType(GetSchemaFieldType(field));
+
+            // Generate some fixed strings so we don't repeat outselves later.
+            const std::string getter_signature =
+                "function mt:" + field_name + "()\n";
+            const std::string offset_prefix =
+                "local o = self.view:Offset(" +
+                NumToString(ReadSchemaScalarField(
+                    field, reflection::Field::VT_OFFSET, uint16_t{0})) +
+                ")\n";
+            const std::string offset_prefix_2 = "if o ~= 0 then\n";
+
+            GenerateDocumentation(field, reflection::Field::VT_DOCUMENTATION,
+                                  "", code);
+
+            if (IsScalar(base_type)) {
+              code += getter_signature;
+
+              if (IsSchemaObjectStruct(object)) {
+                // TODO(derekbailey): it would be nice to modify the view:Get to
+                // just pass in the offset and not have to add it its own
+                // self.view.pos.
+                code += "  return " +
+                        GenerateGetter(GetSchemaFieldType(field)) +
+                        "self.view.pos + " +
+                        NumToString(ReadSchemaScalarField(
+                            field, reflection::Field::VT_OFFSET, uint16_t{0})) +
+                        ")\n";
+              } else {
+                // Table accessors
+                code += "  " + offset_prefix;
+                code += "  " + offset_prefix_2;
+
+                std::string getter = GenerateGetter(GetSchemaFieldType(field)) +
+                                     "self.view.pos + o)";
+                if (IsBool(base_type)) {
+                  getter = "(" + getter + " ~=0)";
+                }
+                code += "    return " + getter + "\n";
+                code += "  end\n";
+                code += "  return " + DefaultValue(field) + "\n";
+              }
+              code += "end\n";
+              code += "\n";
+            } else {
+              switch (base_type) {
+                case r::String: {
+                  code += getter_signature;
+                  code += "  " + offset_prefix;
+                  code += "  " + offset_prefix_2;
+                  code += "    return " +
+                          GenerateGetter(GetSchemaFieldType(field)) +
+                          "self.view.pos + o)\n";
+                  code += "  end\n";
+                  code += "end\n";
+                  code += "\n";
+                  break;
+                }
+                case r::Obj: {
+                  if (IsSchemaObjectStruct(object)) {
+                    code += "function mt:" + field_name + "(obj)\n";
+                    code +=
+                        "  obj:Init(self.view.bytes, self.view.pos + " +
+                        NumToString(ReadSchemaScalarField(
+                            field, reflection::Field::VT_OFFSET, uint16_t{0})) +
+                        ")\n";
+                    code += "  return obj\n";
+                    code += "end\n";
+                    code += "\n";
+                  } else {
+                    code += getter_signature;
+                    code += "  " + offset_prefix;
+                    code += "  " + offset_prefix_2;
+
+                    const r::Object* field_object =
+                        GetObject(GetSchemaFieldType(field));
+                    if (!field_object) {
+                      // TODO(derekbailey): this is an error condition. we
+                      // should report it better.
+                      return;
+                    }
+                    code +=
+                        "    local x = " +
+                        std::string(
+                            IsSchemaObjectStruct(field_object)
+                                ? "self.view.pos + o\n"
+                                : "self.view:Indirect(self.view.pos + o)\n");
+                    const std::string require_name = RegisterRequires(field);
+                    code += "    local obj = " + require_name + ".New()\n";
+                    code += "    obj:Init(self.view.bytes, x)\n";
+                    code += "    return obj\n";
+                    code += "  end\n";
+                    code += "end\n";
+                    code += "\n";
+                  }
+                  break;
+                }
+                case r::Union: {
+                  code += getter_signature;
+                  code += "  " + offset_prefix;
+                  code += "  " + offset_prefix_2;
+                  code +=
+                      "   local obj = "
+                      "flatbuffers.view.New(flatbuffers.binaryArray.New("
+                      "0), 0)\n";
+                  code += "    " + GenerateGetter(GetSchemaFieldType(field)) +
+                          "obj, o)\n";
+                  code += "    return obj\n";
+                  code += "  end\n";
+                  code += "end\n";
+                  code += "\n";
+                  break;
+                }
+                case r::Array:
+                case r::Vector: {
+                  const r::BaseType vector_base_type =
+                      GetSchemaTypeBaseType(GetSchemaFieldType(field), true);
+                  int32_t element_size =
+                      GetSchemaTypeElementSize(GetSchemaFieldType(field));
+                  code += "function mt:" + field_name + "(j)\n";
+                  code += "  " + offset_prefix;
+                  code += "  " + offset_prefix_2;
+
+                  if (IsStructOrTable(vector_base_type)) {
+                    code += "    local x = self.view:Vector(o)\n";
+                    code += "    x = x + ((j-1) * " +
+                            NumToString(element_size) + ")\n";
+                    if (IsTable(GetSchemaFieldType(field),
+                                /*use_element=*/true)) {
+                      code += "    x = self.view:Indirect(x)\n";
+                    } else {
+                      // Vector of structs are inline, so we need to query the
+                      // size of the struct.
+                      const reflection::Object* obj = GetObjectByIndex(
+                          GetSchemaTypeIndex(GetSchemaFieldType(field)));
+                      element_size = ReadSchemaScalarField(
+                          obj, reflection::Object::VT_BYTESIZE, int32_t{0});
+                    }
+
+                    // Include the referenced type, thus we need to make sure
+                    // we set `use_element` to true.
+                    const std::string require_name =
+                        RegisterRequires(field, /*use_element=*/true);
+                    code += "    local obj = " + require_name + ".New()\n";
+                    code += "    obj:Init(self.view.bytes, x)\n";
+                    code += "    return obj\n";
+                  } else {
+                    code += "    local a = self.view:Vector(o)\n";
+                    code += "    return " +
+                            GenerateGetter(GetSchemaFieldType(field)) +
+                            "a + ((j-1) * " + NumToString(element_size) +
+                            "))\n";
+                  }
+                  code += "  end\n";
+                  // Only generate a default value for those types that are
+                  // supported.
+                  if (!IsStructOrTable(vector_base_type)) {
+                    code += "  return " +
+                            std::string(vector_base_type == r::String ? "''\n"
+                                                                      : "0\n");
+                  }
+                  code += "end\n";
+                  code += "\n";
+
+                  // If the vector is composed of single byte values, we
+                  // generate a helper function to get it as a byte string in
+                  // Lua.
+                  if (IsSingleByte(vector_base_type)) {
+                    code +=
+                        "function mt:" + field_name + "AsString(start, stop)\n";
+                    code +=
+                        "  return self.view:VectorAsString(" +
+                        NumToString(ReadSchemaScalarField(
+                            field, reflection::Field::VT_OFFSET, uint16_t{0})) +
+                        ", start, stop)\n";
+                    code += "end\n";
+                    code += "\n";
+                  }
+
+                  // We also make a new accessor to query just the length of the
+                  // vector.
+                  code += "function mt:" + field_name + "Length()\n";
+                  code += "  " + offset_prefix;
+                  code += "  " + offset_prefix_2;
+                  code += "    return self.view:VectorLen(o)\n";
+                  code += "  end\n";
+                  code += "  return 0\n";
+                  code += "end\n";
+                  code += "\n";
+                  break;
+                }
+                default: {
+                  return;
+                }
+              }
+            }
+            return;
+          });
+
+          // Create all the builders
+          if (IsSchemaObjectStruct(object)) {
+            code += "function " + object_name + ".Create" + object_name +
+                    "(builder" + GenerateStructBuilderArgs(object) + ")\n";
+            code += AppendStructBuilderBody(object);
+            code += "  return builder:Offset()\n";
+            code += "end\n";
+            code += "\n";
+          } else {
+            // Table builders
+            code += "function " + object_name + ".Start(builder)\n";
+            code += "  builder:StartObject(" +
+                    NumToString(GetSchemaObjectFieldCount(object)) + ")\n";
+            code += "end\n";
+            code += "\n";
+
+            ForAllFields(object, /*reverse=*/false, [&](const r::Field* field) {
+              if (ReadSchemaScalarField(field, reflection::Field::VT_DEPRECATED,
+                                        uint8_t{0}) != 0) {
+                return;
+              }
+
+              const std::string schema_field_name = ReadSchemaFieldName(field);
+              const std::string field_name = namer_.Field(schema_field_name);
+              const std::string variable_name =
+                  namer_.Variable(schema_field_name);
+
+              code += "function " + object_name + ".Add" + field_name +
+                      "(builder, " + variable_name + ")\n";
+              code += "  builder:Prepend" + GenerateMethod(field) + "Slot(" +
+                      NumToString(ReadSchemaScalarField(
+                          field, reflection::Field::VT_ID, uint16_t{0})) +
+                      ", " + variable_name + ", " + DefaultValue(field) + ")\n";
+              code += "end\n";
+              code += "\n";
+
+              if (IsVector(GetSchemaTypeBaseType(GetSchemaFieldType(field)))) {
+                code += "function " + object_name + ".Start" + field_name +
+                        "Vector(builder, numElems)\n";
+
+                const int32_t element_size =
+                    GetSchemaTypeElementSize(GetSchemaFieldType(field));
+                int32_t alignment = 0;
+                if (IsStruct(GetSchemaFieldType(field), /*use_element=*/true)) {
+                  const reflection::Object* object = GetObjectByIndex(
+                      GetSchemaTypeIndex(GetSchemaFieldType(field)));
+                  alignment = ReadSchemaScalarField(
+                      object, reflection::Object::VT_MINALIGN, int32_t{0});
+                } else {
+                  alignment = element_size;
+                }
+
+                code += "  return builder:StartVector(" +
+                        NumToString(element_size) + ", numElems, " +
+                        NumToString(alignment) + ")\n";
+                code += "end\n";
+                code += "\n";
+              }
+            });
+
+            code += "function " + object_name + ".End(builder)\n";
+            code += "  return builder:EndObject()\n";
+            code += "end\n";
+            code += "\n";
+
+            if (object == root_object) {
+              code += "function " + object_name + ".Finish" + object_name +
+                      "Buffer(builder, offset)\n";
+              // emit file identifier if present
+              if (file_ident.size() == 4) {
+                code +=
+                    "  builder:FinishWithIdentifier(offset, FileIdentifier)\n";
+              } else {
+                code += "  builder:Finish(offset)\n";
+              }
+              code += "end\n";
+              code += "\n";
+
+              // size prefixed option
+              code += "function " + object_name + ".FinishSizePrefixed" +
+                      object_name + "Buffer(builder, offset)\n";
+              // emit file identifier if present
+              if (file_ident.size() == 4) {
+                code +=
+                    "  builder:FinishSizePrefixedWithIdentifier(offset, "
+                    "FileIdentifier)\n";
+              } else {
+                code += "  builder:FinishSizePrefixed(offset)\n";
+              }
+              code += "end\n";
+              code += "\n";
+            }
+          }
+
+          EmitCodeBlock(code, object_name, ns,
+                        ReadSchemaStringField(
+                            object, reflection::Object::VT_DECLARATION_FILE));
+        })) {
+      return false;
+    }
     return true;
   }
 
  private:
-  void GenerateDocumentation(
-      const flatbuffers::Vector<flatbuffers::Offset<flatbuffers::String>>*
-          documentation,
-      std::string indent, std::string& code) const {
-    flatbuffers::ForAllDocumentation(
-        documentation, [&](const flatbuffers::String* str) {
-          code += indent + "--" + str->str() + "\n";
-        });
+  void GenerateDocumentation(const void* owner_table, voffset_t field,
+                             std::string indent, std::string& code) const {
+    ForAllSchemaDocumentationField(
+        owner_table, field,
+        [&](const std::string& str) { code += indent + "--" + str + "\n"; });
   }
 
   std::string GenerateStructBuilderArgs(const r::Object* object,
                                         std::string prefix = "") const {
     std::string signature;
     ForAllFields(object, /*reverse=*/false, [&](const r::Field* field) {
-      if (IsStructOrTable(field->type()->base_type())) {
-        const r::Object* field_object = GetObject(field->type());
+      if (IsStructOrTable(GetSchemaTypeBaseType(GetSchemaFieldType(field)))) {
+        const r::Object* field_object = GetObject(GetSchemaFieldType(field));
         signature += GenerateStructBuilderArgs(
-            field_object, prefix + namer_.Variable(*field) + "_");
+            field_object,
+            prefix + namer_.Variable(ReadSchemaFieldName(field)) + "_");
       } else {
-        signature += ", " + prefix + namer_.Variable(*field);
+        signature +=
+            ", " + prefix + namer_.Variable(ReadSchemaFieldName(field));
       }
     });
     return signature;
@@ -526,23 +581,30 @@ class LuaBfbsGenerator : public BaseBfbsGenerator {
   std::string AppendStructBuilderBody(const r::Object* object,
                                       std::string prefix = "") const {
     std::string code;
-    code += "  builder:Prep(" + NumToString(object->minalign()) + ", " +
-            NumToString(object->bytesize()) + ")\n";
+    code += "  builder:Prep(" +
+            NumToString(ReadSchemaScalarField(
+                object, reflection::Object::VT_MINALIGN, int32_t{0})) +
+            ", " +
+            NumToString(ReadSchemaScalarField(
+                object, reflection::Object::VT_BYTESIZE, int32_t{0})) +
+            ")\n";
 
     // We need to reverse the order we iterate over, since we build the
     // buffer backwards.
     ForAllFields(object, /*reverse=*/true, [&](const r::Field* field) {
-      const int32_t num_padding_bytes = field->padding();
+      const int32_t num_padding_bytes = ReadSchemaScalarField(
+          field, reflection::Field::VT_PADDING, uint16_t{0});
       if (num_padding_bytes) {
         code += "  builder:Pad(" + NumToString(num_padding_bytes) + ")\n";
       }
-      if (IsStructOrTable(field->type()->base_type())) {
-        const r::Object* field_object = GetObject(field->type());
-        code += AppendStructBuilderBody(field_object,
-                                        prefix + namer_.Variable(*field) + "_");
+      if (IsStructOrTable(GetSchemaTypeBaseType(GetSchemaFieldType(field)))) {
+        const r::Object* field_object = GetObject(GetSchemaFieldType(field));
+        code += AppendStructBuilderBody(
+            field_object,
+            prefix + namer_.Variable(ReadSchemaFieldName(field)) + "_");
       } else {
         code += "  builder:Prepend" + GenerateMethod(field) + "(" + prefix +
-                namer_.Variable(*field) + ")\n";
+                namer_.Variable(ReadSchemaFieldName(field)) + ")\n";
       }
     });
 
@@ -550,7 +612,8 @@ class LuaBfbsGenerator : public BaseBfbsGenerator {
   }
 
   std::string GenerateMethod(const r::Field* field) const {
-    const r::BaseType base_type = field->type()->base_type();
+    const r::BaseType base_type =
+        GetSchemaTypeBaseType(GetSchemaFieldType(field));
     if (IsScalar(base_type)) {
       return namer_.Type(GenerateType(base_type));
     }
@@ -562,7 +625,8 @@ class LuaBfbsGenerator : public BaseBfbsGenerator {
 
   std::string GenerateGetter(const r::Type* type,
                              bool element_type = false) const {
-    switch (element_type ? type->element() : type->base_type()) {
+    switch (element_type ? GetSchemaTypeBaseType(type, true)
+                         : GetSchemaTypeBaseType(type)) {
       case r::String:
         return "self.view:String(";
       case r::Union:
@@ -577,8 +641,9 @@ class LuaBfbsGenerator : public BaseBfbsGenerator {
 
   std::string GenerateType(const r::Type* type,
                            bool element_type = false) const {
-    const r::BaseType base_type =
-        element_type ? type->element() : type->base_type();
+    const r::BaseType base_type = element_type
+                                      ? GetSchemaTypeBaseType(type, true)
+                                      : GetSchemaTypeBaseType(type);
     if (IsScalar(base_type)) {
       return GenerateType(base_type);
     }
@@ -588,7 +653,8 @@ class LuaBfbsGenerator : public BaseBfbsGenerator {
       case r::Vector:
         return GenerateGetter(type, true);
       case r::Obj:
-        return namer_.Type(namer_.Denamespace(GetObject(type)));
+        return namer_.Type(
+            namer_.Denamespace(ReadSchemaObjectName(GetObject(type))));
 
       default:
         return "*flatbuffers.Table";
@@ -629,15 +695,21 @@ class LuaBfbsGenerator : public BaseBfbsGenerator {
   }
 
   std::string DefaultValue(const r::Field* field) const {
-    const r::BaseType base_type = field->type()->base_type();
+    const r::BaseType base_type =
+        GetSchemaTypeBaseType(GetSchemaFieldType(field));
     if (IsFloatingPoint(base_type)) {
-      return NumToString(field->default_real());
+      return NumToString(ReadSchemaScalarField(
+          field, reflection::Field::VT_DEFAULT_REAL, double{0.0}));
     }
     if (IsBool(base_type)) {
-      return field->default_integer() ? "true" : "false";
+      return ReadSchemaScalarField(field, reflection::Field::VT_DEFAULT_INTEGER,
+                                   int64_t{0})
+                 ? "true"
+                 : "false";
     }
     if (IsScalar(base_type)) {
-      return NumToString((field->default_integer()));
+      return NumToString((ReadSchemaScalarField(
+          field, reflection::Field::VT_DEFAULT_INTEGER, int64_t{0})));
     }
     // represents offsets
     return "0";
@@ -660,20 +732,23 @@ class LuaBfbsGenerator : public BaseBfbsGenerator {
     std::string type_name;
 
     const r::BaseType type =
-        use_element ? field->type()->element() : field->type()->base_type();
+        use_element ? GetSchemaTypeBaseType(GetSchemaFieldType(field), true)
+                    : GetSchemaTypeBaseType(GetSchemaFieldType(field));
 
     if (IsStructOrTable(type)) {
-      const r::Object* object = GetObjectByIndex(field->type()->index());
+      const r::Object* object =
+          GetObjectByIndex(GetSchemaTypeIndex(GetSchemaFieldType(field)));
       if (object == current_obj_) {
-        return namer_.Denamespace(object);
+        return namer_.Denamespace(ReadSchemaObjectName(object));
       }
-      type_name = object->name()->str();
+      type_name = ReadSchemaObjectName(object);
     } else {
-      const r::Enum* enum_def = GetEnumByIndex(field->type()->index());
+      const r::Enum* enum_def =
+          GetEnumByIndex(GetSchemaTypeIndex(GetSchemaFieldType(field)));
       if (enum_def == current_enum_) {
-        return namer_.Denamespace(enum_def);
+        return namer_.Denamespace(ReadSchemaEnumName(enum_def));
       }
-      type_name = enum_def->name()->str();
+      type_name = ReadSchemaEnumName(enum_def);
     }
 
     // Prefix with double __ to avoid name clashing, since these are defined
@@ -706,11 +781,14 @@ class LuaBfbsGenerator : public BaseBfbsGenerator {
     code += "\n";
     code += "  Declared by  : " + declaring_file + "\n";
 
-    const r::Object* root_table = schema_->root_table();
-    if (root_table) {
-      const std::string root_type = root_table->name()->str();
-      const std::string root_file = root_table->declaration_file()->str();
-
+    const r::Object* root_table = nullptr;
+    std::string root_type;
+    std::string root_file;
+    if (GetSchemaRootTable(root_table) && root_table &&
+        GetSchemaStringField(root_table, reflection::Object::VT_NAME,
+                             root_type) &&
+        GetSchemaStringField(
+            root_table, reflection::Object::VT_DECLARATION_FILE, root_file)) {
       code += "  Rooting type : " + root_type + " (" + root_file + ")\n";
     }
 

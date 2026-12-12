@@ -98,7 +98,7 @@ inline const char * const *EnumNamesCharacter() {
 inline const char *EnumNameCharacter(Character e) {
   if (::flatbuffers::IsOutRange(e, Character_NONE, Character_Unused)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesCharacter()[index];
+  return *std::next(EnumNamesCharacter(), index);
 }
 
 struct CharacterUnion {
@@ -247,7 +247,7 @@ inline const char * const *EnumNamesGadget() {
 inline const char *EnumNameGadget(Gadget e) {
   if (::flatbuffers::IsOutRange(e, Gadget_NONE, Gadget_HandFan)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesGadget()[index];
+  return *std::next(EnumNamesGadget(), index);
 }
 
 template<typename T> struct GadgetTraits {

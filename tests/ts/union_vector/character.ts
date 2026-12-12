@@ -22,7 +22,7 @@ export function unionToCharacter(
   accessor: (obj:Attacker|BookReader|Rapunzel|string) => Attacker|BookReader|Rapunzel|string|null
 ): Attacker|BookReader|Rapunzel|string|null {
   switch(Character[type]) {
-    case 'NONE': return null; 
+    case 'NONE': return null;
     case 'MuLan': return accessor(new Attacker())! as Attacker;
     case 'Rapunzel': return accessor(new Rapunzel())! as Rapunzel;
     case 'Belle': return accessor(new BookReader())! as BookReader;
@@ -34,12 +34,12 @@ export function unionToCharacter(
 }
 
 export function unionListToCharacter(
-  type: Character, 
-  accessor: (index: number, obj:Attacker|BookReader|Rapunzel|string) => Attacker|BookReader|Rapunzel|string|null, 
+  type: Character,
+  accessor: (index: number, obj:Attacker|BookReader|Rapunzel|string) => Attacker|BookReader|Rapunzel|string|null,
   index: number
 ): Attacker|BookReader|Rapunzel|string|null {
   switch(Character[type]) {
-    case 'NONE': return null; 
+    case 'NONE': return null;
     case 'MuLan': return accessor(index, new Attacker())! as Attacker;
     case 'Rapunzel': return accessor(index, new Rapunzel())! as Rapunzel;
     case 'Belle': return accessor(index, new BookReader())! as BookReader;

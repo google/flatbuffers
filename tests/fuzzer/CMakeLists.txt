@@ -22,8 +22,11 @@ option(USE_ASAN "Use fuzzers with ASASN" OFF)
 option(USE_MSAN "Use fuzzers with MSASN" OFF)
 option(OSS_FUZZ "Set this option to use flags by oss-fuzz" OFF)
 
-# Use Clang linker.
-set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fuse-ld=lld")
+# Prefer LLD when installed; otherwise use the compiler's default linker.
+find_program(FLATBUFFERS_LLD_EXECUTABLE NAMES ld.lld)
+if(FLATBUFFERS_LLD_EXECUTABLE)
+  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fuse-ld=lld")
+endif()
 
 # add_link_options(-stdlib=libc++)
 
@@ -213,6 +216,9 @@ target_link_libraries(verifier_fuzzer PRIVATE flatbuffers_fuzzed)
 add_executable(flexverifier_fuzzer flexbuffers_verifier_fuzzer.cc)
 target_link_libraries(flexverifier_fuzzer PRIVATE flatbuffers_fuzzed)
 
+add_executable(nested_flex_verifier_fuzzer nested_flex_verifier_fuzzer.cc)
+target_link_libraries(nested_flex_verifier_fuzzer PRIVATE flatbuffers_fuzzed)
+
 add_executable(monster_fuzzer flatbuffers_monster_fuzzer.cc)
 target_link_libraries(monster_fuzzer PRIVATE flatbuffers_fuzzed)
 
@@ -296,3 +302,17 @@ if(BUILD_DEBUGGER)
     ${CMAKE_CURRENT_BINARY_DIR}/monster_test.bfbs)
 
 endif(BUILD_DEBUGGER)
+add_executable(bfbs_deserialize_fuzzer flatbuffers_bfbs_deserialize_fuzzer.cc)
+target_link_libraries(bfbs_deserialize_fuzzer PRIVATE flatbuffers_fuzzed)
+add_executable(bounded_json_fuzzer flatbuffers_bounded_json_fuzzer.cc)
+target_link_libraries(bounded_json_fuzzer PRIVATE flatbuffers_fuzzed)
+
+add_executable(bounded_numeric_fuzzer flatbuffers_bounded_numeric_fuzzer.cc)
+target_link_libraries(bounded_numeric_fuzzer PRIVATE flatbuffers_fuzzed)
+
+# Fuzz extent and semantic validation of reflection schemas through the
+# production bounded BFBS view.
+add_executable(bfbs_view_fuzzer flatbuffers_bfbs_view_fuzzer.cc)
+target_include_directories(bfbs_view_fuzzer PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../src)
+target_link_libraries(bfbs_view_fuzzer PRIVATE flatbuffers_fuzzed)

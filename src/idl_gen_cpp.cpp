@@ -105,9 +105,21 @@ struct IDLOptionsCpp : public IDLOptions {
   // All fields start with 'g_' prefix to distinguish from the base IDLOptions.
   CppStandard g_cpp_std;    // Base version of C++ standard.
   bool g_only_fixed_enums;  // Generate underlaying type for all enums.
+  bool g_bounded_access;
 
   IDLOptionsCpp(const IDLOptions& opts)
-      : IDLOptions(opts), g_cpp_std(CPP_STD_11), g_only_fixed_enums(true) {}
+      : IDLOptions(opts),
+        g_cpp_std(CPP_STD_11),
+        g_only_fixed_enums(true),
+        g_bounded_access(false) {
+    const std::string marker = "__flatbuffers_gen_bounded_access__";
+    const auto found =
+        std::find(cpp_includes.begin(), cpp_includes.end(), marker);
+    if (found != cpp_includes.end()) {
+      cpp_includes.erase(found);
+      g_bounded_access = true;
+    }
+  }
 };
 
 // Iterates over all the fields of the object first by Offset type (Offset64
@@ -457,9 +469,15 @@ class CppGenerator : public BaseGenerator {
     }
 
     code_ += "#include \"flatbuffers/flatbuffers.h\"";
+    if (opts_.g_bounded_access) {
+      code_ += "#include \"flatbuffers/bounded_access.h\"";
+    }
     if (parser_.uses_flexbuffers_) {
       code_ += "#include \"flatbuffers/flexbuffers.h\"";
       code_ += "#include \"flatbuffers/flex_flat_util.h\"";
+      if (opts_.g_bounded_access) {
+        code_ += "#include \"flatbuffers/bounded_flexbuffers.h\"";
+      }
     }
     code_ += "";
     GenFlatbuffersVersionCheck();
@@ -568,6 +586,8 @@ class CppGenerator : public BaseGenerator {
       }
     }
 
+    if (opts_.g_bounded_access) GenBoundedViews();
+
     // Generate code for union verifiers.
     for (const auto& enum_def : parser_.enums_.vec) {
       if (enum_def->is_union && !enum_def->generated) {
@@ -673,6 +693,30 @@ class CppGenerator : public BaseGenerator {
         code_ += "      buf, {{STRUCT_NAME}}Identifier(), true);";
         code_ += "}";
         code_ += "";
+
+        // Bounded-access generation adds overloads for callers that retain
+        // the serialized buffer extent. Keep the legacy pointer-only helpers
+        // above unchanged for source compatibility.
+        if (opts_.g_bounded_access) {
+          code_ += "inline bool {{STRUCT_NAME}}BufferHasIdentifier(";
+          code_ += "const void *buf, size_t size) {";
+          code_ += "  return ::flatbuffers::BufferHasIdentifier(";
+          code_ += "      buf, size, ::flatbuffers::span<const char>(";
+          code_ += "          {{STRUCT_NAME}}Identifier(),";
+          code_ += "          ::flatbuffers::kFileIdentifierLength));";
+          code_ += "}";
+          code_ += "";
+
+          code_ +=
+              "inline bool SizePrefixed{{STRUCT_NAME}}BufferHasIdentifier(";
+          code_ += "const void *buf, size_t size) {";
+          code_ += "  return ::flatbuffers::BufferHasIdentifier(";
+          code_ += "      buf, size, ::flatbuffers::span<const char>(";
+          code_ += "          {{STRUCT_NAME}}Identifier(),";
+          code_ += "          ::flatbuffers::kFileIdentifierLength), true);";
+          code_ += "}";
+          code_ += "";
+        }
       }
 
       // The root verifier.
@@ -1632,7 +1676,7 @@ class CppGenerator : public BaseGenerator {
       }
       code_ += ";";
 
-      code_ += "  return EnumNames{{ENUM_NAME}}()[index];";
+      code_ += "  return *std::next(EnumNames{{ENUM_NAME}}(), index);";
       code_ += "}";
       code_ += "";
     } else {
@@ -3120,6 +3164,19 @@ class CppGenerator : public BaseGenerator {
             "    return _f ? ::flatbuffers::GetRoot<{{CPP_NAME}}>(_f->Data())";
         code_ += "              : nullptr;";
         code_ += "  }";
+        if (opts_.g_bounded_access) {
+          code_ +=
+              "  bool {{FIELD_NAME}}_bounded_root_view("
+              "::flatbuffers::bounded::TableView& root) const {";
+          code_ += "    root = ::flatbuffers::bounded::TableView();";
+          code_ += "    const auto _f = {{FIELD_NAME}}();";
+          code_ += "    if (!_f) return false;";
+          code_ +=
+              "    ::flatbuffers::bounded::BufferView buffer(_f->Data(), "
+              "_f->size());";
+          code_ += "    return buffer.GetRoot(root);";
+          code_ += "  }";
+        }
       }
 
       if (field->flexbuffer) {
@@ -3132,6 +3189,18 @@ class CppGenerator : public BaseGenerator {
         code_ += "    return _f ? flexbuffers::GetRoot(_f->Data(), _f->size())";
         code_ += "              : flexbuffers::Reference();";
         code_ += "  }";
+        if (opts_.g_bounded_access) {
+          code_ +=
+              "  bool {{FIELD_NAME}}_flexbuffer_view("
+              "::flatbuffers::bounded::FlexBufferView& value) const {";
+          code_ += "    const auto _f = {{FIELD_NAME}}();";
+          code_ += "    value = ::flatbuffers::bounded::FlexBufferView();";
+          code_ +=
+              "    return _f && "
+              "::flatbuffers::bounded::FlexBufferView::Create("
+              "_f->Data(), _f->size(), value);";
+          code_ += "  }";
+        }
       }
 
       // Generate a comparison function for this field if it is a key.
@@ -4152,6 +4221,446 @@ class CppGenerator : public BaseGenerator {
     (void)bits;
     if (!code_ptr->empty()) *code_ptr += '\n';
     *code_ptr += "    (void)padding" + NumToString((*id)++) + "__;";
+  }
+
+  void GenBoundedViews() {
+    for (const auto& def : parser_.structs_.vec) {
+      if (!def->generated) {
+        SetNameSpace(def->defined_namespace);
+        code_ += "class " + Name(*def) + "BoundedView;";
+      }
+    }
+    if (cur_name_space_) SetNameSpace(nullptr);
+    for (const auto& def : parser_.structs_.vec) {
+      if (def->generated) continue;
+      SetNameSpace(def->defined_namespace);
+      const std::string base = Name(*def);
+      const std::string wrapper = base + "BoundedView";
+      code_ += "class " + wrapper + " {";
+      code_ += " public:";
+      if (def->fixed) {
+        code_ += "  " + wrapper + "() : view_() {}";
+        code_ +=
+            "  static bool FromView(const ::flatbuffers::bounded::StructView& "
+            "view,";
+        code_ += "                       " + wrapper + "& output) {";
+        code_ +=
+            "    if (view.size() != sizeof(" + WrapInNameSpace(*def) + ")) {";
+        code_ += "      output = " + wrapper + "();";
+        code_ += "      return false;";
+        code_ += "    }";
+        code_ += "    output.view_ = view;";
+        code_ += "    return true;";
+        code_ += "  }";
+        for (const auto& field : def->fields.vec) {
+          if (field->deprecated) continue;
+          std::string method = ConvertCase(Name(*field), Case::kUpperCamel);
+          const Type& type = field->value.type;
+          const std::string offset =
+              NumToString(static_cast<uint64_t>(field->value.offset));
+          if (IsScalar(type.base_type)) {
+            const std::string value = GenTypeBasic(type, true);
+            code_ += "  bool Get" + method + "(" + value + "& value) const {";
+            code_ += "    return view_.GetScalar(" + offset + ", value);";
+            code_ += "  }";
+          } else if (type.base_type == BASE_TYPE_STRUCT && type.struct_def &&
+                     type.struct_def->fixed) {
+            const std::string target = WrapInNameSpace(*type.struct_def);
+            code_ += "  bool Get" + method + "(" + target +
+                     "BoundedView& value) const {";
+            code_ += "    ::flatbuffers::bounded::StructView nested;";
+            code_ += "    return view_.GetStruct(" + offset + ", sizeof(" +
+                     target + "), nested) && " + target +
+                     "BoundedView::FromView(nested, value);";
+            code_ += "  }";
+          }
+        }
+        code_ += " private:";
+        code_ += "  ::flatbuffers::bounded::StructView view_;";
+        code_ += "};";
+        if (cur_name_space_) SetNameSpace(nullptr);
+        continue;
+      }
+      code_ += "  " + wrapper + "() : view_(), mutable_view_() {}";
+      code_ +=
+          "  static bool Create(const ::flatbuffers::bounded::BufferView& "
+          "bytes,";
+      code_ += "                     " + wrapper + "& output,";
+      code_ += "                     bool size_prefixed = false) {";
+      code_ += "    ::flatbuffers::bounded::TableView table;";
+      if (needs_64_bit_builder_) {
+        code_ += "    if (!bytes.GetRoot64(table, size_prefixed)) {";
+        code_ += "      output = " + wrapper + "();";
+        code_ += "      return false;";
+        code_ += "    }";
+      } else {
+        code_ += "    if (!bytes.GetRoot(table, size_prefixed)) {";
+        code_ += "      output = " + wrapper + "();";
+        code_ += "      return false;";
+        code_ += "    }";
+      }
+      code_ += "    output.view_ = table;";
+      code_ +=
+          "    output.mutable_view_ = "
+          "::flatbuffers::bounded::MutableTableView();";
+      code_ += "    return true;";
+      code_ += "  }";
+      code_ +=
+          "  static bool FromTable(const ::flatbuffers::bounded::TableView& "
+          "table,";
+      code_ += "                         " + wrapper + "& output) {";
+      code_ += "    if (!table.valid()) {";
+      code_ += "      output = " + wrapper + "();";
+      code_ += "      return false;";
+      code_ += "    }";
+      code_ += "    output.view_ = table;";
+      code_ +=
+          "    output.mutable_view_ = "
+          "::flatbuffers::bounded::MutableTableView();";
+      code_ += "    return true;";
+      code_ += "  }";
+      const std::string size_type = needs_64_bit_builder_
+                                        ? "::flatbuffers::uoffset64_t"
+                                        : "::flatbuffers::uoffset_t";
+      code_ += "  static bool CreateMutable(uint8_t* data, size_t size,";
+      code_ += "                          " + wrapper + "& output,";
+      code_ += "                          bool size_prefixed = false) {";
+      code_ += "    output = " + wrapper + "();";
+      code_ += "    ::flatbuffers::bounded::MutableTableView table;";
+      if (needs_64_bit_builder_) {
+        code_ +=
+            "    if (!::flatbuffers::bounded::MutableTableView::GetRoot64(";
+      } else {
+        code_ += "    if (!::flatbuffers::bounded::MutableTableView::GetRoot(";
+      }
+      code_ +=
+          "            ::flatbuffers::bounded::MutableBufferView(data, size),";
+      code_ += "            table, size_prefixed)) return false;";
+      code_ += "    ::flatbuffers::bounded::TableView read_only;";
+      code_ += "    if (!table.GetTableView(read_only)) return false;";
+      code_ += "    output.view_ = read_only;";
+      code_ += "    output.mutable_view_ = table;";
+      code_ += "    return true;";
+      code_ += "  }";
+      code_ +=
+          "  static bool CreateVerifiedMutable(uint8_t* data, size_t size,";
+      code_ += "                                  " + wrapper + "& output,";
+      code_ +=
+          "                                  bool size_prefixed = false) {";
+      code_ += "    output = " + wrapper + "();";
+      code_ += "    ::flatbuffers::Verifier verifier(data, size);";
+      code_ += "    if (size_prefixed) {";
+      code_ += "      if (!verifier.template VerifySizePrefixedBuffer<" +
+               WrapInNameSpace(*def) + ", " + size_type + ">(nullptr))";
+      code_ += "        return false;";
+      code_ += "    } else if (!verifier.template VerifyBuffer<" +
+               WrapInNameSpace(*def) + ">(nullptr)) {";
+      code_ += "      return false;";
+      code_ += "    }";
+      code_ += "    return CreateMutable(data, size, output, size_prefixed);";
+      code_ += "  }";
+      code_ += "  static bool CreateVerified(const uint8_t* data, size_t size,";
+      code_ += "                             " + wrapper + "& output,";
+      code_ += "                             bool size_prefixed = false) {";
+      code_ += "    ::flatbuffers::Verifier verifier(data, size);";
+      code_ += "    if (size_prefixed) {";
+      code_ += "      if (!verifier.template VerifySizePrefixedBuffer<" +
+               WrapInNameSpace(*def) + ", " + size_type + ">(nullptr)) {";
+      code_ += "        output = " + wrapper + "();";
+      code_ += "        return false;";
+      code_ += "      }";
+      code_ += "    } else if (!verifier.template VerifyBuffer<" +
+               WrapInNameSpace(*def) + ">(nullptr)) {";
+      code_ += "      output = " + wrapper + "();";
+      code_ += "      return false;";
+      code_ += "    }";
+      code_ +=
+          "    return Create(::flatbuffers::bounded::BufferView(data, size),";
+      code_ += "                  output, size_prefixed);";
+      code_ += "  }";
+      for (const auto& field : def->fields.vec) {
+        if (field->deprecated) continue;
+        const Type& type = field->value.type;
+        const std::string method = ConvertCase(Name(*field), Case::kUpperCamel);
+        const std::string id = base + "::" + GenFieldOffsetName(*field);
+        if (type.base_type == BASE_TYPE_UNION && type.enum_def) {
+          const std::string union_type = GenTypeBasic(type, true);
+          const FieldDef* type_field =
+              def->fields.Lookup(field->name + UnionTypeFieldSuffix());
+          if (type_field) {
+            const std::string type_id =
+                base + "::" + GenFieldOffsetName(*type_field);
+            const std::string offset_type = field->offset64
+                                                ? "::flatbuffers::uoffset64_t"
+                                                : "::flatbuffers::uoffset_t";
+            code_ += "  bool Set" + method + "Offset(size_t target_offset) {";
+            code_ += "    return mutable_view_.SetOffset<" + offset_type +
+                     ">(" + id + ", target_offset);";
+            code_ += "  }";
+            code_ += "  bool Get" + method +
+                     "(::flatbuffers::bounded::UnionView& value) const {";
+            code_ += "    return view_.GetUnion<" + union_type + ">(" +
+                     type_id + ", " + id + ", value);";
+            code_ += "  }";
+            for (const auto& enum_value : type.enum_def->Vals()) {
+              const auto& union_element = enum_value->union_type;
+              if (union_element.base_type == BASE_TYPE_NONE) continue;
+              const std::string case_name =
+                  GetEnumValUse(*type.enum_def, *enum_value);
+              const std::string suffix =
+                  ConvertCase(Name(*enum_value), Case::kUpperCamel);
+              if (union_element.base_type == BASE_TYPE_STRING) {
+                code_ += "  bool Get" + method + "As" + suffix +
+                         "(::flatbuffers::bounded::StringView& output) const {";
+                code_ += "    ::flatbuffers::bounded::UnionView tagged;";
+                code_ += "    return Get" + method +
+                         "(tagged) && tagged.type() == static_cast<uint64_t>(" +
+                         case_name + ") && tagged.AsString(output);";
+                code_ += "  }";
+              } else if (union_element.base_type == BASE_TYPE_STRUCT &&
+                         union_element.struct_def &&
+                         !union_element.struct_def->fixed) {
+                const std::string target =
+                    WrapInNameSpace(*union_element.struct_def);
+                code_ += "  bool Get" + method + "As" + suffix + "(" + target +
+                         "BoundedView& output) const {";
+                code_ += "    ::flatbuffers::bounded::UnionView tagged;";
+                code_ += "    ::flatbuffers::bounded::TableView raw;";
+                code_ += "    if (Get" + method +
+                         "(tagged) && tagged.type() == static_cast<uint64_t>(" +
+                         case_name + ") && tagged.AsTable(raw) && " + target +
+                         "BoundedView::FromTable(raw, output)) return true;";
+                code_ += "    output = " + target + "BoundedView();";
+                code_ += "    return false;";
+                code_ += "  }";
+              }
+            }
+          }
+        } else if (IsScalar(type.base_type)) {
+          const std::string value = GenTypeBasic(type, true);
+          code_ += "  bool Mutate" + method + "(" + value + " value) {";
+          code_ += "    return mutable_view_.SetScalar(" + id + ", value);";
+          code_ += "  }";
+          if (field->IsScalarOptional()) {
+            code_ += "  bool TryGet" + method + "(" + value +
+                     "& value, bool& present) const {";
+            code_ += "    return view_.GetScalarIfPresent(" + id +
+                     ", value, present);";
+          } else {
+            code_ += "  bool Get" + method + "(" + value + "& value) const {";
+            code_ += "    return view_.GetScalar(" + id + ", static_cast<" +
+                     value + ">( " + GenDefaultConstant(*field) + "), value);";
+          }
+          code_ += "  }";
+        } else if (type.base_type == BASE_TYPE_STRING) {
+          const std::string offset_type = field->offset64
+                                              ? "::flatbuffers::uoffset64_t"
+                                              : "::flatbuffers::uoffset_t";
+          code_ += "  bool Set" + method + "Offset(size_t target_offset) {";
+          code_ += "    return mutable_view_.SetOffset<" + offset_type + ">(" +
+                   id + ", target_offset);";
+          code_ += "  }";
+          code_ += "  bool Get" + method +
+                   "(::flatbuffers::bounded::StringView& value) const {";
+          code_ += std::string("    return view_.") +
+                   (field->offset64 ? "GetString64(" : "GetString(") + id +
+                   ", value);";
+          code_ += "  }";
+        } else if (type.base_type == BASE_TYPE_STRUCT && type.struct_def &&
+                   !type.struct_def->fixed) {
+          const std::string target = WrapInNameSpace(*type.struct_def);
+          const std::string offset_type = field->offset64
+                                              ? "::flatbuffers::uoffset64_t"
+                                              : "::flatbuffers::uoffset_t";
+          code_ += "  bool Set" + method + "Offset(size_t target_offset) {";
+          code_ += "    return mutable_view_.SetOffset<" + offset_type + ">(" +
+                   id + ", target_offset);";
+          code_ += "  }";
+          code_ += "  bool Get" + method + "(" + target +
+                   "BoundedView& value) const {";
+          code_ += "    ::flatbuffers::bounded::TableView child;";
+          code_ += std::string("    if (view_.") +
+                   (field->offset64 ? "GetTable64(" : "GetTable(") + id +
+                   ", child) && " + target +
+                   "BoundedView::FromTable(child, value)) return true;";
+          code_ += "    value = " + target + "BoundedView();";
+          code_ += "    return false;";
+          code_ += "  }";
+        } else if (type.base_type == BASE_TYPE_STRUCT && type.struct_def &&
+                   type.struct_def->fixed) {
+          const std::string target = WrapInNameSpace(*type.struct_def);
+          code_ += "  bool Get" + method + "(" + target +
+                   "BoundedView& value) const {";
+          code_ += "    ::flatbuffers::bounded::StructView raw;";
+          code_ += "    if (view_.GetStruct(" + id + ", sizeof(" + target +
+                   "), raw) && " + target +
+                   "BoundedView::FromView(raw, value)) return true;";
+          code_ += "    value = " + target + "BoundedView();";
+          code_ += "    return false;";
+          code_ += "  }";
+        } else if (type.base_type == BASE_TYPE_VECTOR ||
+                   type.base_type == BASE_TYPE_VECTOR64) {
+          const std::string field_offset_type =
+              field->offset64 ? "::flatbuffers::uoffset64_t"
+                              : "::flatbuffers::uoffset_t";
+          code_ += "  bool Set" + method + "Offset(size_t target_offset) {";
+          code_ += "    return mutable_view_.SetOffset<" + field_offset_type +
+                   ">(" + id + ", target_offset);";
+          code_ += "  }";
+          const Type elem = type.VectorType();
+          const std::string size_type = type.base_type == BASE_TYPE_VECTOR64
+                                            ? "::flatbuffers::uoffset64_t"
+                                            : "::flatbuffers::uoffset_t";
+          const std::string nested_name = GetNestedFlatBufferName(*field);
+          if (!nested_name.empty()) {
+            const std::string nested_view = nested_name + "BoundedView";
+            code_ += "  bool Get" + method + "AsBoundedRoot(" + nested_view +
+                     "& value) const {";
+            code_ += "    ::flatbuffers::bounded::VectorView<uint8_t, " +
+                     size_type + "> bytes;";
+            code_ += "    ::flatbuffers::bounded::BufferView buffer;";
+            code_ += "    ::flatbuffers::bounded::TableView root;";
+            code_ +=
+                std::string("    if (view_.") +
+                (field->offset64 ? "GetScalarVector64(" : "GetScalarVector(") +
+                id + ", bytes) && bytes.GetBufferView(buffer) &&";
+            code_ += "           buffer.GetRoot(root) && " + nested_view +
+                     "::FromTable(root, value)) return true;";
+            code_ += "    value = " + nested_view + "();";
+            code_ += "    return false;";
+            code_ += "  }";
+          }
+          if (field->flexbuffer) {
+            code_ += "  bool Get" + method +
+                     "Flexbuffer(::flatbuffers::bounded::FlexBufferView& "
+                     "value) const {";
+            code_ += "    value = ::flatbuffers::bounded::FlexBufferView();";
+            code_ += "    ::flatbuffers::bounded::VectorView<uint8_t, " +
+                     size_type + "> bytes;";
+            code_ += "    ::flatbuffers::bounded::BufferView buffer;";
+            code_ +=
+                std::string("    return view_.") +
+                (field->offset64 ? "GetScalarVector64(" : "GetScalarVector(") +
+                id + ", bytes) &&";
+            code_ += "           bytes.GetBufferView(buffer) &&";
+            code_ +=
+                "           ::flatbuffers::bounded::FlexBufferView::Create(";
+            code_ += "               buffer, value);";
+            code_ += "  }";
+          }
+          if ((elem.base_type == BASE_TYPE_UTYPE ||
+               elem.base_type == BASE_TYPE_UNION) &&
+              elem.enum_def) {
+            const FieldDef* type_field =
+                def->fields.Lookup(field->name + UnionTypeFieldSuffix());
+            if (type_field) {
+              const std::string union_type = GenTypeBasic(elem, true);
+              const std::string type_id =
+                  base + "::" + GenFieldOffsetName(*type_field);
+              const std::string offset_type =
+                  type.base_type == BASE_TYPE_VECTOR64
+                      ? "::flatbuffers::uoffset64_t"
+                      : "::flatbuffers::uoffset_t";
+              const std::string type_field_offset_type =
+                  type_field->offset64 ? "::flatbuffers::uoffset64_t"
+                                       : "::flatbuffers::uoffset_t";
+              const std::string value_field_offset_type =
+                  field->offset64 ? "::flatbuffers::uoffset64_t"
+                                  : "::flatbuffers::uoffset_t";
+              const std::string vector_view =
+                  "::flatbuffers::bounded::UnionVectorView<" + union_type +
+                  ", " + size_type + ", " + offset_type + ">";
+              code_ += "  bool Get" + method + "(" + vector_view +
+                       "& value) const {";
+              code_ += "    return view_.GetUnionVector<" + union_type + ", " +
+                       size_type + ", " + offset_type + ", " +
+                       type_field_offset_type + ", " + value_field_offset_type +
+                       ">(" + type_id + ", " + id + ", value);";
+              code_ += "  }";
+              code_ += "  bool Get" + method +
+                       "(size_t index, "
+                       "::flatbuffers::bounded::UnionView& value) const {";
+              code_ += "    " + vector_view + " vector;";
+              code_ += "    return Get" + method +
+                       "(vector) && vector.Get(index, value);";
+              code_ += "  }";
+            }
+          } else if (IsScalar(elem.base_type)) {
+            const std::string value = GenTypeBasic(elem, true);
+            code_ += "  bool Get" + method +
+                     "(::flatbuffers::bounded::VectorView<" + value + ", " +
+                     size_type + ">& value) const {";
+            code_ +=
+                std::string("    return view_.") +
+                (field->offset64 ? "GetScalarVector64(" : "GetScalarVector(") +
+                id + ", value);";
+            code_ += "  }";
+          } else if (elem.base_type == BASE_TYPE_STRING) {
+            code_ += "  bool Get" + method +
+                     "(::flatbuffers::bounded::OffsetVectorView<"
+                     "::flatbuffers::bounded::StringView>& value) const {";
+            code_ += "    return view_.GetStringVector(" + id + ", value);";
+            code_ += "  }";
+          } else if (elem.base_type == BASE_TYPE_STRUCT && elem.struct_def &&
+                     !elem.struct_def->fixed) {
+            code_ += "  bool Get" + method +
+                     "(::flatbuffers::bounded::OffsetVectorView<"
+                     "::flatbuffers::bounded::TableView>& value) const {";
+            code_ +=
+                std::string("    return view_.") +
+                (field->offset64 ? "GetTableVector64(" : "GetTableVector(") +
+                id + ", value);";
+            code_ += "  }";
+            const std::string target = WrapInNameSpace(*elem.struct_def);
+            code_ += "  bool Get" + method + "(size_t index, " + target +
+                     "BoundedView& value) const {";
+            code_ +=
+                "    ::flatbuffers::bounded::OffsetVectorView<"
+                "::flatbuffers::bounded::TableView> vector;";
+            code_ += "    ::flatbuffers::bounded::TableView raw;";
+            code_ +=
+                std::string("    if (view_.") +
+                (field->offset64 ? "GetTableVector64(" : "GetTableVector(") +
+                id + ", vector) && vector.Get(index, raw) && " + target +
+                "BoundedView::FromTable(raw, value)) return true;";
+            code_ += "    value = " + target + "BoundedView();";
+            code_ += "    return false;";
+            code_ += "  }";
+          } else if (elem.base_type == BASE_TYPE_STRUCT && elem.struct_def &&
+                     elem.struct_def->fixed) {
+            code_ += "  bool Get" + method +
+                     "(::flatbuffers::bounded::StructVectorView<" + size_type +
+                     ">& value) const {";
+            const std::string target = WrapInNameSpace(*elem.struct_def);
+            code_ +=
+                std::string("    return view_.") +
+                (field->offset64 ? "GetStructVector64(" : "GetStructVector(") +
+                id + ", sizeof(" + target + "), value);";
+            code_ += "  }";
+            code_ += "  bool Get" + method + "(size_t index, " + target +
+                     "BoundedView& value) const {";
+            code_ += "    ::flatbuffers::bounded::StructVectorView<" +
+                     size_type + "> vector;";
+            code_ += "    ::flatbuffers::bounded::StructView raw;";
+            code_ +=
+                std::string("    if (view_.") +
+                (field->offset64 ? "GetStructVector64(" : "GetStructVector(") +
+                id + ", sizeof(" + target +
+                "), vector) && vector.Get(index, raw) && " + target +
+                "BoundedView::FromView(raw, value)) return true;";
+            code_ += "    value = " + target + "BoundedView();";
+            code_ += "    return false;";
+            code_ += "  }";
+          }
+        }
+      }
+      code_ += " private:";
+      code_ += "  ::flatbuffers::bounded::TableView view_;";
+      code_ += "  ::flatbuffers::bounded::MutableTableView mutable_view_;";
+      code_ += "};";
+      if (cur_name_space_) SetNameSpace(nullptr);
+    }
+    code_ += "";
   }
 
   void GenStructDefaultConstructor(const StructDef& struct_def) {

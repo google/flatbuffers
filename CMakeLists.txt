@@ -124,6 +124,9 @@ set(FlatBuffers_Library_SRCS
   include/flatbuffers/array.h
   include/flatbuffers/base.h
   include/flatbuffers/buffer.h
+  include/flatbuffers/bounded_access.h
+  include/flatbuffers/bounded_access_span.h
+  include/flatbuffers/bounded_flexbuffers.h
   include/flatbuffers/buffer_ref.h
   include/flatbuffers/default_allocator.h
   include/flatbuffers/detached_buffer.h
@@ -218,6 +221,12 @@ set(FlatHash_SRCS
 set(FlatBuffers_Tests_SRCS
   ${FlatBuffers_Library_SRCS}
   src/idl_gen_fbs.cpp
+  src/binary_annotator.cpp
+  src/bfbs_gen.h
+  tests/bfbs_generator_test.h
+  tests/bfbs_generator_test.cpp
+  tests/binary_annotator_test.h
+  tests/binary_annotator_test.cpp
   tests/default_vectors_strings_test.cpp
   tests/default_vectors_strings_test.h
   tests/evolution_test.cpp
@@ -242,6 +251,10 @@ set(FlatBuffers_Tests_SRCS
   tests/native_type_test_impl.cpp
   tests/alignment_test.h
   tests/alignment_test.cpp
+  tests/bounded_access_test.h
+  tests/bounded_access_test.cpp
+  tests/bounded_test.fbs
+  tests/bounded_test_generated.h
   tests/64bit/offset64_test.h
   tests/64bit/offset64_test.cpp
   include/flatbuffers/code_generators.h
@@ -530,7 +543,46 @@ function(compile_schema_for_samples SRC_FBS OPT)
 endfunction()
 
 if(FLATBUFFERS_BUILD_TESTS)
+  set(Bounded_Test_Generated_Header
+      ${CMAKE_CURRENT_BINARY_DIR}/tests/bounded_test_generated.h)
+  add_custom_command(
+    OUTPUT ${Bounded_Test_Generated_Header}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/tests
+    COMMAND $<TARGET_FILE:flatc> --cpp --gen-bounded
+            -o ${CMAKE_CURRENT_BINARY_DIR}/tests
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/bounded_test.fbs
+    DEPENDS flatc tests/bounded_test.fbs
+    VERBATIM
+  )
+  list(APPEND FlatBuffers_Tests_SRCS
+       ${Bounded_Test_Generated_Header}
+       tests/bounded_test.fbs)
+
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND
+     CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 18)
+    add_library(bounded_access_enforcement OBJECT
+                tests/bounded_access_enforcement.cpp
+                tests/bounded_access_span_enforcement.cpp
+                tests/bounded_numeric_enforcement.cpp
+                tests/bounded_flexbuffers_enforcement.cpp
+                tests/binary_annotator_buffer_enforcement.cpp)
+    target_include_directories(bounded_access_enforcement PRIVATE
+                               ${CMAKE_CURRENT_SOURCE_DIR}/include
+                               ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    set_target_properties(bounded_access_enforcement PROPERTIES
+                          CXX_STANDARD 11
+                          CXX_STANDARD_REQUIRED ON)
+    target_compile_options(bounded_access_enforcement PRIVATE
+      -Wunsafe-buffer-usage
+      -Wunsafe-buffer-usage-in-libc-call
+      -Werror=unsafe-buffer-usage
+      -Werror=unsafe-buffer-usage-in-libc-call)
+  endif()
+
   add_executable(flattests ${FlatBuffers_Tests_SRCS})
+  if(TARGET bounded_access_enforcement)
+    add_dependencies(flattests bounded_access_enforcement)
+  endif()
   target_link_libraries(flattests PRIVATE $<BUILD_INTERFACE:ProjectConfig>)
   target_include_directories(flattests PUBLIC 
     # Ideally everything is fully qualified from the root directories

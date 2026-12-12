@@ -1114,7 +1114,7 @@ class TsGenerator : public BaseGenerator {
 
       const auto union_enum_loop = [&](const std::string& accessor_str) {
         ret += "  switch(" + enum_type + "[type]) {\n";
-        ret += "    case 'NONE': return " + null_keyword_ + "; \n";
+        ret += "    case 'NONE': return " + null_keyword_ + ";\n";
 
         for (auto it = enum_def.Vals().begin(); it != enum_def.Vals().end();
              ++it) {
@@ -1147,9 +1147,9 @@ class TsGenerator : public BaseGenerator {
 
       ret += "\n\nexport function " + GenUnionListConvFuncName(enum_def) +
              "(\n  type: " + GetTypeName(enum_def) +
-             ", \n  accessor: (index: number, obj:" + valid_union_type +
+             ",\n  accessor: (index: number, obj:" + valid_union_type +
              ") => " + valid_union_type_with_null +
-             ", \n  index: number\n): " + valid_union_type_with_null + " {\n";
+             ",\n  index: number\n): " + valid_union_type_with_null + " {\n";
       union_enum_loop("accessor(index, ");
       ret += "}";
 

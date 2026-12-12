@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 
 #include "flatbuffers/base.h"
 #include "flatbuffers/default_allocator.h"
@@ -90,7 +91,7 @@ class vector_downward {
 
   void clear() {
     if (buf_) {
-      cur_ = buf_ + reserved_;
+      cur_ = std::next(buf_, reserved_);
     } else {
       reserved_ = 0;
       cur_ = nullptr;
@@ -155,7 +156,8 @@ class vector_downward {
   inline uint8_t* make_space(size_t len) {
     if (len) {
       ensure_space(len);
-      cur_ -= len;
+      FLATBUFFERS_ASSERT(len <= unused_buffer_size());
+      cur_ = std::prev(cur_, static_cast<ptrdiff_t>(len));
       size_ += static_cast<SizeT>(len);
     }
     return cur_;
@@ -165,18 +167,24 @@ class vector_downward {
   Allocator* get_custom_allocator() { return allocator_; }
 
   // The current offset into the buffer.
-  size_t offset() const { return cur_ - buf_; }
+  size_t offset() const {
+    FLATBUFFERS_ASSERT(size_ <= reserved_);
+    return reserved_ - size_;
+  }
 
   // The total size of the vector (both the buffer and scratch parts).
   inline SizeT size() const { return size_; }
 
   // The size of the buffer part of the vector that is currently unused.
   SizeT unused_buffer_size() const {
-    return static_cast<SizeT>(cur_ - scratch_);
+    return cur_ == scratch_ ? 0
+                            : static_cast<SizeT>(std::distance(scratch_, cur_));
   }
 
   // The size of the scratch part of the vector.
-  SizeT scratch_size() const { return static_cast<SizeT>(scratch_ - buf_); }
+  SizeT scratch_size() const {
+    return buf_ ? static_cast<SizeT>(std::distance(buf_, scratch_)) : 0;
+  }
 
   size_t capacity() const { return reserved_; }
 
@@ -195,11 +203,14 @@ class vector_downward {
     return scratch_;
   }
 
-  uint8_t* data_at(size_t offset) const { return buf_ + reserved_ - offset; }
+  uint8_t* data_at(size_t offset) const {
+    FLATBUFFERS_ASSERT(offset <= reserved_);
+    return std::next(buf_, reserved_ - offset);
+  }
 
   void push(const uint8_t* bytes, size_t num) {
     if (num > 0) {
-      memcpy(make_space(num), bytes, num);
+      std::copy_n(bytes, num, make_space(num));
     }
   }
 
@@ -214,28 +225,31 @@ class vector_downward {
   void scratch_push_small(const T& t) {
     ensure_space(sizeof(T));
     *reinterpret_cast<T*>(scratch_) = t;
-    scratch_ += sizeof(T);
+    scratch_ = std::next(buf_, scratch_size() + sizeof(T));
   }
 
   // fill() is most frequently called with small byte counts (<= 4),
   // which is why we're using loops rather than calling memset.
   void fill(size_t zero_pad_bytes) {
-    make_space(zero_pad_bytes);
-    for (size_t i = 0; i < zero_pad_bytes; i++) cur_[i] = 0;
+    std::fill_n(make_space(zero_pad_bytes), zero_pad_bytes, uint8_t(0));
   }
 
   // Version for when we know the size is larger.
   // Precondition: zero_pad_bytes > 0
   void fill_big(size_t zero_pad_bytes) {
-    memset(make_space(zero_pad_bytes), 0, zero_pad_bytes);
+    std::fill_n(make_space(zero_pad_bytes), zero_pad_bytes, uint8_t(0));
   }
 
   void pop(size_t bytes_to_remove) {
-    cur_ += bytes_to_remove;
+    FLATBUFFERS_ASSERT(bytes_to_remove <= size_);
+    cur_ = std::next(buf_, offset() + bytes_to_remove);
     size_ -= static_cast<SizeT>(bytes_to_remove);
   }
 
-  void scratch_pop(size_t bytes_to_remove) { scratch_ -= bytes_to_remove; }
+  void scratch_pop(size_t bytes_to_remove) {
+    FLATBUFFERS_ASSERT(bytes_to_remove <= scratch_size());
+    scratch_ = std::next(buf_, scratch_size() - bytes_to_remove);
+  }
 
   void swap(vector_downward& other) {
     using std::swap;
@@ -288,8 +302,8 @@ class vector_downward {
     } else {
       buf_ = Allocate(allocator_, reserved_);
     }
-    cur_ = buf_ + reserved_ - old_size;
-    scratch_ = buf_ + old_scratch_size;
+    cur_ = std::next(buf_, reserved_ - old_size);
+    scratch_ = std::next(buf_, old_scratch_size);
   }
 };
 

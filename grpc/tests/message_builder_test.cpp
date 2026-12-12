@@ -7,14 +7,82 @@ using MyGame::Example::Any_NONE;
 using MyGame::Example::CreateStat;
 using MyGame::Example::Vec3;
 
+struct MessageTestMonsterBoundedView {
+  flatbuffers::bounded::TableView table;
+
+  static bool Create(const flatbuffers::bounded::BufferView& buffer,
+                     MessageTestMonsterBoundedView& output,
+                     bool size_prefixed = false) {
+    flatbuffers::bounded::TableView root;
+    if (!buffer.GetRoot(root, size_prefixed)) return false;
+    output.table = root;
+    return true;
+  }
+
+  bool GetName(flatbuffers::bounded::StringView& value) const {
+    return table.GetString(Monster::VT_NAME, value);
+  }
+
+  bool GetColor(Color& value) const {
+    uint8_t encoded_color;
+    if (!table.GetScalar(Monster::VT_COLOR,
+                         static_cast<uint8_t>(MyGame::Example::Color_Green),
+                         encoded_color)) {
+      return false;
+    }
+    value = static_cast<Color>(encoded_color);
+    return true;
+  }
+};
+
+struct MessageTestMonsterMutableBoundedView {
+  flatbuffers::bounded::MutableTableView table;
+
+  static bool CreateVerifiedMutable(
+      uint8_t* data, size_t size, MessageTestMonsterMutableBoundedView& output,
+      bool size_prefixed = false) {
+    output.table = flatbuffers::bounded::MutableTableView();
+    flatbuffers::Verifier verifier(data, size);
+    const bool verified =
+        size_prefixed ? verifier.VerifySizePrefixedBuffer<Monster>(nullptr)
+                      : verifier.VerifyBuffer<Monster>(nullptr);
+    return verified && flatbuffers::bounded::MutableTableView::GetRoot(
+                           flatbuffers::bounded::MutableBufferView(data, size),
+                           output.table, size_prefixed);
+  }
+
+  bool PreserveNameOffset() const {
+    flatbuffers::bounded::TableView read_only;
+    size_t field_location = 0;
+    size_t target_offset = 0;
+    bool present = false;
+    return table.GetTableView(read_only) &&
+           read_only.GetTargetOffset(Monster::VT_NAME, field_location,
+                                     target_offset, present) &&
+           present && table.SetOffset(Monster::VT_NAME, target_offset);
+  }
+};
+
 bool verify(flatbuffers::grpc::Message<Monster>& msg,
             const std::string& expected_name, Color expected_color) {
-  const Monster* monster = msg.GetRoot();
-  const auto name = monster->name()->str();
-  const auto color = monster->color();
+  MessageTestMonsterBoundedView root_view;
+  flatbuffers::bounded::StringView bounded_name;
+  Color bounded_color;
+  const char* name_data;
+  size_t name_size;
+  TEST_ASSERT(msg.GetBoundedRootView(root_view));
+  TEST_ASSERT(root_view.GetName(bounded_name));
+  TEST_ASSERT(bounded_name.GetSpan(name_data, name_size));
+  TEST_ASSERT(root_view.GetColor(bounded_color));
+  const std::string name(name_data, name_size);
+  const Monster* legacy_monster = msg.GetRoot();
+  const auto legacy_name = legacy_monster->name()->str();
+  const auto legacy_color = legacy_monster->color();
   TEST_EQ(name, expected_name);
-  TEST_EQ(color, expected_color);
-  return (name == expected_name) && (color == expected_color);
+  TEST_EQ(bounded_color, expected_color);
+  TEST_EQ(name, legacy_name);
+  TEST_EQ(bounded_color, legacy_color);
+  return (name == expected_name) && (bounded_color == expected_color);
 }
 
 bool release_n_verify(flatbuffers::grpc::MessageBuilder& mbb,
@@ -341,11 +409,48 @@ void builder_move_assign_conversion_after_finish_test() {
   }
 }
 
+void message_root_view_bounds_test() {
+  const uint8_t malformed_root[] = {0, 0, 0, 0};
+  flatbuffers::grpc::MessageBuilder builder;
+  builder.Finish(populate1(builder));
+  flatbuffers::grpc::Message<Monster> valid = builder.ReleaseMessage<Monster>();
+  MessageTestMonsterBoundedView root;
+  TEST_ASSERT(valid.GetBoundedRootView(root));
+  flatbuffers::bounded::TableView legacy_view;
+  TEST_ASSERT(valid.GetRootView(legacy_view));
+  TEST_ASSERT(legacy_view.valid());
+  const Monster* const read_root = valid.GetRoot();
+  TEST_ASSERT(read_root != nullptr);
+  TEST_EQ(read_root->name()->str(), m1_name());
+  Monster* const mutable_root = valid.GetMutableRoot();
+  TEST_ASSERT(mutable_root != nullptr);
+  TEST_ASSERT(mutable_root->mutate_color(MyGame::Example::Color_Blue));
+  TEST_EQ(valid.GetRoot()->color(), MyGame::Example::Color_Blue);
+  MessageTestMonsterMutableBoundedView bounded_mutable_root_view;
+  TEST_ASSERT(
+      valid.GetVerifiedMutableBoundedRootView(bounded_mutable_root_view));
+  TEST_ASSERT(bounded_mutable_root_view.PreserveNameOffset());
+
+  ::grpc::Slice slice(malformed_root, sizeof(malformed_root));
+  flatbuffers::grpc::Message<Monster> message(slice);
+  TEST_ASSERT(!message.GetBoundedRootView(root));
+  flatbuffers::bounded::StringView name;
+  TEST_ASSERT(!root.GetName(name));
+  TEST_ASSERT(!message.GetRootView(legacy_view));
+  TEST_ASSERT(!legacy_view.valid());
+  TEST_ASSERT(message.GetRoot() == nullptr);
+  TEST_ASSERT(message.GetMutableRoot() == nullptr);
+  TEST_ASSERT(
+      !message.GetVerifiedMutableBoundedRootView(bounded_mutable_root_view));
+  TEST_ASSERT(!bounded_mutable_root_view.table.valid());
+}
+
 void message_builder_tests() {
   using flatbuffers::FlatBufferBuilder;
   using flatbuffers::grpc::MessageBuilder;
 
   slice_allocator_tests();
+  message_root_view_bounds_test();
 
 #ifndef __APPLE__
   builder_move_ctor_conversion_before_finish_half_n_half_table_test();

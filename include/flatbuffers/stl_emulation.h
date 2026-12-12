@@ -25,6 +25,7 @@
 #include <vector>
 #include <memory>
 #include <limits>
+#include <iterator>
 
 #ifndef FLATBUFFERS_USE_STD_OPTIONAL
   // Detect C++17 compatible compiler.
@@ -375,7 +376,9 @@ class span FLATBUFFERS_FINAL_CLASS {
     using Iterator = internal::SpanIterator<T>;
 
     Iterator begin() const { return Iterator(data()); }
-    Iterator end() const   { return Iterator(data() + size()); }
+    Iterator end() const {
+      return Iterator(size() ? std::next(data(), size()) : data());
+    }
   #endif
 
   // Returns a reference to the idx-th element of the sequence.
@@ -472,6 +475,23 @@ class span FLATBUFFERS_FINAL_CLASS {
   size_type count_;
 };
 #endif  // defined(FLATBUFFERS_USE_STD_SPAN)
+
+// Checked access for callers that want to use a span's carried extent instead
+// of the legacy unchecked operator[]. The returned pointer is valid while the
+// span's underlying storage remains valid.
+template <typename T, std::size_t Extent>
+inline bool TryGetSpanElement(flatbuffers::span<T, Extent> elements,
+                              std::size_t index, T*& element) {
+  element = nullptr;
+  if (index >= elements.size() ||
+      index > static_cast<std::size_t>(
+                  (std::numeric_limits<std::ptrdiff_t>::max)())) {
+    return false;
+  }
+  element = std::next(elements.data(),
+                      static_cast<std::ptrdiff_t>(index));
+  return true;
+}
 
 #if !defined(FLATBUFFERS_SPAN_MINIMAL)
 template<class ElementType, std::size_t Extent>

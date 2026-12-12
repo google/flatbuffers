@@ -4,8 +4,8 @@
 #include <memory>
 
 #include "benchmarks/cpp/bench.h"
-#include "benchmarks/cpp/flatbuffers/bench_generated.h"
 #include "flatbuffers/flatbuffers.h"
+#include "generated/bench_generated.h"
 
 using namespace flatbuffers;
 using namespace benchmarks_flatbuffers;
@@ -13,8 +13,9 @@ using namespace benchmarks_flatbuffers;
 namespace {
 
 struct FlatBufferBench : Bench {
-  explicit FlatBufferBench(int64_t initial_size, Allocator* allocator)
-      : fbb(initial_size, allocator, false) {}
+  explicit FlatBufferBench(int64_t initial_size, Allocator* allocator,
+                           bool use_bounded)
+      : fbb(initial_size, allocator, false), use_bounded_(use_bounded) {}
 
   uint8_t* Encode(void*, int64_t& len) override {
     fbb.Clear();
@@ -41,6 +42,7 @@ struct FlatBufferBench : Bench {
   }
 
   int64_t Use(void* decoded) override {
+    if (use_bounded_) return UseBounded();
     sum = 0;
     auto foobarcontainer = GetFooBarContainer(decoded);
     sum = 0;
@@ -65,10 +67,71 @@ struct FlatBufferBench : Bench {
     return sum;
   }
 
+  int64_t UseBounded() {
+    sum = 0;
+    FooBarContainerBoundedView container;
+    if (!FooBarContainerBoundedView::Create(
+            bounded::BufferView(fbb.GetBufferPointer(), fbb.GetSize()),
+            container)) {
+      return 0;
+    }
+    bool initialized = false;
+    Enum fruit = Enum_Apples;
+    bounded::StringView location;
+    if (!container.GetInitialized(initialized) || !container.GetFruit(fruit) ||
+        !container.GetLocation(location)) {
+      return 0;
+    }
+    Add(initialized);
+    Add(static_cast<int64_t>(location.size()));
+    Add(static_cast<int64_t>(fruit));
+
+    bounded::OffsetVectorView<bounded::TableView> list;
+    if (!container.GetList(list)) return 0;
+    for (size_t i = 0; i < list.size(); ++i) {
+      bounded::TableView raw_element;
+      FooBarBoundedView element;
+      bounded::StringView name;
+      double rating = 0.0;
+      uint8_t postfix = 0;
+      BarBoundedView bar;
+      float ratio = 0.0f;
+      uint16_t size = 0;
+      int32_t time = 0;
+      FooBoundedView parent;
+      uint64_t id = 0;
+      int16_t count = 0;
+      int8_t prefix = 0;
+      uint32_t length = 0;
+      if (!list.Get(i, raw_element) ||
+          !FooBarBoundedView::FromTable(raw_element, element) ||
+          !element.GetName(name) || !element.GetRating(rating) ||
+          !element.GetPostfix(postfix) || !element.GetSibling(bar) ||
+          !bar.GetRatio(ratio) || !bar.GetSize(size) || !bar.GetTime(time) ||
+          !bar.GetParent(parent) || !parent.GetId(id) ||
+          !parent.GetCount(count) || !parent.GetPrefix(prefix) ||
+          !parent.GetLength(length)) {
+        return 0;
+      }
+      Add(static_cast<int64_t>(name.size()));
+      Add(postfix);
+      Add(static_cast<int64_t>(rating));
+      Add(static_cast<int64_t>(ratio));
+      Add(size);
+      Add(time);
+      Add(count);
+      Add(static_cast<int64_t>(id));
+      Add(prefix);
+      Add(length);
+    }
+    return sum;
+  }
+
   void* Decode(void* buffer, int64_t) override { return buffer; }
   void Dealloc(void*) override {};
 
   FlatBufferBuilder fbb;
+  bool use_bounded_;
 };
 
 }  // namespace
@@ -76,5 +139,11 @@ struct FlatBufferBench : Bench {
 std::unique_ptr<Bench> NewFlatBuffersBench(int64_t initial_size,
                                            Allocator* allocator) {
   return std::unique_ptr<FlatBufferBench>(
-      new FlatBufferBench(initial_size, allocator));
+      new FlatBufferBench(initial_size, allocator, false));
+}
+
+std::unique_ptr<Bench> NewBoundedFlatBuffersBench(int64_t initial_size,
+                                                  Allocator* allocator) {
+  return std::unique_ptr<FlatBufferBench>(
+      new FlatBufferBench(initial_size, allocator, true));
 }

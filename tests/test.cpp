@@ -15,10 +15,13 @@
  */
 #include <stdint.h>
 
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <string>
+#include <vector>
 
 #if defined(__ANDROID__)
 #define INCLUDE_64_BIT_TESTS 0
@@ -34,6 +37,10 @@
 #include "third_party/absl/container/flat_hash_set.h"
 #endif
 #include "alignment_test.h"
+#include "bfbs_generator_test.h"
+#include "binary_annotator.h"
+#include "binary_annotator_test.h"
+#include "bounded_access_test.h"
 #include "cross_namespace_pack_test_generated.h"
 #include "default_vectors_strings_test.h"
 #include "evolution_test.h"
@@ -73,6 +80,7 @@ void FlatBufferBuilderTest();
 
 namespace flatbuffers {
 namespace tests {
+
 namespace {
 
 // clang-format off
@@ -440,6 +448,28 @@ void UninitializedVectorTest() {
   TEST_EQ(test_1->b(), 40);
 }
 
+void StringLessThanTest() {
+  const char prefix[] = {'a', '\0', 'b'};
+  const char longer[] = {'a', '\0', 'b', 'x'};
+  const char embedded_less[] = {'a', '\0', 'b'};
+  const char embedded_greater[] = {'a', '\0', 'c'};
+  const char high_byte[] = {static_cast<char>(0x80)};
+  const char ascii_byte[] = {'z'};
+  TEST_EQ(StringLessThan(prefix, sizeof(prefix), longer, sizeof(longer)), true);
+  TEST_EQ(StringLessThan(longer, sizeof(longer), prefix, sizeof(prefix)),
+          false);
+  TEST_EQ(StringLessThan(embedded_less, sizeof(embedded_less), embedded_greater,
+                         sizeof(embedded_greater)),
+          true);
+  TEST_EQ(StringLessThan(high_byte, sizeof(high_byte), ascii_byte,
+                         sizeof(ascii_byte)),
+          false);
+  TEST_EQ(StringLessThan(ascii_byte, sizeof(ascii_byte), high_byte,
+                         sizeof(high_byte)),
+          true);
+  TEST_EQ(StringLessThan(nullptr, 0, prefix, sizeof(prefix)), true);
+}
+
 void EqualOperatorTest() {
   MonsterT a;
   MonsterT b;
@@ -623,6 +653,9 @@ void FlatbuffersSpanTest() {
   span<char> c3;
   TEST_EQ(c3.size(), 0);
   TEST_ASSERT(c1.empty() && c2.empty() && c3.empty());
+  TEST_ASSERT(c1.begin() == c1.end());
+  TEST_ASSERT(c2.begin() == c2.end());
+  TEST_ASSERT(c3.begin() == c3.end());
 
   int i_data7[7] = {0, 1, 2, 3, 4, 5, 6};
   span<int, 7> i1(&i_data7[0], 7);
@@ -631,6 +664,7 @@ void FlatbuffersSpanTest() {
   TEST_EQ(i1.empty(), false);
   TEST_EQ(i1.size(), i2.size());
   TEST_EQ(i1.data(), i_data7);
+  TEST_ASSERT(i1.begin() != i1.end());
   TEST_EQ(i1[2], 2);
   // Make const span from a non-const one.
   span<const int, 7> i3(i1);
@@ -672,7 +706,13 @@ void FlatbuffersSpanTest() {
   fbs_int3.CopyFromSpan(fbs_int3_data);
   TEST_EQ(fbs_int3.Get(1), 2);
   const int fbs_cint3_data[3] = {2, 3, 4};
-  fbs_int3.CopyFromSpan(fbs_cint3_data);
+  const span<const int, 3> fbs_cint3_span(fbs_cint3_data);
+  const int* checked_span_element = nullptr;
+  TEST_ASSERT(TryGetSpanElement(fbs_cint3_span, 2, checked_span_element));
+  TEST_EQ(*checked_span_element, 4);
+  TEST_ASSERT(!TryGetSpanElement(fbs_cint3_span, 3, checked_span_element));
+  TEST_ASSERT(checked_span_element == nullptr);
+  fbs_int3.CopyFromSpan(fbs_cint3_span);
   TEST_EQ(fbs_int3.Get(1), 3);
   // Check with Array<Enum, N>
   enum class Dummy : uint16_t { Zero = 0, One, Two };
@@ -1142,6 +1182,118 @@ void TestEmbeddedBinarySchema(const std::string& tests_data_path) {
   TEST_EQ(parserGen.Deserialize(MyGame::Example::MonsterBinarySchema::data(),
                                 MyGame::Example::MonsterBinarySchema::size()),
           true);
+
+  // Exercise the same schema through the size-prefixed bounded-root path.
+  Parser schema_source;
+  TEST_ASSERT(
+      schema_source.Deserialize(MyGame::Example::MonsterBinarySchema::data(),
+                                MyGame::Example::MonsterBinarySchema::size()));
+  Parser schema_pointer_parser;
+  TEST_ASSERT(schema_pointer_parser.Deserialize(
+      reflection::GetSchema(MyGame::Example::MonsterBinarySchema::data())));
+  TEST_EQ(schema_source.file_identifier_,
+          schema_pointer_parser.file_identifier_);
+  TEST_EQ(schema_source.file_extension_, schema_pointer_parser.file_extension_);
+  TEST_EQ(static_cast<uint64_t>(schema_source.advanced_features_),
+          static_cast<uint64_t>(schema_pointer_parser.advanced_features_));
+
+  // Services and RPC calls in BFBS are extent-walked on the pointer-plus-size
+  // route and retain the legacy reflection::Schema* behavior.
+  std::string service_schema;
+  TEST_EQ(flatbuffers::LoadFile((tests_data_path + "service_test.fbs").c_str(),
+                                false, &service_schema),
+          true);
+  Parser service_source;
+  TEST_ASSERT(service_source.Parse(service_schema.c_str()));
+  service_source.Serialize();
+  const uint8_t* serialized_service_schema =
+      service_source.builder_.GetBufferPointer();
+  const size_t serialized_service_schema_size =
+      service_source.builder_.GetSize();
+  Parser bounded_service_parser;
+  Parser pointer_service_parser;
+  TEST_ASSERT(bounded_service_parser.Deserialize(
+      serialized_service_schema, serialized_service_schema_size));
+  TEST_ASSERT(pointer_service_parser.Deserialize(
+      reflection::GetSchema(serialized_service_schema)));
+  TEST_EQ(bounded_service_parser.services_.vec.size(), size_t(1));
+  TEST_EQ(pointer_service_parser.services_.vec.size(), size_t(1));
+  TEST_EQ(bounded_service_parser.services_.vec[0]->calls.vec.size(), size_t(4));
+  TEST_EQ(pointer_service_parser.services_.vec[0]->calls.vec.size(), size_t(4));
+  bounded_service_parser.Serialize();
+  pointer_service_parser.Serialize();
+  TEST_EQ(bounded_service_parser.builder_.GetSize(),
+          pointer_service_parser.builder_.GetSize());
+  TEST_EQ(std::memcmp(bounded_service_parser.builder_.GetBufferPointer(),
+                      pointer_service_parser.builder_.GetBufferPointer(),
+                      bounded_service_parser.builder_.GetSize()),
+          0);
+
+  std::vector<uint8_t> embedded_nul_schema(
+      MyGame::Example::MonsterBinarySchema::data(),
+      MyGame::Example::MonsterBinarySchema::data() +
+          MyGame::Example::MonsterBinarySchema::size());
+  const reflection::Schema* embedded_nul_root =
+      reflection::GetSchema(embedded_nul_schema.data());
+  const auto* embedded_nul_identifier = embedded_nul_root->file_ident();
+  TEST_NOTNULL(embedded_nul_identifier);
+  TEST_ASSERT(embedded_nul_identifier->size() > 1);
+  const bounded::BufferView embedded_nul_bytes(embedded_nul_schema.data(),
+                                               embedded_nul_schema.size());
+  size_t embedded_nul_offset = 0;
+  TEST_ASSERT(embedded_nul_bytes.OffsetOf(
+      reinterpret_cast<const uint8_t*>(embedded_nul_identifier->c_str()),
+      embedded_nul_identifier->size(), embedded_nul_offset));
+  const bounded::MutableBufferView writable_embedded_nul_schema(
+      embedded_nul_schema.data(), embedded_nul_schema.size());
+  TEST_ASSERT(writable_embedded_nul_schema.Write(embedded_nul_offset + 1,
+                                                 static_cast<uint8_t>(0)));
+  Verifier embedded_nul_verifier(embedded_nul_schema.data(),
+                                 embedded_nul_schema.size());
+  TEST_ASSERT(reflection::VerifySchemaBuffer(embedded_nul_verifier));
+  Parser bounded_embedded_nul_parser;
+  Parser pointer_embedded_nul_parser;
+  TEST_ASSERT(bounded_embedded_nul_parser.Deserialize(
+      embedded_nul_schema.data(), embedded_nul_schema.size()));
+  TEST_ASSERT(pointer_embedded_nul_parser.Deserialize(
+      reflection::GetSchema(embedded_nul_schema.data())));
+  TEST_EQ(bounded_embedded_nul_parser.file_identifier_,
+          pointer_embedded_nul_parser.file_identifier_);
+
+  schema_source.opts.size_prefixed = true;
+  schema_source.Serialize();
+  const uint8_t* size_prefixed_data = schema_source.builder_.GetBufferPointer();
+  const size_t size_prefixed_size = schema_source.builder_.GetSize();
+  Verifier size_prefixed_verifier(size_prefixed_data, size_prefixed_size);
+  TEST_ASSERT(
+      reflection::VerifySizePrefixedSchemaBuffer(size_prefixed_verifier));
+  Parser size_prefixed_parser;
+  TEST_ASSERT(
+      size_prefixed_parser.Deserialize(size_prefixed_data, size_prefixed_size));
+  TEST_NOTNULL(size_prefixed_parser.LookupStruct("MyGame.Example.Monster"));
+
+  // The legacy overload verifies the prefix does not exceed the supplied
+  // extent but reads the complete supplied buffer. Preserve acceptance of a
+  // shorter in-range prefix while carrying the caller extent in BufferView.
+  std::vector<uint8_t> short_size_prefixed_schema;
+  std::copy_n(size_prefixed_data, size_prefixed_size,
+              std::back_inserter(short_size_prefixed_schema));
+  const uoffset_t declared_size = ReadScalar<uoffset_t>(size_prefixed_data);
+  TEST_ASSERT(declared_size > 0);
+  WriteScalar(short_size_prefixed_schema.data(), declared_size - 1);
+  Parser short_size_prefixed_parser;
+  TEST_ASSERT(short_size_prefixed_parser.Deserialize(
+      short_size_prefixed_schema.data(), short_size_prefixed_schema.size()));
+
+  std::vector<uint8_t> truncated_size_prefixed_schema;
+  std::copy_n(size_prefixed_data, size_prefixed_size,
+              std::back_inserter(truncated_size_prefixed_schema));
+  WriteScalar(truncated_size_prefixed_schema.data(), declared_size + 1);
+  Parser truncated_size_prefixed_parser;
+  TEST_ASSERT(!truncated_size_prefixed_parser.Deserialize(
+      truncated_size_prefixed_schema.data(),
+      truncated_size_prefixed_schema.size()));
+
   TEST_EQ(parserOrg.Parse(jsonfile.c_str()), true);
 
   // First, verify it, just in case:
@@ -1223,18 +1375,30 @@ void NestedVerifierTest() {
     // Add the nested monster as a vector of bytes.
     auto nested_monster_bytes = builder.CreateVector(
         nested_builder.GetBufferPointer(), nested_builder.GetSize());
+    flexbuffers::Builder nested_flex_builder;
+    nested_flex_builder.Int(42);
+    nested_flex_builder.Finish();
+    auto nested_flex_bytes =
+        builder.CreateVector(nested_flex_builder.GetBuffer());
 
     auto name = builder.CreateString("OuterMonster");
 
     MonsterBuilder mon_builder(builder);
     mon_builder.add_name(name);
     mon_builder.add_testnestedflatbuffer(nested_monster_bytes);
+    mon_builder.add_flex(nested_flex_bytes);
     FinishMonsterBuffer(builder, mon_builder.Finish());
 
     // Verify the root monster, which includes verifing the nested monster
     flatbuffers::Verifier verifier(builder.GetBufferPointer(),
                                    builder.GetSize());
     TEST_EQ(true, VerifyMonsterBuffer(verifier));
+    std::vector<uint8_t> flex_reuse_tracker;
+    flatbuffers::Verifier tracked_verifier(builder.GetBufferPointer(),
+                                           builder.GetSize());
+    tracked_verifier.SetFlexReuseTracker(&flex_reuse_tracker);
+    TEST_EQ(true, VerifyMonsterBuffer(tracked_verifier));
+    TEST_EQ(flex_reuse_tracker.size(), nested_flex_builder.GetBuffer().size());
   }
 
   {
@@ -1265,6 +1429,23 @@ void NestedVerifierTest() {
     flatbuffers::Verifier no_check_nested(builder.GetBufferPointer(),
                                           builder.GetSize(), options);
     TEST_EQ(true, VerifyMonsterBuffer(no_check_nested));
+  }
+
+  {
+    // FlexBuffers validation remains enabled independently of the optional
+    // nested-FlatBuffer verifier check.
+    flatbuffers::FlatBufferBuilder builder;
+    const uint8_t invalid_flex_buffer[] = {0};
+    auto invalid_flex_bytes = builder.CreateVector(invalid_flex_buffer, 1);
+    auto name = builder.CreateString("InvalidFlexBuffer");
+    MonsterBuilder mon_builder(builder);
+    mon_builder.add_name(name);
+    mon_builder.add_flex(invalid_flex_bytes);
+    FinishMonsterBuffer(builder, mon_builder.Finish());
+
+    flatbuffers::Verifier verifier(builder.GetBufferPointer(),
+                                   builder.GetSize());
+    TEST_EQ(false, VerifyMonsterBuffer(verifier));
   }
 
   {
@@ -1317,6 +1498,20 @@ void SizeVerifierTest() {
 
   // Verify that the size verifier computed the correct size.
   TEST_EQ(length, size_verifier.GetComputedSize());
+
+  // A 64-bit size prefix may leave room for the root offset but not its file
+  // identifier. Reject it before reading the identifier past this buffer.
+  uint8_t truncated_size_prefixed[sizeof(flatbuffers::uoffset64_t) +
+                                  sizeof(flatbuffers::uoffset_t)] = {};
+  flatbuffers::WriteScalar<flatbuffers::uoffset64_t>(
+      truncated_size_prefixed, sizeof(flatbuffers::uoffset_t));
+  flatbuffers::Verifier truncated_verifier(truncated_size_prefixed,
+                                           sizeof(truncated_size_prefixed));
+  const bool accepts_truncated =
+      truncated_verifier
+          .VerifySizePrefixedBuffer<Monster, flatbuffers::uoffset64_t>(
+              MonsterIdentifier());
+  TEST_EQ(false, accepts_truncated);
 }
 
 template <class T, class Container>
@@ -1727,11 +1922,12 @@ static void Offset64Tests() {
 void CrossNamespacePackTest() {
   // Build a Consumer with a cross-namespace TableWithNative reference.
   foo::ConsumerT consumer;
-  consumer.c1 = std::make_unique<native::TableWithNativeT>();
+  consumer.c1.reset(new native::TableWithNativeT());
   consumer.c1->value = 42;
 
   // Add a vector element too.
-  consumer.c2.push_back(std::make_unique<native::TableWithNativeT>());
+  consumer.c2.push_back(std::unique_ptr<native::TableWithNativeT>(
+      new native::TableWithNativeT()));
   consumer.c2[0]->value = 99;
 
   // Pack and verify round-trip.
@@ -1739,7 +1935,7 @@ void CrossNamespacePackTest() {
   fbb.Finish(foo::Consumer::Pack(fbb, &consumer));
 
   auto* packed = flatbuffers::GetRoot<foo::Consumer>(fbb.GetBufferPointer());
-  auto unpacked = packed->UnPack();
+  std::unique_ptr<foo::ConsumerT> unpacked(packed->UnPack());
   TEST_EQ(unpacked->c1->value, 42);
   TEST_EQ(unpacked->c2.size(), 1);
   TEST_EQ(unpacked->c2[0]->value, 99);
@@ -1787,6 +1983,26 @@ int FlatBufferTests(const std::string& tests_data_path) {
   InvalidNestedFlatbufferTest(tests_data_path);
   JsonDefaultTest(tests_data_path);
   JsonEnumsTest(tests_data_path);
+  JsonNestedFlexbuffersTest(tests_data_path);
+  BoundedJsonMalformedTableRegressionTest();
+  BoundedJsonScalarVectorTest();
+  BoundedJsonStringVectorTest();
+  BoundedJsonTableVectorTest();
+  BoundedJsonUnionVectorTest();
+  BoundedJsonFixedStructVectorTest();
+  BoundedJsonFixedStructArrayTest();
+  BoundedJsonNestedFixedStructTest();
+  BoundedJsonFixedStructArrayOfStructsTest();
+  BoundedGenTextFromTableTest();
+  BinaryAnnotatorRejectsUnverifiedSchemaTest();
+  BfbsGeneratorRejectsInvalidLengthTest();
+  BfbsGeneratorRejectsInvalidEnumUnderlyingTypeTest();
+  BfbsGeneratorRejectsDuplicateFieldIdsTest();
+  BfbsDeserializerAcceptsEmptyNestedVTableTest();
+  BfbsDeserializerRejectsInvalidBaseTypeTest();
+  BfbsDeserializerRejectsNegativeObjectSizeTest();
+  BfbsDeserializeRejectsDuplicateFieldsWithoutDanglingPointersTest();
+  JsonNestedFlatbuffersTest(tests_data_path);
   TestMonsterExtraFloats(tests_data_path);
   ParseIncorrectMonsterJsonTest(tests_data_path);
   FixedLengthArraySpanTest(tests_data_path);
@@ -1799,6 +2015,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
 #endif
 
   UtilConvertCase();
+  StripPrefixTest();
 
   FuzzTest1();
   FuzzTest2();
@@ -1832,8 +2049,11 @@ int FlatBufferTests(const std::string& tests_data_path) {
   FlexBuffersDeprecatedTest();
   UninitializedVectorTest();
   EqualOperatorTest();
+  StringLessThanTest();
   NumericUtilsTest();
   IsAsciiUtilsTest();
+  BoundedUTF8Test();
+  BufferToHexTextTest();
   ValidFloatTest();
   InvalidFloatTest();
   FixedLengthArrayTest();
@@ -1844,6 +2064,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   FixedLengthArrayConstructorTest();
   FixedLengthArrayOperatorEqualTest();
   FieldIdentifierTest();
+  TableVectorSortTest();
   StringVectorDefaultsTest();
   FlexBuffersFloatingPointTest();
   FlatbuffersIteratorsTest();
@@ -1853,6 +2074,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   PrivateAnnotationsLeaks();
   JsonUnsortedArrayTest();
   VectorSpanTest();
+  BoundedAccessTest();
   NativeInlineTableVectorTest();
   FixedSizedScalarKeyInStructTest();
   StructKeyInStructTest();

@@ -17,7 +17,7 @@ export function unionToGadget(
   accessor: (obj:FallingTub|HandFan) => FallingTub|HandFan|null
 ): FallingTub|HandFan|null {
   switch(Gadget[type]) {
-    case 'NONE': return null; 
+    case 'NONE': return null;
     case 'FallingTub': return accessor(new FallingTub())! as FallingTub;
     case 'HandFan': return accessor(new HandFan())! as HandFan;
     default: return null;
@@ -25,12 +25,12 @@ export function unionToGadget(
 }
 
 export function unionListToGadget(
-  type: Gadget, 
-  accessor: (index: number, obj:FallingTub|HandFan) => FallingTub|HandFan|null, 
+  type: Gadget,
+  accessor: (index: number, obj:FallingTub|HandFan) => FallingTub|HandFan|null,
   index: number
 ): FallingTub|HandFan|null {
   switch(Gadget[type]) {
-    case 'NONE': return null; 
+    case 'NONE': return null;
     case 'FallingTub': return accessor(index, new FallingTub())! as FallingTub;
     case 'HandFan': return accessor(index, new HandFan())! as HandFan;
     default: return null;

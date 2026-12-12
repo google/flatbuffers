@@ -17,6 +17,7 @@
 #ifndef FLATBUFFERS_FLEX_FLAT_UTIL_H_
 #define FLATBUFFERS_FLEX_FLAT_UTIL_H_
 
+#include "flatbuffers/bounded_flexbuffers_view.h"
 #include "flatbuffers/flatbuffers.h"
 #include "flatbuffers/flexbuffers.h"
 
@@ -28,8 +29,13 @@ inline bool VerifyNestedFlexBuffer(
     const flatbuffers::Vector<uint8_t>* const nested,
     flatbuffers::VerifierTemplate<B>& verifier) {
   if (!nested) return true;
-  return verifier.Check(flexbuffers::VerifyBuffer(
-      nested->data(), nested->size(), verifier.GetFlexReuseTracker()));
+  flatbuffers::bounded::VectorView<uint8_t> nested_vector;
+  if (!verifier.GetScalarVectorView(nested, nested_vector)) return false;
+  flatbuffers::bounded::BufferView nested_bytes;
+  if (!nested_vector.GetBufferView(nested_bytes)) return verifier.Check(false);
+  flatbuffers::bounded::FlexBufferView bounded_nested;
+  return verifier.Check(flatbuffers::bounded::FlexBufferView::Create(
+      nested_bytes, bounded_nested, verifier.GetFlexReuseTracker()));
 }
 
 }  // namespace flexbuffers

@@ -17,6 +17,9 @@
 #ifndef FLATBUFFERS_ALLOCATOR_H_
 #define FLATBUFFERS_ALLOCATOR_H_
 
+#include <algorithm>
+#include <iterator>
+
 #include "flatbuffers/base.h"
 
 namespace flatbuffers {
@@ -57,9 +60,17 @@ class Allocator {
   void memcpy_downward(uint8_t* old_p, size_t old_size, uint8_t* new_p,
                        size_t new_size, size_t in_use_back,
                        size_t in_use_front) {
-    memcpy(new_p + new_size - in_use_back, old_p + old_size - in_use_back,
-           in_use_back);
-    memcpy(new_p, old_p, in_use_front);
+    bool valid_ranges = in_use_back <= old_size && in_use_back <= new_size;
+    if (valid_ranges) {
+      valid_ranges = in_use_front <= old_size - in_use_back &&
+                     in_use_front <= new_size - in_use_back;
+    }
+    FLATBUFFERS_ASSERT(valid_ranges);
+    if (!valid_ranges) return;
+
+    std::copy_n(std::next(old_p, old_size - in_use_back), in_use_back,
+                std::next(new_p, new_size - in_use_back));
+    std::copy_n(old_p, in_use_front, new_p);
   }
 };
 
