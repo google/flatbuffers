@@ -1,0 +1,21 @@
+# Configuration for Gemini Code Assist on GitHub. See
+# https://docs.cloud.google.com/gemini/docs/code-review/customize-repo-review
+have_fun: false
+
+code_review:
+  disable: false
+  # Keep signal-to-noise high: flag security, correctness, and compatibility bugs.
+  comment_severity_threshold: HIGH
+  max_review_comments: 10
+  pull_request_opened:
+    help: false
+    summary: true
+    code_review: true
+    include_drafts: false
+
+ignore_patterns:
+  - "**/*_generated.*"
+  - "goldens/**"
+  - "pnpm-lock.yaml"
+  - "**/*.bfbs"
+  - "**/*.bin"
