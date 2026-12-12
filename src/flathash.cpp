@@ -30,22 +30,16 @@ int main(int argc, char* argv[]) {
     printf("%s HASH [OPTION]... [--] STRING...\n", name);
     printf("Available hashing algorithms:\n");
     printf("  16 bit:\n");
-    size_t size = sizeof(flatbuffers::kHashFunctions16) /
-                  sizeof(flatbuffers::kHashFunctions16[0]);
-    for (size_t i = 0; i < size; ++i) {
-      printf("    * %s\n", flatbuffers::kHashFunctions16[i].name);
+    for (const auto& entry : flatbuffers::kHashFunctions16) {
+      printf("    * %s\n", entry.name);
     }
     printf("  32 bit:\n");
-    size = sizeof(flatbuffers::kHashFunctions32) /
-           sizeof(flatbuffers::kHashFunctions32[0]);
-    for (size_t i = 0; i < size; ++i) {
-      printf("    * %s\n", flatbuffers::kHashFunctions32[i].name);
+    for (const auto& entry : flatbuffers::kHashFunctions32) {
+      printf("    * %s\n", entry.name);
     }
     printf("  64 bit:\n");
-    size = sizeof(flatbuffers::kHashFunctions64) /
-           sizeof(flatbuffers::kHashFunctions64[0]);
-    for (size_t i = 0; i < size; ++i) {
-      printf("    * %s\n", flatbuffers::kHashFunctions64[i].name);
+    for (const auto& entry : flatbuffers::kHashFunctions64) {
+      printf("    * %s\n", entry.name);
     }
     printf(
         "  -d         Output hash in decimal.\n"
