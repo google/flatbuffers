@@ -156,7 +156,7 @@ static bool VerifyVector(flatbuffers::Verifier& v,
       auto type_vec = table.GetPointer<Vector<uint8_t>*>(vec_field.offset() -
                                                          sizeof(voffset_t));
       if (!v.VerifyVector(type_vec)) return false;
-      if (type_vec->size() != vec->size()) return false;
+      if (!type_vec || type_vec->size() != vec->size()) return false;
       for (uoffset_t j = 0; j < vec->size(); j++) {
         //  get union type from the prev field
         auto utype = type_vec->Get(j);
@@ -378,8 +378,18 @@ std::string GetAnyValueS(reflection::BaseType type, const uint8_t* data,
 
 void ForAllFields(const reflection::Object* object, bool reverse,
                   std::function<void(const reflection::Field*)> func) {
-  std::vector<uint32_t> field_to_id_map;
-  field_to_id_map.resize(object->fields()->size());
+  if (!object || !object->fields()) return;
+  // Field IDs come from the (possibly untrusted) binary schema and are not
+  // guaranteed to be dense or smaller than the number of fields, so size
+  // the map by the largest ID present instead of the field count.
+  uint32_t max_id = 0;
+  for (uint32_t i = 0; i < object->fields()->size(); ++i) {
+    max_id = (std::max)(max_id,
+                        static_cast<uint32_t>(object->fields()->Get(i)->id()));
+  }
+  const uint32_t kNoField = UINT32_MAX;
+  std::vector<uint32_t> field_to_id_map(
+      object->fields()->size() ? max_id + 1 : 0, kNoField);
 
   // Create the mapping of field ID to the index into the vector.
   for (uint32_t i = 0; i < object->fields()->size(); ++i) {
@@ -388,8 +398,9 @@ void ForAllFields(const reflection::Object* object, bool reverse,
   }
 
   for (size_t i = 0; i < field_to_id_map.size(); ++i) {
-    func(object->fields()->Get(
-        field_to_id_map[reverse ? field_to_id_map.size() - (i + 1) : i]));
+    const uint32_t index =
+        field_to_id_map[reverse ? field_to_id_map.size() - (i + 1) : i];
+    if (index != kNoField) func(object->fields()->Get(index));
   }
 }
 
