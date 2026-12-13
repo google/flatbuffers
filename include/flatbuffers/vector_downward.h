@@ -225,7 +225,7 @@ class vector_downward {
   void scratch_push_small(const T& t) {
     ensure_space(sizeof(T));
     *reinterpret_cast<T*>(scratch_) = t;
-    scratch_ = std::next(buf_, scratch_size() + sizeof(T));
+    scratch_ = std::next(scratch_, sizeof(T));
   }
 
   // fill() is most frequently called with small byte counts (<= 4),

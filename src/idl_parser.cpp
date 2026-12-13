@@ -214,37 +214,39 @@ static std::string TokenToString(int t) {
 
 static bool IsIdentifierStart(char c) { return is_alpha(c) || (c == '_'); }
 
+template <typename CTYPE>
+static bool CompareSerializedScalarsTyped(const uint8_t* a, const uint8_t* b,
+                                          const FieldDef& key) {
+  CTYPE def = static_cast<CTYPE>(0);
+  if (!a || !b) StringToNumber(key.value.constant.c_str(), &def);
+  const auto av = a ? ReadScalar<CTYPE>(a) : def;
+  const auto bv = b ? ReadScalar<CTYPE>(b) : def;
+  return av < bv;
+}
+
 static bool CompareSerializedScalars(const uint8_t* a, const uint8_t* b,
                                      const FieldDef& key) {
   switch (key.value.type.base_type) {
-#define FLATBUFFERS_TD(ENUM, IDLTYPE, CTYPE, ...)       \
-  case BASE_TYPE_##ENUM: {                              \
-    CTYPE def = static_cast<CTYPE>(0);                  \
-    if (!a || !b) {                                     \
-      StringToNumber(key.value.constant.c_str(), &def); \
-    }                                                   \
-    const auto av = a ? ReadScalar<CTYPE>(a) : def;     \
-    const auto bv = b ? ReadScalar<CTYPE>(b) : def;     \
-    return av < bv;                                     \
-  }
+#define FLATBUFFERS_TD(ENUM, IDLTYPE, CTYPE, ...) \
+  case BASE_TYPE_##ENUM:                          \
+    return CompareSerializedScalarsTyped<CTYPE>(a, b, key);
     FLATBUFFERS_GEN_TYPES_SCALAR(FLATBUFFERS_TD)
 #undef FLATBUFFERS_TD
-    default: {
+    default:
       FLATBUFFERS_ASSERT(false && "scalar type expected");
       return false;
-    }
   }
 }
 
 // See below for why we need our own sort :(
+template <typename CTYPE>
 class ScalarTableKeySortComparator {
  public:
   ScalarTableKeySortComparator(const Vector<Offset<Table>>* values,
                                const FieldDef* key)
       : values_(values), key_(key), pivot_index_(0), pivot_scalar_(nullptr) {}
 
-  // The pivot remains in place until its partition is complete. Cache its
-  // key once so each comparison only has to load the other table's key.
+  // The pivot remains in place until its partition is complete.
   void SetPivot(size_t index) {
     pivot_index_ = index;
     const auto* table = values_->Get(index);
@@ -253,9 +255,9 @@ class ScalarTableKeySortComparator {
 
   bool operator()(size_t a, size_t b) const {
     FLATBUFFERS_ASSERT(a == pivot_index_);
-    (void)a;  // The partition invariant is only checked in assertion builds.
+    (void)a;
     const auto* table = values_->Get(b);
-    return CompareSerializedScalars(
+    return CompareSerializedScalarsTyped<CTYPE>(
         pivot_scalar_, table->GetAddressOf(key_->value.offset), *key_);
   }
 
@@ -295,7 +297,8 @@ class StringTableKeySortComparator {
 };
 
 struct SetScalarTableKeySortPivot {
-  void operator()(ScalarTableKeySortComparator& comparator,
+  template <typename CTYPE>
+  void operator()(ScalarTableKeySortComparator<CTYPE>& comparator,
                   size_t index) const {
     comparator.SetPivot(index);
   }
@@ -375,6 +378,19 @@ template <typename F, typename S, typename P>
 static void SimpleQsort(size_t begin, size_t end, size_t width, F comparator,
                         S swapper, P prepare_pivot) {
   SimpleQsortImpl(begin, end, width, comparator, swapper, prepare_pivot);
+}
+
+template <typename CTYPE>
+static void SortTableOffsetsByScalarKey(Vector<Offset<Table>>* values,
+                                        const FieldDef* key) {
+  ScalarTableKeySortComparator<CTYPE> comparator(values, key);
+  SetScalarTableKeySortPivot prepare_pivot;
+  SimpleQsort(
+      0, values->size(), 1, comparator,
+      [values](size_t a, size_t b) {
+        SwapSerializedTableOffsets(values, a, b);
+      },
+      prepare_pivot);
 }
 
 template <typename T>
@@ -572,8 +588,38 @@ class BoundedCStringCursor {
 
   char Take() {
     const char value = *current_;
-    if (value) current_ = std::next(current_);
+    current_ = std::next(current_, static_cast<int>(value != '\0'));
     return value;
+  }
+
+  struct StringRun {
+    const char* data;
+    size_t size;
+  };
+
+  StringRun TakeStringRun(char quote, bool* trivial_ascii,
+                          bool* needs_utf8_validation) {
+    const char* start = current_;
+    size_t length = 0;
+    while (*current_ && *current_ != quote && *current_ != '\\' &&
+           !(*current_ < ' ' && static_cast<signed char>(*current_) >= 0)) {
+      *trivial_ascii &= check_ascii_range(*current_, ' ', '~');
+      if (static_cast<signed char>(*current_) < 0)
+        *needs_utf8_validation = true;
+      current_ = std::next(current_);
+      ++length;
+    }
+    return StringRun{start, length};
+  }
+
+  StringRun TakeDigitRun() {
+    const char* start = current_;
+    size_t length = 0;
+    while (is_digit(*current_)) {
+      current_ = std::next(current_);
+      ++length;
+    }
+    return StringRun{start, length};
   }
 
   bool StartsWith(const char* text, size_t length) const {
@@ -589,6 +635,11 @@ class BoundedCStringCursor {
       current_ = std::next(current_);
       --count;
     }
+  }
+
+  void AdvanceNonNull() {
+    FLATBUFFERS_ASSERT(*current_ != '\0');
+    current_ = std::next(current_);
   }
 
  private:
@@ -667,13 +718,15 @@ CheckedError Parser::Next() {
       case '\"':
       case '\'': {
         int unicode_high_surrogate = -1;
+        bool needs_utf8_validation = false;
 
-        while (input.Peek() != c) {
-          if (input.Peek() == 0)
+        while (true) {
+          const char next = input.Peek();
+          if (next == c) break;
+          if (next == 0) return Error("illegal character in string constant");
+          if (next < ' ' && static_cast<signed char>(next) >= 0)
             return Error("illegal character in string constant");
-          if (input.Peek() < ' ' && static_cast<signed char>(input.Peek()) >= 0)
-            return Error("illegal character in string constant");
-          if (input.Peek() == '\\') {
+          if (next == '\\') {
             attr_is_trivial_ascii_string_ = false;  // has escape sequence
             input.Advance();
             if (unicode_high_surrogate != -1 && input.Peek() != 'u') {
@@ -721,6 +774,7 @@ CheckedError Parser::Next() {
                 input.Advance();
                 uint64_t val;
                 ECHECK(ParseHexNum(2, &val));
+                needs_utf8_validation |= val > 0x7F;
                 attribute_ += static_cast<char>(val);
                 break;
               }
@@ -763,18 +817,16 @@ CheckedError Parser::Next() {
               return Error(
                   "illegal Unicode sequence (unpaired high surrogate)");
             }
-            // reset if non-printable
-            attr_is_trivial_ascii_string_ &=
-                check_ascii_range(input.Peek(), ' ', '~');
-
-            attribute_ += input.Take();
+            const auto run = input.TakeStringRun(
+                c, &attr_is_trivial_ascii_string_, &needs_utf8_validation);
+            attribute_.append(run.data, run.size);
           }
         }
         if (unicode_high_surrogate != -1) {
           return Error("illegal Unicode sequence (unpaired high surrogate)");
         }
         input.Advance();
-        if (!attr_is_trivial_ascii_string_ && !opts.allow_non_utf8 &&
+        if (needs_utf8_validation && !opts.allow_non_utf8 &&
             !ValidateUTF8(attribute_)) {
           return Error("illegal UTF-8 sequence");
         }
@@ -846,18 +898,32 @@ CheckedError Parser::Next() {
         if (is_digit(c) || has_sign || !dot_lvl) {
           attribute_.push_back(c);
           auto start_digits = !is_digit(c) ? attribute_.size() : size_t(0);
+          if (is_digit(c)) {
+            const auto digits = input.TakeDigitRun();
+            attribute_.append(digits.data, digits.size);
+            const char suffix = input.Peek();
+            if (suffix != '.' && !is_alpha_char(suffix, 'E') &&
+                !(c == '0' && digits.size == 0 && is_alpha_char(suffix, 'X'))) {
+              token_ = kTokenIntegerConstant;
+              return NoError();
+            }
+          }
+          char next = input.Peek();
           const auto take_number_char = [&]() {
-            const char value = input.Take();
-            if (value) attribute_.push_back(value);
+            const char value = next;
+            FLATBUFFERS_ASSERT(value != '\0');
+            input.AdvanceNonNull();
+            attribute_.push_back(value);
+            next = input.Peek();
             return value;
           };
-          if (!is_digit(c) && is_digit(input.Peek())) {
+          if (!is_digit(c) && is_digit(next)) {
             start_digits = attribute_.size();
             c = take_number_char();
           }
           // Hex-float can't begin with '.'.
           const auto use_hex =
-              dot_lvl && (c == '0') && is_alpha_char(input.Peek(), 'X');
+              dot_lvl && (c == '0') && is_alpha_char(next, 'X');
           if (use_hex) {
             start_digits = attribute_.size();  // Skip the '0x' prefix.
             take_number_char();
@@ -865,25 +931,24 @@ CheckedError Parser::Next() {
           // Read an integer number or mantissa of a floating-point number.
           do {
             if (use_hex) {
-              while (is_xdigit(input.Peek())) take_number_char();
+              while (is_xdigit(next)) take_number_char();
             } else {
-              while (is_digit(input.Peek())) take_number_char();
+              while (is_digit(next)) take_number_char();
             }
-          } while (input.Peek() == '.' && (take_number_char(), --dot_lvl >= 0));
+          } while (next == '.' && (take_number_char(), --dot_lvl >= 0));
           // Exponent of floating-point number.
           if ((dot_lvl >= 0) && (attribute_.size() > start_digits)) {
             // The exponent suffix of a hexadecimal float number is mandatory.
             if (use_hex && !dot_lvl) start_digits = attribute_.size();
-            if ((use_hex && is_alpha_char(input.Peek(), 'P')) ||
-                is_alpha_char(input.Peek(), 'E')) {
+            if ((use_hex && is_alpha_char(next, 'P')) ||
+                is_alpha_char(next, 'E')) {
               dot_lvl = 0;  // Emulate a dot to signal a floating-point number.
               take_number_char();
-              if (input.Peek() == '+' || input.Peek() == '-')
-                take_number_char();
+              if (next == '+' || next == '-') take_number_char();
               start_digits = attribute_.size();  // Exponent requires digits.
               // Exponent is a decimal integer.
-              while (is_digit(input.Peek())) take_number_char();
-              if (input.Peek() == '.') {
+              while (is_digit(next)) take_number_char();
+              if (next == '.') {
                 take_number_char();  // A dot here makes the number invalid.
                 dot_lvl = -1;        // Fall through to Error().
               }
@@ -2036,12 +2101,16 @@ CheckedError Parser::ParseVector(const Type& vector_type, uoffset_t* ovalue,
             [v](size_t a, size_t b) { SwapSerializedTableOffsets(v, a, b); },
             prepare_pivot);
       } else {
-        ScalarTableKeySortComparator comparator(v, key);
-        SetScalarTableKeySortPivot prepare_pivot;
-        SimpleQsort(
-            0, v->size(), 1, comparator,
-            [v](size_t a, size_t b) { SwapSerializedTableOffsets(v, a, b); },
-            prepare_pivot);
+        switch (key->value.type.base_type) {
+#define FLATBUFFERS_TD(ENUM, IDLTYPE, CTYPE, ...) \
+  case BASE_TYPE_##ENUM:                          \
+    SortTableOffsetsByScalarKey<CTYPE>(v, key);   \
+    break;
+          FLATBUFFERS_GEN_TYPES_SCALAR(FLATBUFFERS_TD)
+#undef FLATBUFFERS_TD
+          default:
+            return Error("invalid scalar key type while sorting");
+        }
       }
     }
   }

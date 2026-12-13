@@ -71,6 +71,8 @@ void ErrorTest() {
   TestError("table X { Y:byte; } root_type X; { Y: 999 }", "does not fit");
   TestError("\"\0", "illegal");
   TestError("\"abc", "illegal character in string constant");
+  TestError("table T { f:int; } root_type T; { f:00xFF }",
+            "expecting: , instead got: xFF");
   TestError("\"\\q", "escape code");
   TestError("\"\\u12", "escape code");
   TestError("table T { F:string; } root_type T; { F:\"\\xC2\" }",
@@ -800,6 +802,12 @@ void ValidFloatTest() {
 }
 
 void UnicodeTest() {
+  flatbuffers::Parser ascii_escape_parser;
+  TEST_EQ(ascii_escape_parser.Parse("table T { F:string; }"
+                                    "root_type T;"
+                                    "{ F:\"\\x41\\n\" }"),
+          true);
+
   flatbuffers::Parser parser;
   // Without setting allow_non_utf8 = true, we treat \x sequences as byte
   // sequences which are then validated as UTF-8.
