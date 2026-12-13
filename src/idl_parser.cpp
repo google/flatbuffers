@@ -4130,6 +4130,10 @@ bool StructDef::Deserialize(Parser& parser, const reflection::Object* object) {
   name = parser.UnqualifiedName(object->name()->str());
   predecl = false;
   sortbysize = attributes.Lookup("original_order") == nullptr && !fixed;
+  if (fixed && !VerifyAlignmentRequirements(minalign)) {
+    parser.error_ = "struct minalign is not a valid alignment";
+    return false;
+  }
   const auto& of = *(object->fields());
   auto indexes = std::vector<uoffset_t>(of.size());
   for (uoffset_t i = 0; i < of.size(); i++) {
@@ -4164,13 +4168,22 @@ bool StructDef::Deserialize(Parser& parser, const reflection::Object* object) {
       auto next_field =
           i + 1 < indexes.size() ? of.Get(indexes[i + 1]) : nullptr;
       tmp_struct_size += size;
+      if (next_field &&
+          next_field->offset() < field_def->value.offset + size) {
+        parser.error_ = "struct field offsets overlap or go backwards";
+        return false;
+      }
       field_def->padding =
           next_field ? (next_field->offset() - field_def->value.offset) - size
                      : PaddingBytes(tmp_struct_size, minalign);
       tmp_struct_size += field_def->padding;
     }
   }
-  FLATBUFFERS_ASSERT(static_cast<int>(tmp_struct_size) == object->bytesize());
+  if (fixed &&
+      tmp_struct_size != static_cast<size_t>(object->bytesize())) {
+    parser.error_ = "struct bytesize does not match its fields";
+    return false;
+  }
   return true;
 }
 
@@ -4380,6 +4393,14 @@ Offset<reflection::Type> Type::Serialize(FlatBufferBuilder* builder) const {
 
 bool Type::Deserialize(const Parser& parser, const reflection::Type* type) {
   if (type == nullptr) return true;
+  // The verifier does not range-check enum fields, so reject values that
+  // are not valid BaseTypes before casting them.
+  if (type->base_type() < reflection::None ||
+      type->base_type() >= reflection::MaxBaseType ||
+      type->element() < reflection::None ||
+      type->element() >= reflection::MaxBaseType) {
+    return false;
+  }
   base_type = static_cast<BaseType>(type->base_type());
   element = static_cast<BaseType>(type->element());
   fixed_length = type->fixed_length();
@@ -4421,6 +4442,9 @@ bool Definition::DeserializeAttributes(
 /* DESERIALIZATION                                                      */
 /************************************************************************/
 bool Parser::Deserialize(const uint8_t* buf, const size_t size) {
+  // The identifier checks below read up to 2 * sizeof(uoffset_t) +
+  // kFileIdentifierLength bytes, so reject anything smaller up front.
+  if (!buf || size < FLATBUFFERS_MIN_BUFFER_SIZE) return false;
   flatbuffers::Verifier verifier(reinterpret_cast<const uint8_t*>(buf), size);
   bool size_prefixed = false;
   if (!reflection::SchemaBufferHasIdentifier(buf)) {
@@ -4520,6 +4544,7 @@ bool Parser::Deserialize(const reflection::Schema* schema) {
   if (schema->fbs_files())
     for (auto s = schema->fbs_files()->begin(); s != schema->fbs_files()->end();
          ++s) {
+      if (!s->included_filenames()) continue;
       for (auto f = s->included_filenames()->begin();
            f != s->included_filenames()->end(); ++f) {
         IncludedFile included_file;
