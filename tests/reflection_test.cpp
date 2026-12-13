@@ -1,5 +1,7 @@
 #include "reflection_test.h"
 
+#include <limits>
+
 #include "flatbuffers/minireflect.h"
 #include "flatbuffers/reflection.h"
 #include "flatbuffers/reflection_generated.h"
@@ -13,6 +15,106 @@ namespace flatbuffers {
 namespace tests {
 
 using namespace MyGame::Example;
+
+template <typename T>
+static bool MutateReflectionScalar(const void* table_ptr, voffset_t field,
+                                   T value) {
+  auto* table = const_cast<Table*>(reinterpret_cast<const Table*>(table_ptr));
+  auto* address = table->GetAddressOf(field);
+  if (!address) return false;
+  WriteScalar<T>(address, value);
+  return true;
+}
+
+static void ReflectionMalformedIndexTest(const std::string& bfbsfile,
+                                         const uint8_t* flatbuf,
+                                         size_t flatbuf_size) {
+  // Invalid field IDs must not index beyond the field-to-ID mapping.
+  {
+    std::string malformed = bfbsfile;
+    auto* schema = GetMutableRoot<reflection::Schema>(&malformed[0]);
+    auto object = schema->objects()->LookupByKey("MyGame.Example.Stat");
+    TEST_NOTNULL(object);
+    auto field = object->fields()->Get(object->fields()->size() - 1);
+    TEST_ASSERT(MutateReflectionScalar<uint16_t>(
+        field, reflection::Field::VT_ID, 0xffff));
+    TEST_EQ(field->id(), 0xffff);
+
+    std::vector<uint32_t> mapping;
+    TEST_EQ(reflection_internal::BuildFieldIdMap(object, mapping), false);
+    TEST_EQ(mapping.size(), 0U);
+
+    std::vector<uint16_t> ids;
+    flatbuffers::ForAllFields(
+        object, false,
+        [&ids](const reflection::Field* item) { ids.push_back(item->id()); });
+    TEST_EQ(ids.size(), 0U);
+  }
+
+  // An invalid object index must reject reflection verification and produce a
+  // safe fallback when formatting a reflected value.
+  {
+    std::string malformed = bfbsfile;
+    auto* schema = GetMutableRoot<reflection::Schema>(&malformed[0]);
+    auto object = schema->root_table();
+    auto field = object->fields()->LookupByKey("pos");
+    TEST_NOTNULL(field);
+    TEST_EQ(field->type()->base_type(), reflection::Obj);
+    TEST_ASSERT(MutateReflectionScalar<int32_t>(
+        field->type(), reflection::Type::VT_INDEX,
+        (std::numeric_limits<int32_t>::max)()));
+
+    Verifier schema_verifier(reinterpret_cast<const uint8_t*>(malformed.data()),
+                             malformed.size());
+    TEST_ASSERT(reflection::VerifySchemaBuffer(schema_verifier));
+    TEST_EQ(flatbuffers::Verify(*schema, *schema->root_table(), flatbuf,
+                                flatbuf_size),
+            false);
+    TEST_EQ_STR(flatbuffers::GetAnyValueS(reflection::Obj, flatbuf, schema,
+                                          (std::numeric_limits<int32_t>::max)())
+                    .c_str(),
+                "(unknown object)");
+  }
+
+  // The union verifier must reject an invalid enum index before lookup.
+  {
+    std::string malformed = bfbsfile;
+    auto* schema = GetMutableRoot<reflection::Schema>(&malformed[0]);
+    auto field = schema->root_table()->fields()->LookupByKey("test");
+    TEST_NOTNULL(field);
+    TEST_EQ(field->type()->base_type(), reflection::Union);
+    TEST_ASSERT(MutateReflectionScalar<int32_t>(
+        field->type(), reflection::Type::VT_INDEX,
+        (std::numeric_limits<int32_t>::max)()));
+
+    Verifier schema_verifier(reinterpret_cast<const uint8_t*>(malformed.data()),
+                             malformed.size());
+    TEST_ASSERT(reflection::VerifySchemaBuffer(schema_verifier));
+    TEST_EQ(flatbuffers::Verify(*schema, *schema->root_table(), flatbuf,
+                                flatbuf_size),
+            false);
+  }
+
+  // Object-vector verification must check its schema object index too.
+  {
+    std::string malformed = bfbsfile;
+    auto* schema = GetMutableRoot<reflection::Schema>(&malformed[0]);
+    auto field =
+        schema->root_table()->fields()->LookupByKey("testarrayoftables");
+    TEST_NOTNULL(field);
+    TEST_EQ(field->type()->element(), reflection::Obj);
+    TEST_ASSERT(MutateReflectionScalar<int32_t>(
+        field->type(), reflection::Type::VT_INDEX,
+        (std::numeric_limits<int32_t>::max)()));
+
+    Verifier schema_verifier(reinterpret_cast<const uint8_t*>(malformed.data()),
+                             malformed.size());
+    TEST_ASSERT(reflection::VerifySchemaBuffer(schema_verifier));
+    TEST_EQ(flatbuffers::Verify(*schema, *schema->root_table(), flatbuf,
+                                flatbuf_size),
+            false);
+  }
+}
 
 void ReflectionTest(const std::string& tests_data_path, uint8_t* flatbuf,
                     size_t length) {
@@ -45,6 +147,7 @@ void ReflectionTest(const std::string& tests_data_path, uint8_t* flatbuf,
   flatbuffers::Verifier verifier(
       reinterpret_cast<const uint8_t*>(bfbsfile.c_str()), bfbsfile.length());
   TEST_EQ(reflection::VerifySchemaBuffer(verifier), true);
+  ReflectionMalformedIndexTest(bfbsfile, flatbuf, length);
 
   // Make sure the schema is what we expect it to be.
   auto& schema = *reflection::GetSchema(bfbsfile.c_str());

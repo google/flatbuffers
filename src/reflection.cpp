@@ -24,6 +24,17 @@ namespace flatbuffers {
 
 namespace {
 
+template <typename T>
+static const T* GetSchemaDefinitionByIndex(
+    const flatbuffers::Vector<flatbuffers::Offset<T>>* definitions,
+    int32_t index) {
+  if (index < 0 || !definitions ||
+      static_cast<size_t>(index) >= definitions->size()) {
+    return nullptr;
+  }
+  return definitions->Get(static_cast<uoffset_t>(index));
+}
+
 static void CopyInline(FlatBufferBuilder& fbb,
                        const reflection::Field& fielddef, const Table& table,
                        size_t align, size_t size) {
@@ -70,12 +81,16 @@ static bool VerifyUnion(flatbuffers::Verifier& v,
                         const uint8_t* elem,
                         const reflection::Field& union_field) {
   if (!utype) return true;  // Not present.
-  auto fb_enum = schema.enums()->Get(union_field.type()->index());
-  if (utype >= fb_enum->values()->size()) return false;
+  auto fb_enum =
+      GetSchemaDefinitionByIndex(schema.enums(), union_field.type()->index());
+  if (!fb_enum || !fb_enum->values() || utype >= fb_enum->values()->size())
+    return false;
   auto elem_type = fb_enum->values()->Get(utype)->union_type();
   switch (elem_type->base_type()) {
     case reflection::Obj: {
-      auto elem_obj = schema.objects()->Get(elem_type->index());
+      auto elem_obj =
+          GetSchemaDefinitionByIndex(schema.objects(), elem_type->index());
+      if (!elem_obj) return false;
       if (elem_obj->is_struct()) {
         return v.VerifyFromPointer(elem, elem_obj->bytesize());
       } else {
@@ -130,7 +145,9 @@ static bool VerifyVector(flatbuffers::Verifier& v,
       }
     }
     case reflection::Obj: {
-      auto obj = schema.objects()->Get(vec_field.type()->index());
+      auto obj = GetSchemaDefinitionByIndex(schema.objects(),
+                                            vec_field.type()->index());
+      if (!obj) return false;
       if (obj->is_struct()) {
         return VerifyVectorOfStructs(v, table, vec_field.offset(), *obj,
                                      vec_field.required());
@@ -233,7 +250,9 @@ static bool VerifyObject(flatbuffers::Verifier& v,
         if (!VerifyVector(v, schema, *table, *field_def)) return false;
         break;
       case reflection::Obj: {
-        auto child_obj = schema.objects()->Get(field_def->type()->index());
+        auto child_obj = GetSchemaDefinitionByIndex(schema.objects(),
+                                                    field_def->type()->index());
+        if (!child_obj) return false;
         if (child_obj->is_struct()) {
           if (!VerifyStruct(v, *table, field_def->offset(), *child_obj,
                             field_def->required())) {
@@ -337,15 +356,17 @@ std::string GetAnyValueS(reflection::BaseType type, const uint8_t* data,
         // Convert the table to a string. This is mostly for debugging purposes,
         // and does NOT promise to be JSON compliant.
         // Also prefixes the type.
-        auto& objectdef = *schema->objects()->Get(type_index);
-        auto s = objectdef.name()->str();
-        if (objectdef.is_struct()) {
+        const auto* objectdef =
+            GetSchemaDefinitionByIndex(schema->objects(), type_index);
+        if (!objectdef) return "(unknown object)";
+        auto s = objectdef->name()->str();
+        if (objectdef->is_struct()) {
           s += "(struct)";  // TODO: implement this as well.
         } else {
           auto table_field = reinterpret_cast<const Table*>(
               ReadScalar<uoffset_t>(data) + data);
           s += " { ";
-          auto fielddefs = objectdef.fields();
+          auto fielddefs = objectdef->fields();
           for (auto it = fielddefs->begin(); it != fielddefs->end(); ++it) {
             auto& fielddef = **it;
             if (!table_field->CheckField(fielddef.offset())) continue;
@@ -379,13 +400,7 @@ std::string GetAnyValueS(reflection::BaseType type, const uint8_t* data,
 void ForAllFields(const reflection::Object* object, bool reverse,
                   std::function<void(const reflection::Field*)> func) {
   std::vector<uint32_t> field_to_id_map;
-  field_to_id_map.resize(object->fields()->size());
-
-  // Create the mapping of field ID to the index into the vector.
-  for (uint32_t i = 0; i < object->fields()->size(); ++i) {
-    auto field = object->fields()->Get(i);
-    field_to_id_map[field->id()] = i;
-  }
+  if (!reflection_internal::BuildFieldIdMap(object, field_to_id_map)) return;
 
   for (size_t i = 0; i < field_to_id_map.size(); ++i) {
     func(object->fields()->Get(
