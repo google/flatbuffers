@@ -335,6 +335,46 @@ void ForAllFieldsReverseTest(const std::string& tests_data_path) {
   }
 }
 
+// Test that ForAllFields handles a binary schema whose field IDs are
+// sparse and larger than the number of fields. Such a schema passes
+// VerifySchemaBuffer, and sizing the ID map by the field count used to
+// write out of bounds when indexing it by field ID.
+void ForAllFieldsSparseIdTest() {
+  flatbuffers::FlatBufferBuilder fbb;
+  auto type = reflection::CreateType(fbb, reflection::Int);
+  std::vector<flatbuffers::Offset<reflection::Field>> fields;
+  fields.push_back(
+      reflection::CreateFieldDirect(fbb, "x", type, /*id=*/100, /*offset=*/4));
+  fields.push_back(
+      reflection::CreateFieldDirect(fbb, "y", type, /*id=*/2, /*offset=*/8));
+  auto object = reflection::CreateObjectDirect(fbb, "T", &fields);
+  fbb.Finish(object);
+
+  auto object_ptr = flatbuffers::GetRoot<reflection::Object>(
+      fbb.GetBufferPointer());
+  TEST_EQ(object_ptr->fields()->size(), 2u);
+
+  std::vector<uint16_t> forward_ids;
+  flatbuffers::ForAllFields(
+      object_ptr, /*reverse=*/false,
+      [&forward_ids](const reflection::Field* field) {
+        forward_ids.push_back(field->id());
+      });
+  TEST_EQ(forward_ids.size(), 2u);
+  TEST_EQ(forward_ids[0], 2);
+  TEST_EQ(forward_ids[1], 100);
+
+  std::vector<uint16_t> reverse_ids;
+  flatbuffers::ForAllFields(
+      object_ptr, /*reverse=*/true,
+      [&reverse_ids](const reflection::Field* field) {
+        reverse_ids.push_back(field->id());
+      });
+  TEST_EQ(reverse_ids.size(), 2u);
+  TEST_EQ(reverse_ids[0], 100);
+  TEST_EQ(reverse_ids[1], 2);
+}
+
 void MiniReflectFlatBuffersTest(uint8_t* flatbuf) {
   auto s =
       flatbuffers::FlatBufferToString(flatbuf, Monster::MiniReflectTypeTable());
