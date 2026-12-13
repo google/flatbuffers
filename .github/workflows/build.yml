@@ -1,5 +1,6 @@
 name: CI
-permissions: read-all
+permissions:
+  contents: read
 
 on:
   # For manual tests.
@@ -16,7 +17,90 @@ on:
     # Run daily at 4:45 A.M. to catch dependencies that break us.
     - cron: '45 4 * * *'
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changes:
+    name: Detect Changed Paths
+    runs-on: ubuntu-24.04
+    outputs:
+      android: ${{ steps.filter.outputs.android }}
+      java: ${{ steps.filter.outputs.java }}
+      kotlin: ${{ steps.filter.outputs.kotlin }}
+      rust: ${{ steps.filter.outputs.rust }}
+      python: ${{ steps.filter.outputs.python }}
+      go: ${{ steps.filter.outputs.go }}
+      php: ${{ steps.filter.outputs.php }}
+      swift: ${{ steps.filter.outputs.swift }}
+      dart: ${{ steps.filter.outputs.dart }}
+      nim: ${{ steps.filter.outputs.nim }}
+      bazel: ${{ steps.filter.outputs.bazel }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      if: github.event_name == 'pull_request'
+      with:
+        persist-credentials: false
+    - name: Classify changed files
+      id: filter
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        set -euo pipefail
+        keys=(android java kotlin rust python go php swift dart nim bazel)
+        emit_all() {
+          for k in "${keys[@]}"; do
+            echo "${k}=$1" >> "$GITHUB_OUTPUT"
+          done
+        }
+        if [[ "$EVENT_NAME" != "pull_request" ]]; then
+          emit_all true
+          exit 0
+        fi
+        if ! git fetch --no-tags --depth=1 origin "$BASE_SHA" || ! changed=$(git diff --name-only "$BASE_SHA" HEAD); then
+          echo "Falling back to running all jobs."
+          emit_all true
+          exit 0
+        fi
+        echo "Changed files:"
+        echo "$changed"
+        has_match() {
+          grep -Eq "$1" <<< "$changed"
+        }
+        # Shared core/compiler/schema/workflow files trigger all language jobs.
+        core=false
+        if has_match '^(\.github/workflows/build\.yml|CMakeLists\.txt|CMake/|include/|reflection/|grpc/|tests/.*\.fbs$)'; then
+          core=true
+        elif awk '/^src\// && !/^src\/(idl_gen_(csharp|dart|go|java|kotlin|kotlin_kmp|lobster|php|python|rust|swift|ts)|bfbs_gen_(lua|nim))\.cpp$/ { found=1 } END { exit !found }' <<< "$changed"; then
+          core=true
+        fi
+        if [[ "$core" == "true" ]]; then
+          emit_all true
+          exit 0
+        fi
+        set_flag() {
+          local key="$1"
+          local pat="$2"
+          if has_match "$pat"; then
+            echo "${key}=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "${key}=false" >> "$GITHUB_OUTPUT"
+          fi
+        }
+        set_flag android '^(android/|java/|kotlin/|src/idl_gen_(java|kotlin))'
+        set_flag java '^(java/|tests/.*\.java$|tests/Java|src/idl_gen_java)'
+        set_flag kotlin '^(kotlin/|java/|tests/.*\.kt$|src/idl_gen_kotlin)'
+        set_flag rust '^(rust/|tests/rust|tests/Rust|tests/.*\.rs$|src/idl_gen_rust)'
+        set_flag python '^(python/|tests/py|tests/Python|tests/.*\.py$|src/idl_gen_python)'
+        set_flag go '^(go/|tests/Go|tests/.*\.go$|src/idl_gen_go)'
+        set_flag php '^(php/|tests/php|tests/.*\.php$|src/idl_gen_php)'
+        set_flag swift '^(swift/|Package\.swift$|tests/swift/|tests/.*\.swift$|src/idl_gen_swift)'
+        set_flag dart '^(dart/|tests/Dart|tests/.*\.dart$|src/idl_gen_dart)'
+        set_flag nim '^(nim/|tests/nim/|tests/.*\.nim$|src/(idl|bfbs)_gen_nim)'
+        set_flag bazel '^(BUILD\.bazel$|MODULE\.bazel|WORKSPACE|\.bazel|.*\.bzl$|bazel/|src/|tests/|ts/|swift/|rust/|python/|java/|go/|dart/|net/|package\.json$|pnpm-lock\.yaml$)'
+
   build-linux:
     permissions:
       contents: write
@@ -30,7 +114,9 @@ jobs:
         cxx: [g++-13, clang++-18]
       fail-fast: false
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: cmake
       run: CXX=${{ matrix.cxx }} cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_STRICT_MODE=ON -DFLATBUFFERS_STATIC_FLATC=ON .
     - name: build
@@ -42,7 +128,7 @@ jobs:
         chmod +x flatc
         ./flatc --version
     - name: upload build artifacts
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: Linux flatc binary ${{ matrix.cxx }}
         path: flatc
@@ -51,7 +137,7 @@ jobs:
       if: startsWith(github.ref, 'refs/tags/')
       run: zip Linux.flatc.binary.${{ matrix.cxx }}.zip flatc
     - name: Release zip file
-      uses: softprops/action-gh-release@v2
+      uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
       if: startsWith(github.ref, 'refs/tags/')
       with:
         files: Linux.flatc.binary.${{ matrix.cxx }}.zip
@@ -68,7 +154,9 @@ jobs:
     name: Build Linux with -DFLATBUFFERS_NO_FILE_TESTS
     runs-on: ubuntu-24.04
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: cmake
       run: CXX=clang++-18 cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_STRICT_MODE=ON -DFLATBUFFERS_CXX_FLAGS="-DFLATBUFFERS_NO_FILE_TESTS" .
     - name: build
@@ -80,7 +168,9 @@ jobs:
     name: Build Linux with out-of-source build location
     runs-on: ubuntu-24.04
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: make build directory
       run: mkdir build
     - name: cmake
@@ -104,7 +194,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        std: [11, 14, 17, 20, 23]
+        # Test floor (11), cpp17 (17), and ceiling (23) on PRs; run full matrix on push/schedule.
+        std: ${{ fromJSON(github.event_name == 'pull_request' && '[11, 17, 23]' || '[11, 14, 17, 20, 23]') }}
         cxx: [g++-13, clang++-18]
         exclude:
           # Clang++15 10.3.0 stdlibc++ doesn't fully support std 23
@@ -112,13 +203,19 @@ jobs:
             std: 23
 
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: cmake
+      env:
+        CXX: ${{ matrix.cxx }}
+        CPP_STD: ${{ matrix.std }}
+        BUILD_CPP17: ${{ matrix.std >= 17 && 'On' || 'Off' }}
       run: >
-        CXX=${{ matrix.cxx }} cmake -G "Unix Makefiles"
+        cmake -G "Unix Makefiles"
         -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_STRICT_MODE=ON
-        -DFLATBUFFERS_CPP_STD=${{ matrix.std }}
-        -DFLATBUFFERS_BUILD_CPP17=${{ matrix.std >= 17 && 'On' || 'Off'}}
+        -DFLATBUFFERS_CPP_STD="$CPP_STD"
+        -DFLATBUFFERS_BUILD_CPP17="$BUILD_CPP17"
     - name: build
       run: make -j
     - name: test
@@ -132,20 +229,27 @@ jobs:
     runs-on: windows-2022
     strategy:
       matrix:
-        std: [11, 14, 17, 20, 23]
+        # Test floor (11), cpp17 (17), and ceiling (23) on PRs; run full matrix on push/schedule.
+        std: ${{ fromJSON(github.event_name == 'pull_request' && '[11, 17, 23]' || '[11, 14, 17, 20, 23]') }}
       fail-fast: false
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: Add msbuild to PATH
-      uses: microsoft/setup-msbuild@v2
+      uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2.0.0
     - name: cmake
+      env:
+        CPP_STD: ${{ matrix.std }}
+        BUILD_CPP17: ${{ matrix.std >= 17 && 'On' || 'Off' }}
       run: >
         cmake -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release
         -DFLATBUFFERS_STRICT_MODE=ON
-        -DFLATBUFFERS_CPP_STD=${{ matrix.std }}
-        -DFLATBUFFERS_BUILD_CPP17=${{ matrix.std >= 17 && 'On' || 'Off'}}
+        "-DFLATBUFFERS_CPP_STD=$($env:CPP_STD)"
+        "-DFLATBUFFERS_BUILD_CPP17=$($env:BUILD_CPP17)"
+        .
     - name: build
-      run: msbuild.exe FlatBuffers.sln /p:Configuration=Release /p:Platform=x64
+      run: msbuild.exe FlatBuffers.sln /m /p:Configuration=Release /p:Platform=x64 /p:UseMultiToolTask=true /p:EnforceProcessCountAcrossBuilds=true
     - name: test
       run: Release\flattests.exe
     - name: test C++17
@@ -160,17 +264,19 @@ jobs:
     name: Build Windows 2022
     runs-on: windows-2022
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: Add msbuild to PATH
-      uses: microsoft/setup-msbuild@v2
+      uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2.0.0
     - name: cmake
       run: cmake -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_BUILD_CPP17=ON -DFLATBUFFERS_STRICT_MODE=ON .
     - name: build
-      run: msbuild.exe FlatBuffers.sln /p:Configuration=Release /p:Platform=x64
+      run: msbuild.exe FlatBuffers.sln /m /p:Configuration=Release /p:Platform=x64 /p:UseMultiToolTask=true /p:EnforceProcessCountAcrossBuilds=true
     - name: test
       run: Release\flattests.exe
     - name: upload build artifacts
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: Windows flatc binary
         path: Release\flatc.exe
@@ -179,7 +285,7 @@ jobs:
       if: startsWith(github.ref, 'refs/tags/')
       run: move Release/flatc.exe . && Compress-Archive flatc.exe Windows.flatc.binary.zip
     - name: Release binary
-      uses: softprops/action-gh-release@v2
+      uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
       if: startsWith(github.ref, 'refs/tags/')
       with:
         files: Windows.flatc.binary.zip
@@ -200,9 +306,11 @@ jobs:
           '-p:EnableSpanT=true,UnsafeByteBuffer=true'
           ]
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: Setup .NET Core SDK
-      uses: actions/setup-dotnet@v5
+      uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
       with:
         dotnet-version: '8.0.x'
     - name: Build
@@ -222,6 +330,8 @@ jobs:
         .\FlatBuffers.Test.exe
 
   build-mac-intel:
+    # Build Mac (universal build) already covers x86_64 + arm64 on PRs; keep Intel-only for push/tags/schedule.
+    if: github.event_name != 'pull_request'
     permissions:
       contents: write
     outputs:
@@ -229,7 +339,9 @@ jobs:
     name: Build Mac (for Intel)
     runs-on: macos-15-intel
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: cmake
       run: cmake -G "Xcode" -DCMAKE_OSX_ARCHITECTURES="x86_64" -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_STRICT_MODE=ON .
     - name: build
@@ -246,7 +358,7 @@ jobs:
         chmod +x Release/flatc
         Release/flatc --version
     - name: upload build artifacts
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: Mac flatc binary Intel
         path: Release/flatc
@@ -255,7 +367,7 @@ jobs:
       if: startsWith(github.ref, 'refs/tags/')
       run: mv Release/flatc . && zip MacIntel.flatc.binary.zip flatc
     - name: Release binary
-      uses: softprops/action-gh-release@v2
+      uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
       if: startsWith(github.ref, 'refs/tags/')
       with:
         files: MacIntel.flatc.binary.zip
@@ -272,7 +384,9 @@ jobs:
     name: Build Mac (universal build)
     runs-on: macos-latest
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: cmake
       run: cmake -G "Xcode" -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_STRICT_MODE=ON .
     - name: build
@@ -289,7 +403,7 @@ jobs:
         chmod +x Release/flatc
         Release/flatc --version
     - name: upload build artifacts
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: Mac flatc binary Universal
         path: Release/flatc
@@ -298,7 +412,7 @@ jobs:
       if: startsWith(github.ref, 'refs/tags/')
       run: mv Release/flatc . && zip Mac.flatc.binary.zip flatc
     - name: Release binary
-      uses: softprops/action-gh-release@v2
+      uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
       if: startsWith(github.ref, 'refs/tags/')
       with:
         files: Mac.flatc.binary.zip
@@ -309,17 +423,22 @@ jobs:
 
   build-android:
    name: Build Android (on Linux)
-   if: false #disabled due to continual failure
+   needs: [changes]
+   if: github.event_name != 'pull_request' || needs.changes.outputs.android == 'true'
    runs-on: ubuntu-24.04
    steps:
-   - uses: actions/checkout@v6
+   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+     with:
+       persist-credentials: false
    - name: set up Java
-     uses: actions/setup-java@v5
+     uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
      with:
        distribution: temurin
        java-version: 17
    - name: set up Gradle
-     uses: gradle/actions/setup-gradle@v5
+     uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+     with:
+       cache-disabled: true
    - name: set up flatc
      run: |
        cmake -DFLATBUFFERS_BUILD_TESTS=OFF -DFLATBUFFERS_BUILD_FLATLIB=OFF -DFLATBUFFERS_BUILD_FLATHASH=OFF -DFLATBUFFERS_STRICT_MODE=ON .
@@ -327,7 +446,7 @@ jobs:
        echo "${PWD}" >> $GITHUB_PATH
    - name: build
      working-directory: android
-     run: gradle clean build
+     run: ./gradlew clean build
 
   build-generator:
     name: Check Generated Code
@@ -336,7 +455,9 @@ jobs:
       matrix:
         cxx: [g++-13, clang++-18]
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: cmake
       run: CXX=${{ matrix.cxx }} cmake -G "Unix Makefiles" -DFLATBUFFERS_BUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_STRICT_MODE=ON . && make -j
     - name: Generate
@@ -348,13 +469,15 @@ jobs:
     name: Check Generated Code on Windows
     runs-on: windows-2022
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: Add msbuild to PATH
-      uses: microsoft/setup-msbuild@v2
+      uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2.0.0
     - name: cmake
       run: cmake -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_BUILD_CPP17=ON -DFLATBUFFERS_STRICT_MODE=ON .
     - name: build
-      run: msbuild.exe FlatBuffers.sln /p:Configuration=Release /p:Platform=x64
+      run: msbuild.exe FlatBuffers.sln /m /p:Configuration=Release /p:Platform=x64 /p:UseMultiToolTask=true /p:EnforceProcessCountAcrossBuilds=true
     - name: Generate
       run: python3 scripts/check_generate_code.py --flatc Release\flatc.exe
     - name: Generate gRPC
@@ -362,44 +485,57 @@ jobs:
 
   build-benchmarks:
     name: Build Benchmarks (on Linux)
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     strategy:
       matrix:
         cxx: [g++-13]
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: cmake
       run: CXX=${{ matrix.cxx }} cmake -G "Unix Makefiles" -DFLATBUFFERS_CXX_FLAGS="-Wno-unused-parameter -fno-aligned-new" -DFLATBUFFERS_BUILD_BENCHMARKS=ON -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_STRICT_MODE=ON . && make -j
     - name: Run benchmarks
       run: ./flatbenchmark --benchmark_repetitions=5 --benchmark_display_aggregates_only=true --benchmark_out_format=console --benchmark_out=benchmarks/results_${{matrix.cxx}}
     - name: Upload benchmarks results
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: Linux flatbenchmark results ${{matrix.cxx}}
         path: benchmarks/results_${{matrix.cxx}}
 
   build-java:
     name: Build Java
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.java == 'true'
     runs-on: ubuntu-24.04
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: test
       working-directory: java
       run: mvn test
 
   build-kotlin-macos:
     name: Build Kotlin MacOS
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.kotlin == 'true'
     runs-on: macos-15
     steps:
     - name: Checkout
-      uses: actions/checkout@v6
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: set up Java
-      uses: actions/setup-java@v5
+      uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
       with:
         distribution: temurin
         java-version: 17
     - name: set up Gradle
-      uses: gradle/actions/setup-gradle@v5
+      uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+      with:
+        cache-disabled: true
     - name: Build flatc
       run: |
        cmake -DFLATBUFFERS_BUILD_TESTS=OFF -DFLATBUFFERS_BUILD_FLATLIB=OFF -DFLATBUFFERS_BUILD_FLATHASH=OFF .
@@ -411,18 +547,23 @@ jobs:
 
   build-kotlin-linux:
     name: Build Kotlin Linux
-    if: false #disabled due to continual failure
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.kotlin == 'true'
     runs-on: ubuntu-24.04
     steps:
     - name: Checkout
-      uses: actions/checkout@v6
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: set up Java
-      uses: actions/setup-java@v5
+      uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
       with:
         distribution: temurin
         java-version: 17
     - name: set up Gradle
-      uses: gradle/actions/setup-gradle@v5
+      uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+      with:
+        cache-disabled: true
     - name: Build flatc
       run: |
        cmake -DFLATBUFFERS_BUILD_TESTS=OFF -DFLATBUFFERS_BUILD_FLATLIB=OFF -DFLATBUFFERS_BUILD_FLATHASH=OFF .
@@ -430,34 +571,43 @@ jobs:
        echo "${PWD}" >> $GITHUB_PATH
     - name: Build
       working-directory: kotlin
-      # we are using docker's version of gradle
-      # so no need for wrapper validation or user
-      # gradlew
-      run: gradle jvmMainClasses jvmTest jsTest jsBrowserTest
+      run: ./gradlew jvmMainClasses jvmTest jsTest jsBrowserTest
 
   build-rust-linux:
     name: Build Rust Linux
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: test
       working-directory: tests
       run: bash RustTest.sh
 
   build-rust-windows:
     name: Build Rust Windows
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
     runs-on: windows-2022
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: test
       working-directory: tests
       run: ./RustTest.bat
 
   build-python:
     name: Build Python
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.python == 'true'
     runs-on: ubuntu-24.04
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: flatc
       # FIXME: make test script not rely on flatc
       run: cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_BUILD_TESTS=OFF -DFLATBUFFERS_INSTALL=OFF -DFLATBUFFERS_BUILD_FLATLIB=OFF -DFLATBUFFERS_BUILD_FLATHASH=OFF -DFLATBUFFERS_STRICT_MODE=ON . && make -j
@@ -467,9 +617,13 @@ jobs:
 
   build-go:
     name: Build Go
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.go == 'true'
     runs-on: ubuntu-24.04
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: flatc
       # FIXME: make test script not rely on flatc
       run: cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_BUILD_TESTS=OFF -DFLATBUFFERS_INSTALL=OFF -DFLATBUFFERS_BUILD_FLATLIB=OFF -DFLATBUFFERS_BUILD_FLATHASH=OFF -DFLATBUFFERS_STRICT_MODE=ON . && make -j
@@ -479,9 +633,13 @@ jobs:
 
   build-php:
    name: Build PHP
+   needs: [changes]
+   if: github.event_name != 'pull_request' || needs.changes.outputs.php == 'true'
    runs-on: ubuntu-24.04
    steps:
-   - uses: actions/checkout@v6
+   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+     with:
+       persist-credentials: false
    - name: flatc
      # FIXME: make test script not rely on flatc
      run: cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_BUILD_TESTS=OFF -DFLATBUFFERS_INSTALL=OFF -DFLATBUFFERS_BUILD_FLATLIB=OFF -DFLATBUFFERS_BUILD_FLATHASH=OFF -DFLATBUFFERS_STRICT_MODE=ON . && make -j
@@ -493,15 +651,19 @@ jobs:
 
   build-swift:
     name: Test Swift Linux
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.swift == 'true'
     strategy:
+      fail-fast: false
       matrix:
-        swift: ["6.0", "6.1", "6.2"]
+        # Test oldest (6.0) and newest (6.2) on PRs; run full matrix on push/schedule.
+        swift: ${{ fromJSON(github.event_name == 'pull_request' && '["6.0", "6.2"]' || '["6.0", "6.1", "6.2"]') }}
     runs-on: ubuntu-24.04
+    container: swift:${{ matrix.swift }}-noble
     steps:
-    - uses: actions/checkout@v6
-    - uses: swift-actions/setup-swift@v2
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
-        swift-version: ${{ matrix.swift }}
+        persist-credentials: false
     - name: Get swift version
       run: swift --version
     - name: test
@@ -509,10 +671,14 @@ jobs:
 
   build-swift-windows:
     name: Test swift windows
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.swift == 'true'
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: SwiftyLab/setup-swift@latest
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: SwiftyLab/setup-swift@d60245579ea3836a3f2fa65ebbe1e8891d577c76 # v1.14.2
         with:
           swift-version: '6.1'
       - run: swift build
@@ -520,13 +686,17 @@ jobs:
 
   build-swift-wasm:
     name: Test Swift Wasm
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.swift == 'true'
     runs-on: ubuntu-24.04
     steps:
-       - uses: actions/checkout@v6
-       - uses: swift-actions/setup-swift@v2
+       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+         with:
+           persist-credentials: false
+       - uses: swift-actions/setup-swift@7ca6abe6b3b0e8b5421b88be48feee39cbf52c6a # v2.4.0
          with:
            swift-version: 6.2.1
-       - uses: bytecodealliance/actions/wasmtime/setup@v1
+       - uses: bytecodealliance/actions/wasmtime/setup@9152e710e9f7182e4c29ad218e4f335a7b203613 # v1.1.3
        - name: Install Swift SDK
          run: swift sdk install https://download.swift.org/swift-6.2.1-release/wasm-sdk/swift-6.2.1-RELEASE/swift-6.2.1-RELEASE_wasm.artifactbundle.tar.gz --checksum 482b9f95462b87bedfafca94a092cf9ec4496671ca13b43745097122d20f18af
        - name: Test
@@ -540,7 +710,9 @@ jobs:
     name: Build TS
     runs-on: ubuntu-24.04
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: flatc
       # FIXME: make test script not rely on flatc
       run: cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_BUILD_TESTS=OFF -DFLATBUFFERS_INSTALL=OFF -DFLATBUFFERS_BUILD_FLATLIB=OFF -DFLATBUFFERS_BUILD_FLATHASH=OFF . && make -j
@@ -557,10 +729,14 @@ jobs:
 
   build-dart:
     name: Build Dart
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.dart == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
-      - uses: dart-lang/setup-dart@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
         with:
           sdk: stable
       - name: flatc
@@ -572,13 +748,17 @@ jobs:
 
   build-nim:
     name: Build Nim
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.nim == 'true'
     runs-on: ubuntu-24.04
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: flatc
       # FIXME: make test script not rely on flatc
       run: cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_BUILD_TESTS=OFF -DFLATBUFFERS_INSTALL=OFF -DFLATBUFFERS_BUILD_FLATLIB=OFF -DFLATBUFFERS_BUILD_FLATHASH=OFF . && make -j
-    - uses: jiro4989/setup-nim-action@v2
+    - uses: jiro4989/setup-nim-action@ffdfa74c59695df1548c2048caf44dc1c60220a3 # v2.5.2
     - name: install library
       working-directory: nim
       run: nimble -y develop && nimble install
@@ -588,9 +768,13 @@ jobs:
 
   bazel:
     name: Bazel
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.bazel == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Explicitly use 8.5.1 until we can update or https://github.com/actions/runner-images/issues/13564 is fixed.
       - name: Set env
         run: >
@@ -637,6 +821,7 @@ jobs:
       actions: read   # To read the workflow path.
       id-token: write # To sign the provenance.
       contents: write # To add assets to a release.
+    # SLSA verifier requires a version tag rather than a commit SHA.
     uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.1.0
     with:
       base64-subjects: "${{ needs.release-digests.outputs.digests }}"

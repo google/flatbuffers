@@ -4430,10 +4430,10 @@ bool Parser::Deserialize(const uint8_t* buf, const size_t size) {
     else
       size_prefixed = true;
   }
-  auto verify_fn = size_prefixed
-                       ? &reflection::VerifySizePrefixedSchemaBuffer<false>
-                       : &reflection::VerifySchemaBuffer<false>;
-  if (!verify_fn(verifier)) {
+  const bool verified =
+      size_prefixed ? reflection::VerifySizePrefixedSchemaBuffer(verifier)
+                    : reflection::VerifySchemaBuffer(verifier);
+  if (!verified) {
     return false;
   }
   auto schema = size_prefixed ? reflection::GetSizePrefixedSchema(buf)
