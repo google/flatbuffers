@@ -1,10 +1,13 @@
 #include "parser_test.h"
 
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <string>
+#include <vector>
 
 #include "flatbuffers/idl.h"
+#include "flatbuffers/reflection_generated.h"
 #include "test_assert.h"
 
 namespace flatbuffers {
@@ -933,6 +936,160 @@ void FieldIdentifierTest() {
   TEST_EQ(true, Parser().Parse("table T{ inf: float = inf; }"));
   TEST_EQ(true, Parser().Parse("table T{ nan: float = inf; }"));
 #endif
+}
+
+void CircularStructDependencyTest() {
+  // Fixed-length array self-reference in a fixed struct must be rejected by
+  // Parser::Parse() (not only flatc) and detected by
+  // HasCircularStructDependency().
+  {
+    const char* schema =
+        "struct Loop { pad: ulong; self_arr: [Loop:1]; }\n"
+        "table Root { item: Loop; }\n"
+        "root_type Root;\n";
+    flatbuffers::Parser parser;
+    const bool parsed = parser.Parse(schema);
+    if (parsed) {
+      // Exercise GenText() on a valid 40-byte FlatBuffer if Parse()
+      // unexpectedly succeeds so sanitizers catch out-of-bounds reads.
+      std::vector<uint8_t> buf(40, 0);
+      flatbuffers::WriteScalar<flatbuffers::uoffset_t>(buf.data(), 20);
+      flatbuffers::WriteScalar<flatbuffers::voffset_t>(buf.data() + 12, 6);
+      flatbuffers::WriteScalar<flatbuffers::voffset_t>(buf.data() + 14, 20);
+      flatbuffers::WriteScalar<flatbuffers::voffset_t>(buf.data() + 16, 4);
+      flatbuffers::WriteScalar<flatbuffers::soffset_t>(buf.data() + 20, 8);
+      flatbuffers::WriteScalar<uint64_t>(buf.data() + 24, 42);
+      std::string jsongen;
+      flatbuffers::GenText(parser, buf.data(), &jsongen);
+    }
+    TEST_EQ(parsed, false);
+    TEST_ASSERT(parser.error_.find("circular struct dependencies") !=
+                std::string::npos);
+  }
+
+  // Direct self-reference in a fixed struct must also be rejected by
+  // Parser::Parse().
+  {
+    const char* schema =
+        "struct Circular { value: ulong; next: Circular; }\n"
+        "table Root { item: Circular; }\n"
+        "root_type Root;\n";
+    flatbuffers::Parser parser;
+    TEST_EQ(parser.Parse(schema), false);
+    TEST_ASSERT(parser.error_.find("circular struct dependencies") !=
+                std::string::npos);
+  }
+
+  // Multiple self-referential fixed-length array fields must fail before
+  // exponential bytesize growth occurs.
+  {
+    const char* schema =
+        "struct Boom {\n"
+        "  a: byte;\n"
+        "  b: [Boom:1000];\n"
+        "  c: [Boom:1000];\n"
+        "  d: [Boom:1000];\n"
+        "}\n";
+    flatbuffers::Parser parser;
+    TEST_EQ(parser.Parse(schema), false);
+    TEST_ASSERT(parser.error_.find("circular struct dependencies") !=
+                std::string::npos);
+  }
+
+  // Mutual fixed-struct cycles in untrusted binary schemas (.bfbs), both via
+  // fixed-length arrays and direct struct fields, must be rejected by
+  // Parser::Deserialize() and detected by HasCircularStructDependency().
+  const bool use_arrays[2] = {true, false};
+  for (int i = 0; i < 2; ++i) {
+    const bool as_array = use_arrays[i];
+    flatbuffers::FlatBufferBuilder fbb;
+    const auto type_b = reflection::CreateType(
+        fbb, as_array ? reflection::Array : reflection::Obj,
+        as_array ? reflection::Obj : reflection::None, /*index=*/1,
+        /*fixed_length=*/as_array ? 1 : 0, /*base_size=*/8,
+        /*element_size=*/as_array ? 8 : 0);
+    std::vector<flatbuffers::Offset<reflection::Field>> a_fields;
+    a_fields.push_back(reflection::CreateFieldDirect(fbb, "b", type_b, /*id=*/0,
+                                                     /*offset=*/0));
+    const auto obj_a = reflection::CreateObjectDirect(
+        fbb, "A", &a_fields, /*is_struct=*/true, /*minalign=*/8,
+        /*bytesize=*/8);
+
+    const auto type_a = reflection::CreateType(
+        fbb, as_array ? reflection::Array : reflection::Obj,
+        as_array ? reflection::Obj : reflection::None, /*index=*/0,
+        /*fixed_length=*/as_array ? 1 : 0, /*base_size=*/8,
+        /*element_size=*/as_array ? 8 : 0);
+    std::vector<flatbuffers::Offset<reflection::Field>> b_fields;
+    b_fields.push_back(reflection::CreateFieldDirect(fbb, "a", type_a, /*id=*/0,
+                                                     /*offset=*/0));
+    const auto obj_b = reflection::CreateObjectDirect(
+        fbb, "B", &b_fields, /*is_struct=*/true, /*minalign=*/8,
+        /*bytesize=*/8);
+
+    const auto type_root_item = reflection::CreateType(
+        fbb, reflection::Obj, reflection::None, /*index=*/0);
+    std::vector<flatbuffers::Offset<reflection::Field>> root_fields;
+    root_fields.push_back(reflection::CreateFieldDirect(
+        fbb, "item", type_root_item, /*id=*/0, /*offset=*/4));
+    const auto obj_root = reflection::CreateObjectDirect(
+        fbb, "Root", &root_fields, /*is_struct=*/false, /*minalign=*/8,
+        /*bytesize=*/0);
+
+    std::vector<flatbuffers::Offset<reflection::Object>> objects;
+    objects.push_back(obj_a);
+    objects.push_back(obj_b);
+    objects.push_back(obj_root);
+    std::vector<flatbuffers::Offset<reflection::Enum>> enums;
+    const auto schema = reflection::CreateSchemaDirect(
+        fbb, &objects, &enums, nullptr, nullptr, obj_root);
+    reflection::FinishSchemaBuffer(fbb, schema);
+
+    flatbuffers::Verifier verifier(fbb.GetBufferPointer(), fbb.GetSize());
+    TEST_ASSERT(reflection::VerifySchemaBuffer(verifier));
+
+    flatbuffers::Parser parser;
+    TEST_EQ(parser.Deserialize(fbb.GetBufferPointer(), fbb.GetSize()), false);
+    TEST_EQ(parser.HasCircularStructDependency(), true);
+    TEST_ASSERT(parser.error_.find("circular struct dependencies") !=
+                std::string::npos);
+  }
+
+  // Valid non-circular DAG/diamond fixed structs with fixed-length arrays must
+  // still parse, check cleanly across repeated calls, and round-trip via .bfbs.
+  {
+    const char* schema =
+        "struct Leaf { x: int; }\n"
+        "struct Diamond { a: Leaf; b: Leaf; c: [Leaf:2]; }\n"
+        "table Root { d: Diamond; }\n"
+        "root_type Root;\n";
+    flatbuffers::Parser parser;
+    TEST_EQ(parser.Parse(schema), true);
+    TEST_EQ(parser.HasCircularStructDependency(), false);
+    TEST_EQ(parser.HasCircularStructDependency(), false);
+    parser.Serialize();
+    flatbuffers::Parser bfbs_parser;
+    TEST_EQ(bfbs_parser.Deserialize(parser.builder_.GetBufferPointer(),
+                                    parser.builder_.GetSize()),
+            true);
+    TEST_EQ(bfbs_parser.HasCircularStructDependency(), false);
+  }
+
+  // Self-referencing tables remain valid.
+  {
+    const char* schema =
+        "table Node { next: Node; }\n"
+        "root_type Node;\n";
+    flatbuffers::Parser parser;
+    TEST_EQ(parser.Parse(schema), true);
+    TEST_EQ(parser.HasCircularStructDependency(), false);
+    parser.Serialize();
+    flatbuffers::Parser bfbs_parser;
+    TEST_EQ(bfbs_parser.Deserialize(parser.builder_.GetBufferPointer(),
+                                    parser.builder_.GetSize()),
+            true);
+    TEST_EQ(bfbs_parser.HasCircularStructDependency(), false);
+  }
 }
 
 }  // namespace tests
