@@ -8,7 +8,10 @@
 name: Labeler
 permissions: {}
 
-on: [pull_request_target]
+on:
+  pull_request_target:
+    branches:
+      - master
 
 jobs:
   label:
