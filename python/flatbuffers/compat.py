@@ -17,6 +17,7 @@
 Also includes compatibility helpers for numpy.
 """
 
+import importlib.machinery
 import sys
 
 PY2 = sys.version_info[0] == 2
@@ -26,29 +27,11 @@ PY275 = sys.version_info[0:3] >= (2, 7, 5)
 PY3 = sys.version_info[0] == 3
 PY34 = sys.version_info[0:2] >= (3, 4)
 
-if PY3:
-  import importlib.machinery
-
-  string_types = (str,)
-  binary_types = (bytes, bytearray)
-  range_func = range
-  memoryview_type = memoryview
-  struct_bool_decl = "?"
-else:
-  import imp
-
-  string_types = (unicode,)
-  if PY26 or PY27:
-    binary_types = (str, bytearray)
-  else:
-    binary_types = (str,)
-  range_func = xrange
-  if PY26 or (PY27 and not PY275):
-    memoryview_type = buffer
-    struct_bool_decl = "<b"
-  else:
-    memoryview_type = memoryview
-    struct_bool_decl = "?"
+string_types = (str,)
+binary_types = (bytes, bytearray)
+range_func = range
+memoryview_type = memoryview
+struct_bool_decl = "?"
 
 # Helper functions to facilitate making numpy optional instead of required
 
@@ -58,14 +41,7 @@ def import_numpy():
 
   otherwise returns None.
   """
-  if PY3:
-    numpy_exists = importlib.machinery.PathFinder.find_spec("numpy") is not None
-  else:
-    try:
-      imp.find_module("numpy")
-      numpy_exists = True
-    except ImportError:
-      numpy_exists = False
+  numpy_exists = importlib.machinery.PathFinder.find_spec("numpy") is not None
 
   if numpy_exists:
     # We do this outside of try/except block in case numpy exists

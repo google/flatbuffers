@@ -399,13 +399,13 @@ class PythonStubGenerator {
       stub << "  def SizeOf(cls) -> int: ...\n\n";
     } else {
       stub << "  @classmethod\n";
-      stub << "  def GetRootAs(cls, buf: bytes, offset: int) -> " << type
+      stub << "  def GetRootAs(cls, buf: bytes, offset: int = 0) -> " << type
            << ": ...\n";
 
       if (!parser_.opts.python_no_type_prefix_suffix) {
         stub << "  @classmethod\n";
         stub << "  def GetRootAs" << type
-             << "(cls, buf: bytes, offset: int) -> " << type << ": ...\n";
+             << "(cls, buf: bytes, offset: int = 0) -> " << type << ": ...\n";
       }
       if (parser_.file_identifier_.length()) {
         stub << "  @classmethod\n";
@@ -888,12 +888,20 @@ class PythonGenerator : public BaseGenerator {
   // Get a struct by initializing an existing struct.
   // Specific to Struct.
   void GetStructFieldOfStruct(const StructDef& struct_def,
-                              const FieldDef& field,
-                              std::string* code_ptr) const {
+                              const FieldDef& field, std::string* code_ptr,
+                              ImportMap& imports) const {
     auto& code = *code_ptr;
     GenReceiver(struct_def, code_ptr);
     code += namer_.Method(field);
     code += "(self, obj):\n";
+    if (parser_.opts.generate_object_based_api &&
+        field.value.type.struct_def != nullptr) {
+      imports.insert(ImportMapEntry{GenPackageReference(field.value.type),
+                                    TypeName(field)});
+      imports.insert(
+          ImportMapEntry{GenPackageReference(field.value.type),
+                         namer_.ObjectType(*field.value.type.struct_def)});
+    }
     code += Indent + Indent + "obj.Init(self._tab.Bytes, self._tab.Pos + ";
     code += NumToString(field.value.offset) + ")";
     code += "\n" + Indent + Indent + "return obj\n\n";
@@ -911,13 +919,19 @@ class PythonGenerator : public BaseGenerator {
                                          TypeName(field)};
 
     if (parser_.opts.python_typing) {
-      const std::string return_type = ReturnType(struct_def, field);
+      const std::string return_type = ReturnType(field);
       code += "(self, i: int)";
       code += " -> " + return_type + ":";
 
       imports.insert(import_entry);
     } else {
       code += "(self, i):";
+    }
+
+    if (parser_.opts.generate_object_based_api &&
+        vec_type.struct_def != nullptr) {
+      imports.insert(ImportMapEntry{GenPackageReference(field.value.type),
+                                    namer_.ObjectType(*vec_type.struct_def)});
     }
 
     if (parser_.opts.include_dependence_headers &&
@@ -972,10 +986,16 @@ class PythonGenerator : public BaseGenerator {
                                          TypeName(field)};
 
     if (parser_.opts.python_typing) {
-      const std::string return_type = ReturnType(struct_def, field);
+      const std::string return_type = ReturnType(field);
       code += " -> Optional[" + return_type + "]";
       imports.insert(ImportMapEntry{"typing", "Optional"});
       imports.insert(import_entry);
+    }
+    if (parser_.opts.generate_object_based_api &&
+        field.value.type.struct_def != nullptr) {
+      imports.insert(
+          ImportMapEntry{GenPackageReference(field.value.type),
+                         namer_.ObjectType(*field.value.type.struct_def)});
     }
     code += ":";
     code += OffsetPrefix(field);
@@ -1041,6 +1061,19 @@ class PythonGenerator : public BaseGenerator {
       imports.insert(ImportMapEntry{"typing", "Optional"});
       imports.insert(import_entry);
     }
+    if (parser_.opts.generate_object_based_api &&
+        field.value.type.enum_def != nullptr) {
+      imports.insert(ImportMapEntry{
+          GenPackageReference(field.value.type),
+          namer_.Function(*field.value.type.enum_def) + "Creator"});
+      for (const EnumVal* val : field.value.type.enum_def->Vals()) {
+        if (val->union_type.struct_def != nullptr) {
+          imports.insert(
+              ImportMapEntry{GenPackageReference(val->union_type),
+                             namer_.ObjectType(*val->union_type.struct_def)});
+        }
+      }
+    }
     code += ":";
     code += OffsetPrefix(field);
 
@@ -1093,12 +1126,17 @@ class PythonGenerator : public BaseGenerator {
                                          TypeName(field)};
 
     if (parser_.opts.python_typing) {
-      const std::string return_type = ReturnType(struct_def, field);
+      const std::string return_type = ReturnType(field);
       code += "(self, j: int) -> Optional[" + return_type + "]";
       imports.insert(ImportMapEntry{"typing", "Optional"});
       imports.insert(import_entry);
     } else {
       code += "(self, j)";
+    }
+    if (parser_.opts.generate_object_based_api &&
+        vectortype.struct_def != nullptr) {
+      imports.insert(ImportMapEntry{GenPackageReference(field.value.type),
+                                    namer_.ObjectType(*vectortype.struct_def)});
     }
     code += ":" + OffsetPrefix(field);
     code += Indent + Indent + Indent + "x = self._tab.Vector(o)\n";
@@ -1191,17 +1229,15 @@ class PythonGenerator : public BaseGenerator {
     code += "\n";
   }
 
-  std::string NestedFlatbufferType(std::string unqualified_name) const {
-    StructDef* nested_root = parser_.LookupStruct(unqualified_name);
-    std::string qualified_name;
-    if (nested_root == nullptr) {
-      qualified_name = namer_.NamespacedType(
-          parser_.current_namespace_->components, unqualified_name);
+  StructDef* ResolveStruct(std::string name) const {
+    StructDef* struct_def = parser_.LookupStruct(name);
+    if (struct_def == nullptr) {
       // Double check qualified name just to be sure it exists.
-      nested_root = parser_.LookupStruct(qualified_name);
+      struct_def = parser_.LookupStruct(
+          namer_.NamespacedType(parser_.current_namespace_->components, name));
     }
-    FLATBUFFERS_ASSERT(nested_root);  // Guaranteed to exist by parser.
-    return qualified_name;
+    FLATBUFFERS_ASSERT(struct_def);  // Guaranteed to exist by parser.
+    return struct_def;
   }
 
   // Returns a nested flatbuffer as itself.
@@ -1209,26 +1245,18 @@ class PythonGenerator : public BaseGenerator {
                                    const FieldDef& field, std::string* code_ptr,
                                    ImportMap& imports) const {
     auto nested = field.attributes.Lookup("nested_flatbuffer");
-    if (!nested) {
-      return;
-    }  // There is no nested flatbuffer.
+    if (!nested) return;  // There is no nested flatbuffer.
 
-    std::string unqualified_name = nested->constant;
-    std::string qualified_name = NestedFlatbufferType(unqualified_name);
-    if (qualified_name.empty()) {
-      qualified_name = nested->constant;
-    }
+    const StructDef* nested_struct_def = ResolveStruct(nested->constant);
 
-    // name may be partially qualified -- need to get the true unqualified name
-    unqualified_name = namer_.Denamespace(qualified_name);
-
-    const ImportMapEntry import_entry = {qualified_name, unqualified_name};
+    const ImportMapEntry import_entry = {ModuleFor(nested_struct_def),
+                                         namer_.Type(*nested_struct_def)};
 
     auto& code = *code_ptr;
     GenReceiver(struct_def, code_ptr);
     code += namer_.Method(field) + "NestedRoot(self)";
     if (parser_.opts.python_typing) {
-      code += " -> Union[" + unqualified_name + ", int]";
+      code += " -> Union[" + import_entry.second + ", int]";
       imports.insert(ImportMapEntry{"typing", "Union"});
       imports.insert(import_entry);
     }
@@ -1236,12 +1264,13 @@ class PythonGenerator : public BaseGenerator {
 
     code += OffsetPrefix(field);
 
-    if (!parser_.opts.python_typing) {
+    if (!parser_.opts.python_typing &&
+        (import_entry.first.empty() || import_entry.first[0] != '.')) {
       code += Indent + Indent + Indent;
       code += "from " + import_entry.first + " import " + import_entry.second +
               "\n";
     }
-    code += Indent + Indent + Indent + "return " + unqualified_name;
+    code += Indent + Indent + Indent + "return " + import_entry.second;
     code += ".GetRootAs";
     code += "(self._tab.Bytes, self._tab.Vector(o))\n";
     code += Indent + Indent + "return 0\n";
@@ -1619,7 +1648,7 @@ class PythonGenerator : public BaseGenerator {
       switch (field.value.type.base_type) {
         case BASE_TYPE_STRUCT:
           if (struct_def.fixed) {
-            GetStructFieldOfStruct(struct_def, field, code_ptr);
+            GetStructFieldOfStruct(struct_def, field, code_ptr, imports);
           } else {
             GetStructFieldOfTable(struct_def, field, code_ptr, imports);
           }
@@ -2782,8 +2811,7 @@ class PythonGenerator : public BaseGenerator {
     return GenTypeGet(field.value.type);
   }
 
-  std::string ReturnType(const StructDef& struct_def,
-                         const FieldDef& field) const {
+  std::string ReturnType(const FieldDef& field) const {
     // If we have a class member that returns an instance of the same class,
     // for example:
     // class Field(object):
@@ -2799,13 +2827,12 @@ class PythonGenerator : public BaseGenerator {
     // an error.
     // (see PEP 484 under forward references:
     // https://peps.python.org/pep-0484/#forward-references)
-    const std::string self_type = struct_def.name;
     std::string field_type = TypeName(field);
 
-    if (self_type == field_type) {
-      field_type = "'" + field_type + "'";
+    if (field.value.type.struct_def != nullptr ||
+        field.value.type.enum_def != nullptr) {
+      return "'" + field_type + "'";
     }
-
     return field_type;
   }
 
@@ -2827,7 +2854,7 @@ class PythonGenerator : public BaseGenerator {
   bool generate() {
     std::string one_file_code;
     ImportMap one_file_imports;
-    if (!generateEnums(&one_file_code)) return false;
+    if (!generateEnums(&one_file_code, one_file_imports)) return false;
     if (!generateStructs(&one_file_code, one_file_imports)) return false;
 
     if (parser_.opts.one_file) {
@@ -2842,7 +2869,8 @@ class PythonGenerator : public BaseGenerator {
   }
 
  private:
-  bool generateEnums(std::string* one_file_code) const {
+  bool generateEnums(std::string* one_file_code,
+                     ImportMap& one_file_imports) const {
     for (auto it = parser_.enums_.vec.begin(); it != parser_.enums_.vec.end();
          ++it) {
       auto& enum_def = **it;
@@ -2854,6 +2882,16 @@ class PythonGenerator : public BaseGenerator {
 
       if (parser_.opts.one_file && !enumcode.empty()) {
         *one_file_code += enumcode + "\n\n";
+        if (parser_.opts.generate_object_based_api && enum_def.is_union &&
+            !enum_def.generated) {
+          for (const EnumVal* val : enum_def.Vals()) {
+            if (val->union_type.struct_def != nullptr) {
+              one_file_imports.insert(ImportMapEntry{
+                  GenPackageReference(val->union_type),
+                  namer_.ObjectType(*val->union_type.struct_def)});
+            }
+          }
+        }
       } else {
         ImportMap imports;
         const std::string mod =
