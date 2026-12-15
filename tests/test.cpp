@@ -1832,6 +1832,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
 #endif
 
   UtilConvertCase();
+  EscapeMakeDepTest();
 
   FuzzTest1();
   FuzzTest2();
