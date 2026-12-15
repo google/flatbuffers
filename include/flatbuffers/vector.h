@@ -77,7 +77,7 @@ struct VectorIterator {
   }
 
   difference_type operator-(const VectorIterator& other) const {
-    return (data_ - other.data_) / element_stride;
+    return (data_ - other.data_) / static_cast<difference_type>(element_stride);
   }
 
   // Note: return type is incompatible with the standard

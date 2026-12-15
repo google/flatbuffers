@@ -341,6 +341,12 @@ void Offset64VectorOfStructs() {
   TEST_EQ(root_table->big_struct_vector()->Get(1)->b(), 82.8);
   TEST_EQ(root_table->big_struct_vector()->Get(2)->a(), 92);
   TEST_EQ(root_table->big_struct_vector()->Get(2)->b(), 92.8);
+
+  const auto big_struct_vector = root_table->big_struct_vector();
+  TEST_EQ(big_struct_vector->end() - big_struct_vector->begin(),
+          static_cast<ptrdiff_t>(3));
+  TEST_EQ(big_struct_vector->begin() - big_struct_vector->end(),
+          static_cast<ptrdiff_t>(-3));
 }
 
 void Offset64SizePrefix() {
