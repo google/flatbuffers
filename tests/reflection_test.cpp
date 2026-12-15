@@ -11,6 +11,163 @@
 
 namespace flatbuffers {
 namespace tests {
+namespace {
+
+static bool PatchSchemaStructLayout(std::vector<uint8_t>& schema_buf,
+                                    const char* struct_name, int32_t minalign,
+                                    int32_t bytesize) {
+  const auto* schema = reflection::GetSchema(schema_buf.data());
+  if (!schema || !schema->objects()) return false;
+  const auto* obj = schema->objects()->LookupByKey(struct_name);
+  if (!obj) return false;
+  const auto* obj_table = reinterpret_cast<const flatbuffers::Table*>(obj);
+  const auto minalign_off =
+      obj_table->GetOptionalFieldOffset(reflection::Object::VT_MINALIGN);
+  const auto bytesize_off =
+      obj_table->GetOptionalFieldOffset(reflection::Object::VT_BYTESIZE);
+  if (!minalign_off || !bytesize_off) return false;
+  const size_t obj_pos = static_cast<size_t>(
+      reinterpret_cast<const uint8_t*>(obj_table) - schema_buf.data());
+  flatbuffers::WriteScalar<int32_t>(schema_buf.data() + obj_pos + minalign_off,
+                                    minalign);
+  flatbuffers::WriteScalar<int32_t>(schema_buf.data() + obj_pos + bytesize_off,
+                                    bytesize);
+  return true;
+}
+
+static void ReflectionStructMinAlignValidControlTest(
+    const std::string& bfbsfile, const uint8_t* flatbuf, size_t length) {
+  const auto* root_tbl = flatbuffers::GetAnyRoot(flatbuf);
+  const int32_t valid_alignments[] = {1, 2, 4, 8};
+  for (int32_t align : valid_alignments) {
+    std::vector<uint8_t> schema_buf(bfbsfile.begin(), bfbsfile.end());
+    TEST_ASSERT(
+        PatchSchemaStructLayout(schema_buf, "MyGame.Example.Vec3", align, 32));
+    flatbuffers::Verifier sv(schema_buf.data(), schema_buf.size());
+    TEST_EQ(reflection::VerifySchemaBuffer(sv), true);
+    const auto* schema = reflection::GetSchema(schema_buf.data());
+    TEST_NOTNULL(schema);
+    const auto* root_table = schema->root_table();
+    TEST_NOTNULL(root_table);
+    TEST_EQ(flatbuffers::Verify(*schema, *root_table, flatbuf, length), true);
+
+    flatbuffers::FlatBufferBuilder fbb;
+    const auto copied =
+        flatbuffers::CopyTable(fbb, *schema, *root_table, *root_tbl, true);
+    fbb.Finish(copied, MyGame::Example::MonsterIdentifier());
+    TEST_EQ(flatbuffers::Verify(*schema, *root_table, fbb.GetBufferPointer(),
+                                fbb.GetSize()),
+            true);
+    const auto* copied_root = flatbuffers::GetAnyRoot(fbb.GetBufferPointer());
+    const auto* hp_field = root_table->fields()->LookupByKey("hp");
+    const auto* name_field = root_table->fields()->LookupByKey("name");
+    const auto* pos_field = root_table->fields()->LookupByKey("pos");
+    TEST_NOTNULL(hp_field);
+    TEST_NOTNULL(name_field);
+    TEST_NOTNULL(pos_field);
+    TEST_EQ(flatbuffers::GetFieldI<int16_t>(*copied_root, *hp_field), 80);
+    TEST_EQ_STR(flatbuffers::GetFieldS(*copied_root, *name_field)->c_str(),
+                "MyMonster");
+    TEST_NOTNULL(flatbuffers::GetFieldStruct(*copied_root, *pos_field));
+  }
+
+  // Optional struct field omitted in a buffer with a valid schema still
+  // verifies.
+  flatbuffers::FlatBufferBuilder min_fbb;
+  const auto min_name = min_fbb.CreateString("Minimal");
+  MyGame::Example::MonsterBuilder min_builder(min_fbb);
+  min_builder.add_name(min_name);
+  MyGame::Example::FinishMonsterBuffer(min_fbb, min_builder.Finish());
+  const auto* base_schema = reflection::GetSchema(bfbsfile.data());
+  TEST_EQ(flatbuffers::Verify(*base_schema, *base_schema->root_table(),
+                              min_fbb.GetBufferPointer(), min_fbb.GetSize()),
+          true);
+}
+
+static void ReflectionStructMinAlignRejectInvalidTest(
+    const std::string& bfbsfile, const uint8_t* flatbuf, size_t length) {
+  const auto* base_schema = reflection::GetSchema(bfbsfile.data());
+  const auto* base_root_table = base_schema->root_table();
+  const auto* base_pos_field = base_root_table->fields()->LookupByKey("pos");
+  TEST_NOTNULL(base_pos_field);
+  const auto* root_tbl = flatbuffers::GetAnyRoot(flatbuf);
+  const auto pos_rel =
+      root_tbl->GetOptionalFieldOffset(base_pos_field->offset());
+  TEST_NE(pos_rel, 0);
+  const size_t pos_abs =
+      static_cast<size_t>(reinterpret_cast<const uint8_t*>(root_tbl) -
+                          flatbuf) +
+      pos_rel;
+  const int32_t neg_bypass_align = -static_cast<int32_t>(pos_abs);
+
+  // Build a minimal Monster omitting optional struct field `pos` to confirm
+  // invalid struct metadata is rejected even when the field is absent.
+  flatbuffers::FlatBufferBuilder min_fbb;
+  const auto min_name = min_fbb.CreateString("Minimal");
+  MyGame::Example::MonsterBuilder min_builder(min_fbb);
+  min_builder.add_name(min_name);
+  MyGame::Example::FinishMonsterBuffer(min_fbb, min_builder.Finish());
+
+  struct InvalidLayoutCase {
+    int32_t minalign;
+    int32_t bytesize;
+  };
+  const InvalidLayoutCase cases[] = {
+      {4194312, 32},  // non-power-of-two and > max alignment
+      {neg_bypass_align,
+       32},     // negative alignment bypassing (f & (a - 1)) == 0
+      {0, 32},  // zero alignment
+      {3, 32},  // non-power-of-two <= max alignment
+      {static_cast<int32_t>(FLATBUFFERS_MAX_ALIGNMENT * 2),
+       32},      // power-of-two > FLATBUFFERS_MAX_ALIGNMENT
+      {8, 0},    // zero struct bytesize
+      {8, -32},  // negative struct bytesize
+  };
+
+  for (const auto& tc : cases) {
+    std::vector<uint8_t> schema_buf(bfbsfile.begin(), bfbsfile.end());
+    TEST_ASSERT(PatchSchemaStructLayout(schema_buf, "MyGame.Example.Vec3",
+                                        tc.minalign, tc.bytesize));
+    flatbuffers::Verifier sv(schema_buf.data(), schema_buf.size());
+    TEST_EQ(reflection::VerifySchemaBuffer(sv), true);
+    const auto* schema = reflection::GetSchema(schema_buf.data());
+    TEST_NOTNULL(schema);
+    const auto* root_table = schema->root_table();
+    TEST_NOTNULL(root_table);
+
+    TEST_EQ(flatbuffers::Verify(*schema, *root_table, flatbuf, length), false);
+    TEST_EQ(flatbuffers::Verify(*schema, *root_table,
+                                min_fbb.GetBufferPointer(), min_fbb.GetSize()),
+            false);
+
+    // Direct CopyTable with a malformed schema must not trigger alignment
+    // overflow, heap corruption, or buffer amplification, and must preserve
+    // valid sibling fields while omitting the invalid inline struct.
+    flatbuffers::FlatBufferBuilder fbb;
+    const auto copied =
+        flatbuffers::CopyTable(fbb, *schema, *root_table, *root_tbl, false);
+    fbb.Finish(copied, MyGame::Example::MonsterIdentifier());
+    TEST_ASSERT(fbb.GetSize() < 2048);
+    const auto* copied_root = flatbuffers::GetAnyRoot(fbb.GetBufferPointer());
+    const auto* hp_field = root_table->fields()->LookupByKey("hp");
+    const auto* name_field = root_table->fields()->LookupByKey("name");
+    const auto* pos_field = root_table->fields()->LookupByKey("pos");
+    TEST_NOTNULL(hp_field);
+    TEST_NOTNULL(name_field);
+    TEST_NOTNULL(pos_field);
+    TEST_EQ(flatbuffers::GetFieldI<int16_t>(*copied_root, *hp_field), 80);
+    TEST_EQ_STR(flatbuffers::GetFieldS(*copied_root, *name_field)->c_str(),
+                "MyMonster");
+    TEST_NULL(flatbuffers::GetFieldStruct(*copied_root, *pos_field));
+  }
+}
+
+}  // namespace
+}  // namespace tests
+}  // namespace flatbuffers
+
+namespace flatbuffers {
+namespace tests {
 
 using namespace MyGame::Example;
 
@@ -241,6 +398,9 @@ void ReflectionTest(const std::string& tests_data_path, uint8_t* flatbuf,
   fbb.Finish(root_offset, MonsterIdentifier());
   // Test that it was copied correctly:
   AccessFlatBufferTest(fbb.GetBufferPointer(), fbb.GetSize());
+
+  ReflectionStructMinAlignValidControlTest(bfbsfile, flatbuf, length);
+  ReflectionStructMinAlignRejectInvalidTest(bfbsfile, flatbuf, length);
 
   // Test buffer is valid using reflection as well
   TEST_EQ(flatbuffers::Verify(schema, *schema.root_table(),
