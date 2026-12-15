@@ -43,11 +43,25 @@ pub fn root_with_opts<'opts, 'buf, T>(
 where
     T: 'buf + Follow<'buf> + Verifiable,
 {
-    let mut v = Verifier::new(opts, data);
-    <ForwardsUOffset<T>>::run_verifier(&mut v, 0)?;
-    // Safety:
-    // Run verifier above
-    Ok(unsafe { root_unchecked::<T>(data) })
+    follow_verified::<ForwardsUOffset<T>>(opts, data, false)
+}
+
+/// Opt-in variant of `root_with_opts` that checks each visited table's declared
+/// inline object extent against the buffer and requires its known inline fields
+/// to fit inside that extent. Indirect targets are checked separately, not
+/// against their parent's inline size.
+///
+/// This follows the fields in `T`'s verifier; it does not traverse unknown
+/// fields or references added by a newer schema. Existing `root` calls and
+/// generated convenience root functions retain their usual verification mode.
+pub fn root_with_object_size_check<'buf, T>(
+    opts: &VerifierOptions,
+    data: &'buf [u8],
+) -> Result<T::Inner, InvalidFlatbuffer>
+where
+    T: 'buf + Follow<'buf> + Verifiable,
+{
+    follow_verified::<ForwardsUOffset<T>>(opts, data, true)
 }
 
 #[inline]
@@ -75,11 +89,34 @@ pub fn size_prefixed_root_with_opts<'opts, 'buf, T>(
 where
     T: 'buf + Follow<'buf> + Verifiable,
 {
+    follow_verified::<SkipSizePrefix<ForwardsUOffset<T>>>(opts, data, false)
+}
+
+/// Size-prefixed counterpart of `root_with_object_size_check`, with the same
+/// opt-in scope and schema-evolution behavior.
+pub fn size_prefixed_root_with_object_size_check<'buf, T>(
+    opts: &VerifierOptions,
+    data: &'buf [u8],
+) -> Result<T::Inner, InvalidFlatbuffer>
+where
+    T: 'buf + Follow<'buf> + Verifiable,
+{
+    follow_verified::<SkipSizePrefix<ForwardsUOffset<T>>>(opts, data, true)
+}
+
+#[inline]
+fn follow_verified<'buf, T: Follow<'buf> + Verifiable>(
+    opts: &VerifierOptions,
+    data: &'buf [u8],
+    check_object_size: bool,
+) -> Result<T::Inner, InvalidFlatbuffer> {
     let mut v = Verifier::new(opts, data);
-    <SkipSizePrefix<ForwardsUOffset<T>>>::run_verifier(&mut v, 0)?;
-    // Safety:
-    // Run verifier above
-    Ok(unsafe { size_prefixed_root_unchecked::<T>(data) })
+    if check_object_size {
+        v = v.with_object_size_check();
+    }
+    T::run_verifier(&mut v, 0)?;
+    // Safety: the same type, buffer and starting position were verified above.
+    Ok(unsafe { T::follow(data, 0) })
 }
 
 #[inline]
