@@ -3720,6 +3720,17 @@ CheckedError Parser::ParseRoot(const char* source, const char** include_paths,
 
   // This check has to happen here and not earlier, because only now do we
   // know for sure what the type of these are.
+  for (auto it = structs_.vec.begin(); it != structs_.vec.end(); ++it) {
+    const auto& struct_def = **it;
+    for (auto fld_it = struct_def.fields.vec.begin();
+         fld_it != struct_def.fields.vec.end(); ++fld_it) {
+      const auto& field = **fld_it;
+      if (field.nested_flatbuffer && field.nested_flatbuffer->fixed) {
+        return Error("nested_flatbuffer root type must be a table: " +
+                     field.nested_flatbuffer->name);
+      }
+    }
+  }
   for (auto it = enums_.vec.begin(); it != enums_.vec.end(); ++it) {
     auto& enum_def = **it;
     if (enum_def.is_union) {
@@ -3974,6 +3985,7 @@ CheckedError Parser::DoParseJson() {
     EXPECT('{');
   } else {
     if (!root_struct_def_) return Error("no root type set to parse json with");
+    if (root_struct_def_->fixed) return Error("root type must be a table");
     if (builder_.GetSize()) {
       return Error("cannot have more than one json object in a file");
     }
@@ -4252,10 +4264,14 @@ bool FieldDef::Deserialize(Parser& parser, const reflection::Field* field) {
       return false;
   }
   if (auto nested = attributes.Lookup("nested_flatbuffer")) {
+    if (!IsVector(value.type.base_type) ||
+        value.type.element != BASE_TYPE_UCHAR) {
+      return false;
+    }
     auto nested_qualified_name =
         parser.current_namespace_->GetFullyQualifiedName(nested->constant);
     nested_flatbuffer = parser.LookupStruct(nested_qualified_name);
-    if (!nested_flatbuffer) return false;
+    if (!nested_flatbuffer || nested_flatbuffer->fixed) return false;
   }
   shared = attributes.Lookup("shared") != nullptr;
   DeserializeDoc(doc_comment, field->documentation());
@@ -4520,6 +4536,7 @@ bool Parser::Deserialize(const reflection::Schema* schema) {
       return false;
     }
     if (schema->root_table() == *it) {
+      if (struct_def->fixed) return false;
       root_struct_def_ = struct_def;
     }
   }

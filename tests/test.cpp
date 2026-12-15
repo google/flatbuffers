@@ -1855,6 +1855,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   SizeVerifierTest();
   PrivateAnnotationsLeaks();
   JsonUnsortedArrayTest();
+  JsonStructRootAndNestedFlatbufferTest();
   VectorSpanTest();
   NativeInlineTableVectorTest();
   FixedSizedScalarKeyInStructTest();
