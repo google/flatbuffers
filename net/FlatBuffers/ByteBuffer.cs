@@ -527,16 +527,10 @@ namespace Google.FlatBuffers
         }
 
 #if ENABLE_SPAN_T && UNSAFE_BYTEBUFFER
-        public unsafe void PutStringUTF8(int offset, string value)
+        public void PutStringUTF8(int offset, string value)
         {
             AssertOffsetAndLength(offset, value.Length);
-            fixed (char* s = value)
-            {
-                fixed (byte* buffer = &MemoryMarshal.GetReference(_buffer.Span))
-                {
-                    Encoding.UTF8.GetBytes(s, value.Length, buffer + offset, Length - offset);
-                }
-            }
+            Encoding.UTF8.GetBytes(value.AsSpan(), _buffer.Span.Slice(offset));
         }
 #elif ENABLE_SPAN_T
         public void PutStringUTF8(int offset, string value)
@@ -619,14 +613,21 @@ namespace Google.FlatBuffers
 #endif
         }
 
+#if ENABLE_SPAN_T
+        public void PutFloat(int offset, float value)
+        {
+            PutInt(offset, BitConverter.SingleToInt32Bits(value));
+        }
+
+        public void PutDouble(int offset, double value)
+        {
+            PutLong(offset, BitConverter.DoubleToInt64Bits(value));
+        }
+#else
         public unsafe void PutFloat(int offset, float value)
         {
             AssertOffsetAndLength(offset, sizeof(float));
-#if ENABLE_SPAN_T // && UNSAFE_BYTEBUFFER
-            fixed (byte* ptr = &MemoryMarshal.GetReference(_buffer.Span))
-#else
             fixed (byte* ptr = _buffer.Buffer)
-#endif
             {
                 if (BitConverter.IsLittleEndian)
                 {
@@ -642,11 +643,7 @@ namespace Google.FlatBuffers
         public unsafe void PutDouble(int offset, double value)
         {
             AssertOffsetAndLength(offset, sizeof(double));
-#if ENABLE_SPAN_T // && UNSAFE_BYTEBUFFER
-            fixed (byte* ptr = &MemoryMarshal.GetReference(_buffer.Span))
-#else
             fixed (byte* ptr = _buffer.Buffer)
-#endif
             {
                 if (BitConverter.IsLittleEndian)
                 {
@@ -658,6 +655,7 @@ namespace Google.FlatBuffers
                 }
             }
         }
+#endif // ENABLE_SPAN_T
 #else // !UNSAFE_BYTEBUFFER
         // Slower versions of Put* for when unsafe code is not allowed.
         public void PutShort(int offset, short value)
@@ -742,13 +740,10 @@ namespace Google.FlatBuffers
 #endif
 
 #if ENABLE_SPAN_T && UNSAFE_BYTEBUFFER
-        public unsafe string GetStringUTF8(int startPos, int len)
+        public string GetStringUTF8(int startPos, int len)
         {
             AssertOffsetAndLength(startPos, len);
-            fixed (byte* buffer = &MemoryMarshal.GetReference(_buffer.ReadOnlySpan.Slice(startPos)))
-            {
-                return Encoding.UTF8.GetString(buffer, len);
-            }
+            return Encoding.UTF8.GetString(_buffer.ReadOnlySpan.Slice(startPos, len));
         }
 #elif ENABLE_SPAN_T
         public string GetStringUTF8(int startPos, int len)
@@ -827,14 +822,21 @@ namespace Google.FlatBuffers
 #endif
         }
 
+#if ENABLE_SPAN_T
+        public float GetFloat(int offset)
+        {
+            return BitConverter.Int32BitsToSingle(GetInt(offset));
+        }
+
+        public double GetDouble(int offset)
+        {
+            return BitConverter.Int64BitsToDouble(GetLong(offset));
+        }
+#else
         public unsafe float GetFloat(int offset)
         {
             AssertOffsetAndLength(offset, sizeof(float));
-#if ENABLE_SPAN_T // && UNSAFE_BYTEBUFFER
-            fixed (byte* ptr = &MemoryMarshal.GetReference(_buffer.ReadOnlySpan))
-#else
             fixed (byte* ptr = _buffer.Buffer)
-#endif
             {
                 if (BitConverter.IsLittleEndian)
                 {
@@ -851,11 +853,7 @@ namespace Google.FlatBuffers
         public unsafe double GetDouble(int offset)
         {
             AssertOffsetAndLength(offset, sizeof(double));
-#if ENABLE_SPAN_T // && UNSAFE_BYTEBUFFER
-            fixed (byte* ptr = &MemoryMarshal.GetReference(_buffer.ReadOnlySpan))
-#else
             fixed (byte* ptr = _buffer.Buffer)
-#endif
             {
                 if (BitConverter.IsLittleEndian)
                 {
@@ -868,6 +866,7 @@ namespace Google.FlatBuffers
                 }
             }
         }
+#endif // ENABLE_SPAN_T
 #else // !UNSAFE_BYTEBUFFER
         // Slower versions of Get* for when unsafe code is not allowed.
         public short GetShort(int index)
