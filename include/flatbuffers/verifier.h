@@ -256,8 +256,13 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
   bool VerifySizePrefixedBuffer(const char* const identifier) {
     return Verify<SizeT>(0U) &&
            // Ensure the prefixed size is within the bounds of the provided
-           // length.
-           Check(ReadScalar<SizeT>(buf_) + sizeof(SizeT) <= size_) &&
+           // length. Written as a subtraction, not an addition, so that a
+           // prefixed size near the maximum value of SizeT cannot wrap the
+           // comparison and pass: with an addition, a prefixed size of
+           // 0xFFFFFFFFFFFFFFFF wraps to 7 for a 64-bit SizeT and is accepted.
+           // Verify<SizeT>(0U) above has already established that size_ is
+           // larger than sizeof(SizeT), so this cannot underflow.
+           Check(ReadScalar<SizeT>(buf_) <= size_ - sizeof(SizeT)) &&
            VerifyBufferFromStart<T>(identifier, sizeof(SizeT));
   }
 

@@ -374,6 +374,22 @@ void Offset64SizePrefix() {
 
   // Verify the fields.
   TEST_EQ_STR(root_table->near_string()->c_str(), "some near string");
+
+  // A prefixed size near the maximum of the size type must not wrap the bounds
+  // check and pass: 0xFFFFFFFFFFFFFFFF + 8 wraps to 7, and 0xFFFFFFFFFFFFFFF8 +
+  // 8 wraps to 0. Neither length can fit in a buffer of this size, so
+  // verification has to fail for both.
+  {
+    std::vector<uint8_t> corrupt(builder.GetBufferPointer(),
+                                 builder.GetBufferPointer() + builder.GetSize());
+    const uint64_t kBadPrefixedSizes[] = {0xFFFFFFFFFFFFFFFFull,
+                                          0xFFFFFFFFFFFFFFF8ull};
+    for (const uint64_t bad_size : kBadPrefixedSizes) {
+      WriteScalar<uint64_t>(corrupt.data(), bad_size);
+      Verifier bad_verifier(corrupt.data(), corrupt.size(), options);
+      TEST_EQ(VerifySizePrefixedRootTableBuffer(bad_verifier), false);
+    }
+  }
 }
 
 void Offset64ManyVectors() {
