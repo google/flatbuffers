@@ -4,6 +4,7 @@
 namespace flatbuffers {
 namespace tests {
 
+void FileSaverWriteErrorTest();
 void NumericUtilsTest();
 void IsAsciiUtilsTest();
 void UtilConvertCase();
