@@ -519,7 +519,7 @@ class TypedVector(Sized):
 
 
 class Map(Vector):
-  """Data accessor for the encoded map bytes."""
+  """An encoded map. Named lookups use the last matching key."""
 
   @staticmethod
   def CompareKeys(a, b):
@@ -533,8 +533,15 @@ class Map(Vector):
     if isinstance(key, int):
       return super().__getitem__(key)
 
-    index = _BinarySearch(self.Keys, key.encode('ascii'), self.CompareKeys)
-    if index != -1:
+    encoded = key.encode('ascii')
+    keys = self.Keys
+    # Map.Value keeps the last entry for each name. Find the first greater
+    # key so that a lookup on the same buffer selects the same entry.
+    end = _LowerBound(
+        keys, encoded, lambda item, name: not self.CompareKeys(name, item)
+    )
+    index = end - 1
+    if index >= 0 and not self.CompareKeys(keys[index], encoded):
       return super().__getitem__(index)
 
     raise KeyError(key)
