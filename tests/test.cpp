@@ -55,6 +55,7 @@
 #include "reflection_test.h"
 #include "tests/union_vector/union_vector_generated.h"
 #include "union_underlying_type_test_generated.h"
+#include "union_vector_field_case_test_generated.h"
 #if !defined(_MSC_VER) || _MSC_VER >= 1700
 #include "tests/arrays_test_generated.h"
 #endif
@@ -1745,6 +1746,38 @@ void CrossNamespacePackTest() {
   TEST_EQ(unpacked->c2[0]->value, 99);
 }
 
+// Vector-of-union accessors must keep the `_type` suffix under
+// --cpp-field-case-style, or the generated header fails to compile.
+// (issue #9589)
+void UnionVectorFieldCaseTest() {
+  using namespace UnionVectorFieldCase;
+  StatAT a;
+  a.x = 7;
+  StatBT b;
+  b.y = 8;
+
+  ResponseT response;
+  response.singleStat.Set(a);
+  response.allStats.resize(2);
+  response.allStats[0].Set(a);
+  response.allStats[1].Set(b);
+
+  flatbuffers::FlatBufferBuilder fbb;
+  fbb.Finish(Response::Pack(fbb, &response));
+
+  flatbuffers::Verifier verifier(fbb.GetBufferPointer(), fbb.GetSize());
+  TEST_ASSERT(VerifyResponseBuffer(verifier));
+
+  auto* root = flatbuffers::GetRoot<Response>(fbb.GetBufferPointer());
+  TEST_EQ(root->allStats_type()->size(), 2);
+  TEST_EQ(root->allStats_type()->GetEnum<Stats>(1), Stats_StatB);
+
+  ResponseT unpacked;
+  root->UnPackTo(&unpacked);
+  TEST_ASSERT(unpacked.singleStat == response.singleStat);
+  TEST_ASSERT(unpacked.allStats == response.allStats);
+}
+
 int FlatBufferTests(const std::string& tests_data_path) {
   // Run our various test suites:
 
@@ -1867,6 +1900,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   StructsInHashTableTest();
   DefaultVectorsStringsTest();
   CrossNamespacePackTest();
+  UnionVectorFieldCaseTest();
   return 0;
 }
 }  // namespace
