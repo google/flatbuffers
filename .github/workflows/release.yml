@@ -156,14 +156,13 @@ jobs:
 
   publish-nuget:
     name: Publish NuGet
-    # Temporarily disabled pending NUGET_API_KEY refresh (see #8906).
-    if: false
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write
     defaults:
       run:
-        working-directory: ./net/flatbuffers
+        working-directory: ./net/FlatBuffers
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -171,25 +170,107 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '8.0.x'
-      - name: Build
+
+      - name: Build and pack BEFORE GCP auth
+        id: pack
+        shell: bash
         run: |
+          set -euo pipefail
+          umask 077
           dotnet build Google.FlatBuffers.csproj -c Release
+          dotnet pack Google.FlatBuffers.csproj -c Release --no-build
 
-      - name: Pack
-        run: |
-          dotnet pack Google.FlatBuffers.csproj -c Release
+          stage_dir="${RUNNER_TEMP}/nuget-stage"
+          rm -rf "${stage_dir}"
+          mkdir -p "${stage_dir}"
+          cp ./bin/Release/Google.FlatBuffers.*.nupkg "${stage_dir}/"
+          if compgen -G "./bin/Release/Google.FlatBuffers.*.snupkg" > /dev/null; then
+            cp ./bin/Release/Google.FlatBuffers.*.snupkg "${stage_dir}/"
+          fi
 
-      - name: Upload to NuGet
+          nupkg_file="$(find "${stage_dir}" -maxdepth 1 -name 'Google.FlatBuffers.*.nupkg' | head -n 1)"
+          if [ -z "${nupkg_file}" ]; then
+            echo "ERROR: no .nupkg found in ${stage_dir}" >&2
+            exit 1
+          fi
+          base_name="$(basename "${nupkg_file}")"
+          pkg_ver="${base_name#Google.FlatBuffers.}"
+          pkg_ver="${pkg_ver%.nupkg}"
+          if [ -z "${pkg_ver}" ]; then
+            echo "ERROR: failed to parse NuGet package version from ${base_name}" >&2
+            exit 1
+          fi
+          echo "pkg_ver=${pkg_ver}" >> "${GITHUB_OUTPUT}"
+          echo "stage_dir=${stage_dir}" >> "${GITHUB_OUTPUT}"
+
+      - name: Authenticate to OSS Exit Gate via WIF
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: 'projects/305452601764/locations/global/workloadIdentityPools/builders/providers/github'
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Stage NuGet package to Artifact Registry and trigger OSS Exit Gate
+        shell: bash
+        env:
+          PKG_NAME: Google.FlatBuffers
+          PKG_VER: ${{ steps.pack.outputs.pkg_ver }}
+          STAGE_DIR: ${{ steps.pack.outputs.stage_dir }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          AR_PROJECT: oss-exit-gate-prod
+          AR_LOCATION: us
+          AR_REPO: flatbuffers--nuget
+          MANIFEST_BUCKET: gs://oss-exit-gate-prod-projects-bucket/flatbuffers/nuget/manifests
         run: |
-          dotnet nuget push .\bin\Release\Google.FlatBuffers.*.nupkg -k ${{ secrets.NUGET_API_KEY }} -s https://api.nuget.org/v3/index.json
+          set -euo pipefail
+          umask 077
+          manifest_path="${RUNNER_TEMP}/nuget-manifest-${RUN_ID}-${RUN_ATTEMPT}.json"
+          trap 'rm -f "${manifest_path}"; rm -rf "${STAGE_DIR}"' EXIT
+
+          if gcloud artifacts versions describe "${PKG_VER}" \
+              --project="${AR_PROJECT}" \
+              --location="${AR_LOCATION}" \
+              --repository="${AR_REPO}" \
+              --package="${PKG_NAME}" >/dev/null 2>&1; then
+            gcloud artifacts versions delete "${PKG_VER}" \
+              --project="${AR_PROJECT}" \
+              --location="${AR_LOCATION}" \
+              --repository="${AR_REPO}" \
+              --package="${PKG_NAME}" \
+              --quiet
+          fi
+
+          gcloud artifacts generic upload \
+            --project="${AR_PROJECT}" \
+            --location="${AR_LOCATION}" \
+            --repository="${AR_REPO}" \
+            --package="${PKG_NAME}" \
+            --version="${PKG_VER}" \
+            --source-directory="${STAGE_DIR}"
+
+          jq -n --arg pkg "${PKG_NAME}" --arg ver "${PKG_VER}" '{
+            publish_all: false,
+            publishing_groups: [
+              {
+                packages: [
+                  { name: $pkg, version: $ver }
+                ]
+              }
+            ]
+          }' > "${manifest_path}"
+
+          manifest_dest="${MANIFEST_BUCKET}/manifest-${RUN_ID}-${RUN_ATTEMPT}.json"
+          gcloud storage cp --if-generation-match=0 "${manifest_path}" "${manifest_dest}"
+          echo "Uploaded OSS Exit Gate NuGet release manifest for ${PKG_NAME}@${PKG_VER}."
 
   publish-maven:
     name: Publish Maven
-    # Temporarily disabled pending OSSRH -> Maven Central Portal migration (see #8906).
-    if: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write
     defaults:
       run:
         working-directory: ./java
@@ -198,23 +279,98 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Maven Central Repository
+      - name: Set up Java and GPG
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           java-version: '11'
-          distribution: 'adopt'
-          server-id: ossrh
-          server-username: OSSRH_USERNAME
-          server-password: OSSRH_PASSWORD
+          distribution: 'temurin'
+          server-id: oss-exit-gate
+          server-username: CI_DEPLOY_USERNAME
+          server-password: CI_DEPLOY_PASSWORD
           gpg-private-key: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
-          gpg-passphrase: MAVEN_GPG_PASSPHRASE # this needs to be an env var
+          gpg-passphrase: MAVEN_GPG_PASSPHRASE
 
-      - name: Publish Maven
-        run: mvn --batch-mode clean deploy
+      - name: Build, test, and GPG-sign artifacts BEFORE GCP auth
+        id: build
+        shell: bash
         env:
-          OSSRH_USERNAME: ${{ secrets.OSSRH_USER_V2 }}
-          OSSRH_PASSWORD: ${{ secrets.OSSRH_TOKEN_V2 }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          mvn --batch-mode clean verify
+          pkg_ver="$(mvn -q -DforceStdout help:evaluate -Dexpression=project.version)"
+          if [ -z "${pkg_ver}" ]; then
+            echo "ERROR: failed to resolve Maven project.version" >&2
+            exit 1
+          fi
+          echo "pkg_ver=${pkg_ver}" >> "${GITHUB_OUTPUT}"
+
+      - name: Authenticate to OSS Exit Gate via WIF
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: 'projects/305452601764/locations/global/workloadIdentityPools/builders/providers/github'
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Stage Maven artifacts to Artifact Registry and trigger OSS Exit Gate
+        shell: bash
+        env:
+          PKG_VER: ${{ steps.build.outputs.pkg_ver }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          AR_PROJECT: oss-exit-gate-prod
+          AR_LOCATION: us
+          AR_REPO: flatbuffers--mavencentral
+          MANIFEST_BUCKET: gs://oss-exit-gate-prod-projects-bucket/flatbuffers/mavencentral/manifests
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          manifest_path="${RUNNER_TEMP}/maven-manifest-${RUN_ID}-${RUN_ATTEMPT}.json"
+          trap 'rm -f "${manifest_path}"' EXIT
+
+          pkg_id="com.google.flatbuffers:flatbuffers-java"
+          if gcloud artifacts versions describe "${PKG_VER}" \
+              --project="${AR_PROJECT}" \
+              --location="${AR_LOCATION}" \
+              --repository="${AR_REPO}" \
+              --package="${pkg_id}" >/dev/null 2>&1; then
+            gcloud artifacts versions delete "${PKG_VER}" \
+              --project="${AR_PROJECT}" \
+              --location="${AR_LOCATION}" \
+              --repository="${AR_REPO}" \
+              --package="${pkg_id}" \
+              --quiet
+          fi
+
+          export CI_DEPLOY_USERNAME="oauth2accesstoken"
+          export CI_DEPLOY_PASSWORD="$(gcloud auth print-access-token)"
+          if [ -z "${CI_DEPLOY_PASSWORD}" ]; then
+            echo "ERROR: failed to obtain OAuth access token" >&2
+            exit 1
+          fi
+          echo "::add-mask::${CI_DEPLOY_PASSWORD}"
+
+          mvn --batch-mode deploy \
+            -DskipTests \
+            -DaltDeploymentRepository="oss-exit-gate::https://us-maven.pkg.dev/${AR_PROJECT}/${AR_REPO}"
+
+          jq -n --arg ver "${PKG_VER}" '{
+            publish_all: false,
+            publishing_groups: [
+              {
+                namespace: "com.google.flatbuffers",
+                packages: [
+                  { name: "flatbuffers-java", version: $ver }
+                ]
+              }
+            ]
+          }' > "${manifest_path}"
+
+          manifest_dest="${MANIFEST_BUCKET}/manifest-${RUN_ID}-${RUN_ATTEMPT}.json"
+          gcloud storage cp --if-generation-match=0 "${manifest_path}" "${manifest_dest}"
+          echo "Uploaded OSS Exit Gate Maven Central manifest for com.google.flatbuffers:flatbuffers-java@${PKG_VER}."
 
   publish-maven-kotlin:
     name: Publish Maven - Kotlin
