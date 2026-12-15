@@ -394,14 +394,25 @@ export class Builder {
       throw new Error('FlatBuffers: endObject called without startObject');
     }
 
-    this.addInt32(0);
-    const vtableloc = this.offset();
-
     // Trim trailing zeroes.
     let i = this.vtable_in_use - 1;
     // eslint-disable-next-line no-empty
     for (; i >= 0 && this.vtable[i] == 0; i--) {}
     const trimmed_size = i + 1;
+
+    const standard_fields = 2;
+    const len = (trimmed_size + standard_fields) * SIZEOF_SHORT;
+    if (len > 0xffff) {
+      throw new RangeError('FlatBuffers: vtable size exceeds 65535 bytes');
+    }
+
+    this.prep(SIZEOF_INT, 0);
+    const vtableloc = this.offset() + SIZEOF_INT;
+    const object_size = vtableloc - this.object_start;
+    if (object_size > 0xffff) {
+      throw new RangeError('FlatBuffers: table size exceeds 65535 bytes');
+    }
+    this.writeInt32(0);
 
     // Write out the current vtable.
     for (; i >= 0; i--) {
@@ -409,9 +420,7 @@ export class Builder {
       this.addInt16(this.vtable[i] != 0 ? vtableloc - this.vtable[i] : 0);
     }
 
-    const standard_fields = 2; // The fields below:
-    this.addInt16(vtableloc - this.object_start);
-    const len = (trimmed_size + standard_fields) * SIZEOF_SHORT;
+    this.addInt16(object_size);
     this.addInt16(len);
 
     // Search for an existing vtable that matches the current one.
@@ -419,7 +428,7 @@ export class Builder {
     const vt1 = this.space;
     outer_loop: for (i = 0; i < this.vtables.length; i++) {
       const vt2 = this.bb.capacity() - this.vtables[i];
-      if (len == this.bb.readInt16(vt2)) {
+      if (len == this.bb.readUint16(vt2)) {
         for (let j = SIZEOF_SHORT; j < len; j += SIZEOF_SHORT) {
           if (this.bb.readInt16(vt1 + j) != this.bb.readInt16(vt2 + j)) {
             continue outer_loop;
@@ -503,13 +512,7 @@ export class Builder {
    */
   requiredField(table: Offset, field: number): void {
     const table_start = this.bb.capacity() - table;
-    const vtable_start = table_start - this.bb.readInt32(table_start);
-    const ok =
-      field < this.bb.readInt16(vtable_start) &&
-      this.bb.readInt16(vtable_start + field) != 0;
-
-    // If this fails, the caller will show what field needs to be set.
-    if (!ok) {
+    if (this.bb.__offset(table_start, field) == 0) {
       throw new TypeError('FlatBuffers: field ' + field + ' must be set');
     }
   }

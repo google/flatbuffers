@@ -48,6 +48,10 @@ function main() {
   testSharedStrings();
   testVectorOfStructs();
   testCreateByteVector();
+  testLargestVtable();
+  testVtableSizeLimit();
+  testInlineTableSizeLimit();
+  testLargeReferencedVector();
 
   console.log('FlatBuffers test: completed successfully');
 }
@@ -540,6 +544,72 @@ function testCreateByteVector() {
 
   let decodedMonster = Monster.getRootAsMonster(builder.dataBuffer());
   assert.deepEqual(decodedMonster.inventoryArray(), data);
+}
+
+function testLargestVtable() {
+  const b = new flatbuffers.Builder();
+  const fields = 32765; // Two metadata entries bring the vtable to 65534 bytes.
+  function build() {
+    b.prep(4, 0);
+    b.startObject(fields);
+    b.addFieldInt32(fields - 1, 37, 0);
+    const table = b.endObject();
+    b.requiredField(table, 65532);
+    assert.throws(() => b.requiredField(table, 65530), /must be set/);
+    return table;
+  }
+  const first = build();
+  const second = build();
+  b.finish(second);
+  const bb = b.dataBuffer();
+  function vtable(offset) {
+    const pos = bb.capacity() - offset;
+    return pos - bb.readInt32(pos);
+  }
+  assert.strictEqual(vtable(first), vtable(second));
+  assert.strictEqual(bb.readUint16(vtable(second)), 65534);
+  const root = bb.position() + bb.readInt32(bb.position());
+  assert.strictEqual(bb.readInt32(root + bb.__offset(root, 65532)), 37);
+}
+
+function testVtableSizeLimit() {
+  const b = new flatbuffers.Builder();
+  b.startObject(32766);
+  b.addFieldInt8(32765, 1, 0);
+  assert.throws(() => b.endObject(), /vtable size exceeds/);
+  b.clear();
+  // Absent trailing fields consume no space in the serialized vtable.
+  b.startObject(32766);
+  b.addFieldInt8(0, 1, 0);
+  b.finish(b.endObject());
+}
+
+function testInlineTableSizeLimit() {
+  function build(size) {
+    const b = new flatbuffers.Builder(65536);
+    // An existing byte makes an inline table of exactly 65535 bytes possible.
+    if (size % 4) b.addInt8(1);
+    b.startObject(0);
+    b.pad(size - 4);
+    return b.endObject();
+  }
+  assert.doesNotThrow(() => build(65535));
+  assert.throws(() => build(65536), /table size exceeds/);
+}
+
+function testLargeReferencedVector() {
+  const builder = new flatbuffers.Builder(1);
+  const name = builder.createString('large inventory');
+  const data = new Uint8Array(65537);
+  data[0] = 1;
+  data[data.length - 1] = 42;
+  const inventory = builder.createByteVector(data);
+  Monster.startMonster(builder);
+  Monster.addName(builder, name);
+  Monster.addInventory(builder, inventory);
+  builder.finish(Monster.endMonster(builder));
+  const monster = Monster.getRootAsMonster(builder.dataBuffer());
+  assert.deepStrictEqual(monster.inventoryArray(), data);
 }
 
 main();
