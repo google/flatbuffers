@@ -1194,8 +1194,8 @@ class TsGenerator : public BaseGenerator {
 
         ret = "(() => {\n";
         ret += "    const ret: (" +
-               GenObjApiUnionTypeTS(imports, *union_type.struct_def,
-                                    parser_.opts, *union_type.enum_def) +
+               GenObjApiUnionTypeTS(imports, dependent, parser_.opts,
+                                    *union_type.enum_def) +
                ")[] = [];\n";
         ret += "    for(let targetEnumIndex = 0; targetEnumIndex < this." +
                namer_.Method(field_name, "TypeLength") + "()" +
