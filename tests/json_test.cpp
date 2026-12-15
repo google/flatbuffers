@@ -203,5 +203,149 @@ root_type JsonUnionStructTest;
   TEST_EQ_STR(json_source, json_generated.c_str());
 }
 
+void JsonVector64Test() {
+  // 1. Keyed struct vector64 sorting must use the 8-byte uoffset64_t length
+  // prefix rather than casting to 32-bit VectorOfAny, otherwise SimpleQsort
+  // reads/swaps across the upper 32 bits of the 64-bit length field.
+  {
+    auto schema = R"(
+struct KeyedItem {
+  id: int (key);
+  val: int;
+}
+table Root {
+  items: [KeyedItem] (vector64);
+}
+root_type Root;
+)";
+    auto json = R"({
+  "items": [
+    { "id": 3, "val": -5 },
+    { "id": 1, "val": 10 },
+    { "id": 2, "val": 20 }
+  ]
+})";
+
+    flatbuffers::Parser parser;
+    TEST_EQ(parser.Parse(schema), true);
+    TEST_EQ(parser.ParseJson(json), true);
+
+    struct KeyedItem {
+      int32_t id;
+      int32_t val;
+    };
+    const auto* root = flatbuffers::GetRoot<flatbuffers::Table>(
+        parser.builder_.GetBufferPointer());
+    const auto* items =
+        root->GetPointer64<const flatbuffers::Vector64<const KeyedItem*>*>(4);
+    TEST_NOTNULL(items);
+
+    flatbuffers::Verifier::Options vopts;
+    vopts.max_size = FLATBUFFERS_MAX_64_BUFFER_SIZE;
+    flatbuffers::Verifier verifier(parser.builder_.GetBufferPointer(),
+                                   parser.builder_.GetSize(), vopts);
+    TEST_EQ(root->VerifyOffset64(verifier, 4), true);
+    TEST_EQ(verifier.VerifyVector(items), true);
+    TEST_EQ(items->size(), flatbuffers::uoffset64_t(3));
+    TEST_EQ(flatbuffers::EndianScalar(items->Get(0)->id), 1);
+    TEST_EQ(flatbuffers::EndianScalar(items->Get(0)->val), 10);
+    TEST_EQ(flatbuffers::EndianScalar(items->Get(1)->id), 2);
+    TEST_EQ(flatbuffers::EndianScalar(items->Get(1)->val), 20);
+    TEST_EQ(flatbuffers::EndianScalar(items->Get(2)->id), 3);
+    TEST_EQ(flatbuffers::EndianScalar(items->Get(2)->val), -5);
+  }
+
+  // 2. Non-8-byte-multiple vector64 payloads (e.g. 3 int32s = 12 bytes) must
+  // pre-align to uoffset64_t in StartVector so EndVector<uoffset64_t> does not
+  // insert 4 padding bytes between the 8-byte length prefix and element 0.
+  {
+    auto schema = R"(
+table Root {
+  nums: [int] (vector64);
+}
+root_type Root;
+)";
+    auto json = R"({ "nums": [10, 20, 30] })";
+
+    flatbuffers::Parser parser;
+    TEST_EQ(parser.Parse(schema), true);
+    TEST_EQ(parser.ParseJson(json), true);
+
+    const auto* root = flatbuffers::GetRoot<flatbuffers::Table>(
+        parser.builder_.GetBufferPointer());
+    const auto* nums =
+        root->GetPointer64<const flatbuffers::Vector64<int32_t>*>(4);
+    TEST_NOTNULL(nums);
+
+    flatbuffers::Verifier::Options vopts;
+    vopts.max_size = FLATBUFFERS_MAX_64_BUFFER_SIZE;
+    flatbuffers::Verifier verifier(parser.builder_.GetBufferPointer(),
+                                   parser.builder_.GetSize(), vopts);
+    TEST_EQ(root->VerifyOffset64(verifier, 4), true);
+    TEST_EQ(verifier.VerifyVector(nums), true);
+    TEST_EQ(nums->size(), flatbuffers::uoffset64_t(3));
+    TEST_EQ(nums->Get(0), 10);
+    TEST_EQ(nums->Get(1), 20);
+    TEST_EQ(nums->Get(2), 30);
+  }
+
+  // 3. Keyed 4-byte struct vector64 with odd count (exercises both 8-byte
+  // pre-alignment and 64-bit length sorting) plus empty and single-element
+  // boundary cases.
+  {
+    auto schema = R"(
+struct SmallKey {
+  id: int (key);
+}
+table Root {
+  items: [SmallKey] (vector64);
+}
+root_type Root;
+)";
+    flatbuffers::Parser parser;
+    TEST_EQ(parser.Parse(schema), true);
+
+    struct SmallKey {
+      int32_t id;
+    };
+
+    TEST_EQ(parser.ParseJson(
+                R"({ "items": [{ "id": 30 }, { "id": -10 }, { "id": 5 }] })"),
+            true);
+    {
+      const auto* root = flatbuffers::GetRoot<flatbuffers::Table>(
+          parser.builder_.GetBufferPointer());
+      const auto* items =
+          root->GetPointer64<const flatbuffers::Vector64<const SmallKey*>*>(4);
+      TEST_NOTNULL(items);
+      TEST_EQ(items->size(), flatbuffers::uoffset64_t(3));
+      TEST_EQ(flatbuffers::EndianScalar(items->Get(0)->id), -10);
+      TEST_EQ(flatbuffers::EndianScalar(items->Get(1)->id), 5);
+      TEST_EQ(flatbuffers::EndianScalar(items->Get(2)->id), 30);
+    }
+
+    TEST_EQ(parser.ParseJson(R"({ "items": [] })"), true);
+    {
+      const auto* root = flatbuffers::GetRoot<flatbuffers::Table>(
+          parser.builder_.GetBufferPointer());
+      const auto* items =
+          root->GetPointer64<const flatbuffers::Vector64<const SmallKey*>*>(4);
+      TEST_NOTNULL(items);
+      TEST_EQ(items->size(), flatbuffers::uoffset64_t(0));
+    }
+
+    TEST_EQ(parser.ParseJson(R"({ "items": [{ "id": 42 }] })"), true);
+    {
+      const auto* root = flatbuffers::GetRoot<flatbuffers::Table>(
+          parser.builder_.GetBufferPointer());
+      const auto* items =
+          root->GetPointer64<const flatbuffers::Vector64<const SmallKey*>*>(4);
+      TEST_NOTNULL(items);
+      TEST_EQ(items->size(), flatbuffers::uoffset64_t(1));
+      TEST_EQ(flatbuffers::EndianScalar(items->Get(0)->id), 42);
+    }
+  }
+}
+
 }  // namespace tests
 }  // namespace flatbuffers

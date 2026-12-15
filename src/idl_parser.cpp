@@ -1783,9 +1783,7 @@ CheckedError Parser::ParseVector(const Type& vector_type, uoffset_t* ovalue,
 
   // TODO Fix using element alignment as size (`elemsize`)!
   if (vector_type.base_type == BASE_TYPE_VECTOR64) {
-    // TODO(derekbailey): this requires a 64-bit builder.
-    // builder_.StartVector<Offset64, uoffset64_t>(len, elemsize, alignment);
-    builder_.StartVector(len, elemsize, alignment);
+    builder_.StartVector<Offset, uoffset64_t>(len, elemsize, alignment);
   } else {
     builder_.StartVector(len, elemsize, alignment);
   }
@@ -1837,14 +1835,16 @@ CheckedError Parser::ParseVector(const Type& vector_type, uoffset_t* ovalue,
     // So for now, we use SimpleQsort above.
     // TODO: replace with something better, preferably not recursive.
 
+    const size_t length_size = vector_type.base_type == BASE_TYPE_VECTOR64
+                                   ? sizeof(uoffset64_t)
+                                   : sizeof(uoffset_t);
+    uint8_t* const vector_data =
+        builder_.GetCurrentBufferPointer() + length_size;
     if (type.struct_def->fixed) {
       const voffset_t offset = key->value.offset;
       const size_t struct_size = type.struct_def->bytesize;
-      auto v =
-          reinterpret_cast<VectorOfAny*>(builder_.GetCurrentBufferPointer());
       SimpleQsort<uint8_t>(
-          v->Data(), v->Data() + v->size() * type.struct_def->bytesize,
-          type.struct_def->bytesize,
+          vector_data, vector_data + count * struct_size, struct_size,
           [offset, key](const uint8_t* a, const uint8_t* b) -> bool {
             return CompareSerializedScalars(a + offset, b + offset, *key);
           },
@@ -1855,21 +1855,20 @@ CheckedError Parser::ParseVector(const Type& vector_type, uoffset_t* ovalue,
             }
           });
     } else {
-      auto v = reinterpret_cast<Vector<Offset<Table>>*>(
-          builder_.GetCurrentBufferPointer());
+      auto* const offsets = reinterpret_cast<Offset<Table>*>(vector_data);
       // Here also can't use std::sort. We do have an iterator type for it,
       // but it is non-standard as it will dereference the offsets, and thus
       // can't be used to swap elements.
       if (key->value.type.base_type == BASE_TYPE_STRING) {
         SimpleQsort<Offset<Table>>(
-            v->data(), v->data() + v->size(), 1,
+            offsets, offsets + count, 1,
             [key](const Offset<Table>* _a, const Offset<Table>* _b) -> bool {
               return CompareTablesByStringKey(_a, _b, *key);
             },
             SwapSerializedTables);
       } else {
         SimpleQsort<Offset<Table>>(
-            v->data(), v->data() + v->size(), 1,
+            offsets, offsets + count, 1,
             [key](const Offset<Table>* _a, const Offset<Table>* _b) -> bool {
               return CompareTablesByScalarKey(_a, _b, *key);
             },
