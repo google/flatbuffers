@@ -53,6 +53,7 @@
 #include "parser_test.h"
 #include "proto_test.h"
 #include "reflection_test.h"
+#include "scalar_test.h"
 #include "tests/union_vector/union_vector_generated.h"
 #include "union_underlying_type_test_generated.h"
 #include "union_vector_field_case_test_generated.h"
@@ -1862,6 +1863,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   ProtoSiblingScopeResolutionTest();
   TypeAliasesTest();
   EndianSwapTest();
+  ScalarAccessTest();
   CreateSharedStringTest();
   FlexBuffersTest();
   FlexBuffersReuseBugTest();
