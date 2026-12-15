@@ -906,6 +906,13 @@ class RustGenerator : public BaseGenerator {
         "        unsafe { ::flatbuffers::emplace_scalar::<{{BASE_TYPE}}>(dst, "
         "{{INTO_BASE}}) };";
     code_ += "    }";
+    code_ += "";
+    code_ += "    #[inline]";
+    code_ += "    fn alignment() -> ::flatbuffers::PushAlignment {";
+    code_ +=
+        "        ::flatbuffers::PushAlignment::new("
+        "::core::mem::size_of::<{{BASE_TYPE}}>())";
+    code_ += "    }";
     code_ += "}";
     code_ += "";
     code_ += "impl ::flatbuffers::EndianScalar for {{ENUM_TY}} {";
