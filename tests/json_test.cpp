@@ -203,5 +203,139 @@ root_type JsonUnionStructTest;
   TEST_EQ_STR(json_source, json_generated.c_str());
 }
 
+void JsonStructRootAndNestedFlatbufferTest() {
+  // 1. A nested_flatbuffer attribute targeting a fixed struct (declared before
+  // or after the referencing table) must be rejected cleanly instead of
+  // crashing with a null-pointer dereference in ParseTable().
+  {
+    auto schema = R"(
+struct FixedStruct { x: int; }
+table Outer { nested: [ubyte] (nested_flatbuffer: "FixedStruct"); }
+root_type Outer;
+)";
+    flatbuffers::Parser parser;
+    TEST_EQ(parser.Parse(schema), false);
+  }
+  {
+    auto schema = R"(
+table Outer { nested: [ubyte] (nested_flatbuffer: "ForwardStruct"); }
+struct ForwardStruct { x: int; }
+root_type Outer;
+)";
+    flatbuffers::Parser parser;
+    TEST_EQ(parser.Parse(schema), false);
+  }
+
+  // 2. Parsing JSON when root_struct_def_ was set to a fixed struct via
+  // SetRootType() must return a clean parse error rather than dereferencing
+  // a null value pointer in ParseTable().
+  {
+    auto schema = R"(
+struct FixedStruct { x: int; }
+table ValidRoot { s: FixedStruct; }
+root_type ValidRoot;
+)";
+    flatbuffers::Parser parser;
+    TEST_EQ(parser.Parse(schema), true);
+    TEST_EQ(parser.SetRootType("FixedStruct"), true);
+    TEST_EQ(parser.ParseJson(R"({ "x": 42 })"), false);
+  }
+
+  // 3. Deserializing a binary schema (.bfbs) whose root_table or
+  // nested_flatbuffer points to a fixed struct must be rejected cleanly.
+  {
+    flatbuffers::FlatBufferBuilder fbb;
+    std::vector<flatbuffers::Offset<reflection::Field>> s_fields;
+    s_fields.push_back(reflection::CreateField(
+        fbb, fbb.CreateString("x"),
+        reflection::CreateType(fbb, reflection::BaseType::Int), /*id=*/0,
+        /*offset=*/0));
+    auto struct_obj = reflection::CreateObject(
+        fbb, fbb.CreateString("FixedStruct"), fbb.CreateVector(s_fields),
+        /*is_struct=*/true, /*minalign=*/4, /*bytesize=*/4);
+
+    // Case 3a: root_table is a fixed struct.
+    std::vector<flatbuffers::Offset<reflection::Object>> objs_a = {struct_obj};
+    std::vector<flatbuffers::Offset<reflection::Enum>> enums;
+    auto schema_a =
+        reflection::CreateSchema(fbb, fbb.CreateVectorOfSortedTables(&objs_a),
+                                 fbb.CreateVector(enums), 0, 0, struct_obj);
+    reflection::FinishSchemaBuffer(fbb, schema_a);
+
+    flatbuffers::Parser parser_a;
+    TEST_EQ(parser_a.Deserialize(fbb.GetBufferPointer(), fbb.GetSize()), false);
+  }
+  {
+    flatbuffers::FlatBufferBuilder fbb;
+    std::vector<flatbuffers::Offset<reflection::Field>> s_fields;
+    s_fields.push_back(reflection::CreateField(
+        fbb, fbb.CreateString("x"),
+        reflection::CreateType(fbb, reflection::BaseType::Int), /*id=*/0,
+        /*offset=*/0));
+    auto struct_obj = reflection::CreateObject(
+        fbb, fbb.CreateString("FixedStruct"), fbb.CreateVector(s_fields),
+        /*is_struct=*/true, /*minalign=*/4, /*bytesize=*/4);
+
+    std::vector<flatbuffers::Offset<reflection::KeyValue>> attrs;
+    attrs.push_back(
+        reflection::CreateKeyValue(fbb, fbb.CreateString("nested_flatbuffer"),
+                                   fbb.CreateString("FixedStruct")));
+    std::vector<flatbuffers::Offset<reflection::Field>> t_fields;
+    t_fields.push_back(reflection::CreateField(
+        fbb, fbb.CreateString("nested"),
+        reflection::CreateType(fbb, reflection::BaseType::Vector,
+                               reflection::BaseType::UByte),
+        /*id=*/0, /*offset=*/4, 0, 0.0, false, false, false,
+        fbb.CreateVectorOfSortedTables(&attrs)));
+    auto table_obj = reflection::CreateObject(
+        fbb, fbb.CreateString("Outer"), fbb.CreateVector(t_fields),
+        /*is_struct=*/false, /*minalign=*/4, /*bytesize=*/8);
+
+    // Case 3b: nested_flatbuffer attribute targets a fixed struct.
+    std::vector<flatbuffers::Offset<reflection::Object>> objs_b = {struct_obj,
+                                                                   table_obj};
+    std::vector<flatbuffers::Offset<reflection::Enum>> enums;
+    auto schema_b =
+        reflection::CreateSchema(fbb, fbb.CreateVectorOfSortedTables(&objs_b),
+                                 fbb.CreateVector(enums), 0, 0, table_obj);
+    reflection::FinishSchemaBuffer(fbb, schema_b);
+
+    flatbuffers::Parser parser_b;
+    TEST_EQ(parser_b.Deserialize(fbb.GetBufferPointer(), fbb.GetSize()), false);
+  }
+  {
+    flatbuffers::FlatBufferBuilder fbb;
+    std::vector<flatbuffers::Offset<reflection::Field>> inner_fields;
+    auto inner_table = reflection::CreateObject(
+        fbb, fbb.CreateString("Inner"), fbb.CreateVector(inner_fields),
+        /*is_struct=*/false, /*minalign=*/4, /*bytesize=*/4);
+
+    std::vector<flatbuffers::Offset<reflection::KeyValue>> attrs;
+    attrs.push_back(reflection::CreateKeyValue(
+        fbb, fbb.CreateString("nested_flatbuffer"), fbb.CreateString("Inner")));
+    std::vector<flatbuffers::Offset<reflection::Field>> t_fields;
+    t_fields.push_back(reflection::CreateField(
+        fbb, fbb.CreateString("bad_field"),
+        reflection::CreateType(fbb, reflection::BaseType::Int),
+        /*id=*/0, /*offset=*/4, 0, 0.0, false, false, false,
+        fbb.CreateVectorOfSortedTables(&attrs)));
+    auto table_obj = reflection::CreateObject(
+        fbb, fbb.CreateString("Outer"), fbb.CreateVector(t_fields),
+        /*is_struct=*/false, /*minalign=*/4, /*bytesize=*/8);
+
+    // Case 3c: nested_flatbuffer attribute on a non-ubyte-vector field.
+    std::vector<flatbuffers::Offset<reflection::Object>> objs_c = {inner_table,
+                                                                   table_obj};
+    std::vector<flatbuffers::Offset<reflection::Enum>> enums;
+    auto schema_c =
+        reflection::CreateSchema(fbb, fbb.CreateVectorOfSortedTables(&objs_c),
+                                 fbb.CreateVector(enums), 0, 0, table_obj);
+    reflection::FinishSchemaBuffer(fbb, schema_c);
+
+    flatbuffers::Parser parser_c;
+    TEST_EQ(parser_c.Deserialize(fbb.GetBufferPointer(), fbb.GetSize()), false);
+  }
+}
+
 }  // namespace tests
 }  // namespace flatbuffers
