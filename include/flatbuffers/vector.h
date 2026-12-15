@@ -347,7 +347,7 @@ FLATBUFFERS_CONSTEXPR_CPP11 flatbuffers::span<const U> make_span(
 template <class U>
 FLATBUFFERS_CONSTEXPR_CPP11 flatbuffers::span<uint8_t> make_bytes_span(
     Vector<U>& vec) FLATBUFFERS_NOEXCEPT {
-  static_assert(Vector<U>::scalar_tag::value,
+  static_assert(Vector<U>::is_span_observable,
                 "wrong type U, only LE-scalar, or byte types are allowed");
   return span<uint8_t>(vec.Data(), vec.size() * sizeof(U));
 }
@@ -355,7 +355,7 @@ FLATBUFFERS_CONSTEXPR_CPP11 flatbuffers::span<uint8_t> make_bytes_span(
 template <class U>
 FLATBUFFERS_CONSTEXPR_CPP11 flatbuffers::span<const uint8_t> make_bytes_span(
     const Vector<U>& vec) FLATBUFFERS_NOEXCEPT {
-  static_assert(Vector<U>::scalar_tag::value,
+  static_assert(Vector<U>::is_span_observable,
                 "wrong type U, only LE-scalar, or byte types are allowed");
   return span<const uint8_t>(vec.Data(), vec.size() * sizeof(U));
 }
@@ -399,13 +399,13 @@ FLATBUFFERS_CONSTEXPR_CPP11 flatbuffers::span<const U> make_span(
 template <class U>
 FLATBUFFERS_CONSTEXPR_CPP11 flatbuffers::span<U> make_structs_span(
     Vector<const U*>* ptr) FLATBUFFERS_NOEXCEPT {
-  return ptr ? make_span(*ptr) : span<U>();
+  return ptr ? make_structs_span(*ptr) : span<U>();
 }
 
 template <class U>
 FLATBUFFERS_CONSTEXPR_CPP11 flatbuffers::span<const U> make_structs_span(
     const Vector<const U*>* ptr) FLATBUFFERS_NOEXCEPT {
-  return ptr ? make_span(*ptr) : span<const U>();
+  return ptr ? make_structs_span(*ptr) : span<const U>();
 }
 
 #endif
