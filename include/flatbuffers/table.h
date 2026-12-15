@@ -205,8 +205,8 @@ class Table {
   }
 
   // Verify a string that may have a default value.
-  template <typename OffsetT = uoffset_t>
-  bool VerifyStringWithDefault(const Verifier& verifier,
+  template <typename OffsetT = uoffset_t, bool B = false>
+  bool VerifyStringWithDefault(const VerifierTemplate<B>& verifier,
                                voffset_t field) const {
     auto field_offset = GetOptionalFieldOffset(field);
     return field_offset == 0 ||
@@ -215,8 +215,8 @@ class Table {
 
   // Verify a vector that has a default empty value.
   template <typename P, typename SizeT = uoffset_t,
-            typename OffsetSize = uoffset_t>
-  bool VerifyVectorWithDefault(const Verifier& verifier,
+            typename OffsetSize = uoffset_t, bool B = false>
+  bool VerifyVectorWithDefault(const VerifierTemplate<B>& verifier,
                                voffset_t field) const {
     auto field_offset = GetOptionalFieldOffset(field);
     return field_offset == 0 ||
@@ -224,8 +224,8 @@ class Table {
                GetPointer<const Vector<P, SizeT>*, OffsetSize>(field));
   }
 
-  template <typename P, typename SizeT = uoffset_t>
-  bool VerifyVector64WithDefault(const Verifier& verifier,
+  template <typename P, typename SizeT = uoffset_t, bool B = false>
+  bool VerifyVector64WithDefault(const VerifierTemplate<B>& verifier,
                                  voffset_t field) const {
     return VerifyVectorWithDefault<P, SizeT, uoffset64_t>(verifier, field);
   }
