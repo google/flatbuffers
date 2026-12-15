@@ -1880,6 +1880,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   FixedLengthArrayConstructorTest();
   FixedLengthArrayOperatorEqualTest();
   FieldIdentifierTest();
+  CircularStructDependencyTest();
   StringVectorDefaultsTest();
   FlexBuffersFloatingPointTest();
   FlatbuffersIteratorsTest();

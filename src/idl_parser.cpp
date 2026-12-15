@@ -949,6 +949,13 @@ CheckedError Parser::ParseField(StructDef& struct_def) {
     }
     if (!valid)
       return Error("structs may contain only scalar or struct fields");
+
+    if ((IsStruct(type) && type.struct_def == &struct_def) ||
+        (IsArray(type) && IsStruct(type.VectorType()) &&
+         type.VectorType().struct_def == &struct_def)) {
+      return Error("schema has circular struct dependencies: " +
+                   struct_def.name);
+    }
   }
 
   if (!struct_def.fixed && IsArray(type))
@@ -2756,31 +2763,38 @@ std::vector<IncludedFile> Parser::GetIncludedFiles() const {
 }
 
 bool Parser::HasCircularStructDependency() {
-  std::function<bool(StructDef*)> visit =
-      [&](StructDef* struct_def) {
-        // Only consider fixed structs and structs we have yet to check
-        if (!struct_def->fixed || struct_def->cycle_status == StructDef::CycleStatus::Checked) {
-          return false;
+  for (const auto& struct_def : structs_.vec) {
+    struct_def->cycle_status = StructDef::CycleStatus::NotChecked;
+  }
+
+  std::function<bool(StructDef*)> visit = [&](StructDef* struct_def) {
+    // Only consider fixed structs and structs we have yet to check
+    if (!struct_def || !struct_def->fixed ||
+        struct_def->cycle_status == StructDef::CycleStatus::Checked) {
+      return false;
+    }
+
+    if (struct_def->cycle_status == StructDef::CycleStatus::InProgress) {
+      // cycle found
+      return true;
+    }
+
+    struct_def->cycle_status = StructDef::CycleStatus::InProgress;
+
+    for (const auto& field : struct_def->fields.vec) {
+      const auto& field_type = field->value.type;
+      if (field_type.base_type == BASE_TYPE_STRUCT ||
+          (field_type.base_type == BASE_TYPE_ARRAY &&
+           field_type.element == BASE_TYPE_STRUCT)) {
+        if (visit(field_type.struct_def)) {
+          return true;  // Cycle detected in recursion.
         }
+      }
+    }
 
-        if (struct_def->cycle_status == StructDef::CycleStatus::InProgress) {
-          // cycle found
-          return true;
-        }
-
-        struct_def->cycle_status = StructDef::CycleStatus::InProgress;
-
-        for (const auto& field : struct_def->fields.vec) {
-          if (field->value.type.base_type == BASE_TYPE_STRUCT) {
-            if (visit(field->value.type.struct_def)) {
-              return true;  // Cycle detected in recursion.
-            }
-          }
-        }
-
-        struct_def->cycle_status = StructDef::CycleStatus::Checked;
-        return false;  // No cycle detected.
-      };
+    struct_def->cycle_status = StructDef::CycleStatus::Checked;
+    return false;  // No cycle detected.
+  };
 
   for (const auto& struct_def : structs_.vec) {
     if (visit(struct_def)) {
@@ -3740,6 +3754,10 @@ CheckedError Parser::ParseRoot(const char* source, const char** include_paths,
   auto err = CheckPrivateLeak();
   if (err.Check()) return err;
 
+  if (HasCircularStructDependency()) {
+    return Error("schema has circular struct dependencies");
+  }
+
   // Parse JSON object only if the scheme has been parsed.
   if (token_ == '{') {
     ECHECK(DoParseJson());
@@ -4531,6 +4549,11 @@ bool Parser::Deserialize(const reflection::Schema* schema) {
     if (!enum_def->Deserialize(*this, *it)) {
       return false;
     }
+  }
+
+  if (HasCircularStructDependency()) {
+    error_ = "schema has circular struct dependencies";
+    return false;
   }
 
   if (schema->services()) {
