@@ -1864,6 +1864,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   EndianSwapTest();
   CreateSharedStringTest();
   FlexBuffersTest();
+  FlexBuffersVerifierTerminatorTest();
   FlexBuffersReuseBugTest();
   FlexBuffersDeprecatedTest();
   UninitializedVectorTest();
