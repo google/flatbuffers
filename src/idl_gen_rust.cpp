@@ -170,6 +170,7 @@ enum FullType {
   ftVectorOfTable = 14,
   ftVectorOfString = 15,
   ftVectorOfUnionValue = 16,
+  ftVectorOfUnionKey = 20,
 
   ftArrayOfBuiltin = 17,
   ftArrayOfEnum = 18,
@@ -211,10 +212,11 @@ static FullType GetFullType(const Type& type) {
       case ftEnumKey: {
         return ftVectorOfEnumKey;
       }
-      case ftUnionKey:
+      case ftUnionKey: {
+        return ftVectorOfUnionKey;
+      }
       case ftUnionValue: {
-        FLATBUFFERS_ASSERT(false && "vectors of unions are unsupported");
-        break;
+        return ftVectorOfUnionValue;
       }
       default: {
         FLATBUFFERS_ASSERT(false && "vector of vectors are unsupported");
@@ -341,6 +343,12 @@ static bool GenerateRustModuleRootFile(const Parser& parser,
       (output_dir + "mod.rs").c_str(), code.ToString(), false);
   code.Clear();
   return success;
+}
+
+// The discriminant (or vector of discriminants) accompanying a union field.
+static bool IsUnionKey(const FieldDef& field) {
+  const FullType full_type = GetFullType(field.value.type);
+  return full_type == ftUnionKey || full_type == ftVectorOfUnionKey;
 }
 
 namespace rust {
@@ -543,6 +551,12 @@ class RustGenerator : public BaseGenerator {
   }
   std::string NamespacedNativeName(const StructDef& def) {
     return WrapInNameSpace(def.defined_namespace, namer_.ObjectType(def));
+  }
+
+  // The marker type identifying a union in typed offsets.
+  std::string UnionOffsetType(const EnumDef& enum_def) const {
+    return WrapInNameSpace(enum_def.defined_namespace,
+                           namer_.Type(enum_def) + "UnionTableOffset");
   }
 
   std::string WrapInNameSpace(const Definition& def) const {
@@ -947,15 +961,144 @@ class RustGenerator : public BaseGenerator {
       code_.SetValue("UNION_TYPE", namer_.Type(enum_def));
       code_ += "";
       code_ += "{{ACCESS_TYPE}} struct {{UNION_TYPE}}UnionTableOffset {}";
+      GenUnionVectorSupport(enum_def);
       if (parser_.opts.generate_object_based_api) {
         GenUnionObject(enum_def);
       }
     }
   }
 
+  // Emits what is needed to write and verify vectors of this union.
+  void GenUnionVectorSupport(const EnumDef& enum_def) {
+    code_ += "";
+    code_ += "impl From<{{UNION_TYPE}}> for u8 {";
+    code_ += "    fn from(v: {{UNION_TYPE}}) -> u8 {";
+    code_ += "        v.0";
+    code_ += "    }";
+    code_ += "}";
+    code_ += "";
+    code_ +=
+        "impl ::flatbuffers::TaggedUnion for {{UNION_TYPE}}UnionTableOffset {";
+    code_ += "    type Tag = {{UNION_TYPE}};";
+    code_ += "}";
+    code_ += "";
+    code_ +=
+        "impl<'a> ::flatbuffers::UnionVerifiable<'a> for "
+        "{{UNION_TYPE}}UnionTableOffset {";
+    code_ += "    fn run_union_verifier(";
+    code_ += "        v: &mut ::flatbuffers::Verifier,";
+    code_ += "        tag: {{UNION_TYPE}},";
+    code_ += "        pos: usize,";
+    code_ += "    ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {";
+    code_ += "        match tag {";
+    ForAllUnionVariantsBesidesNone(enum_def, [&](const EnumVal& unused) {
+      (void)unused;
+      code_ +=
+          "            {{U_ELEMENT_ENUM_TYPE}} => v.verify_union_variant::"
+          "<::flatbuffers::ForwardsUOffset<{{U_ELEMENT_TABLE_TYPE}}>>("
+          "\"{{U_ELEMENT_ENUM_TYPE}}\", pos),";
+    });
+    code_ += "            _ => Ok(()),";
+    code_ += "        }";
+    code_ += "    }";
+    code_ += "}";
+    code_ += "";
+
+    // Typed constructors for a single value of a vector.
+    code_ += "impl {{UNION_TYPE}} {";
+    ForAllUnionVariantsBesidesNone(enum_def, [&](const EnumVal& unused) {
+      (void)unused;
+      code_ += "    #[inline]";
+      code_ += "    #[allow(non_snake_case)]";
+      code_ += "    pub fn tag_as_{{U_ELEMENT_NAME}}(";
+      code_ += "        o: ::flatbuffers::WIPOffset<{{U_ELEMENT_TABLE_TYPE}}>,";
+      code_ +=
+          "    ) -> ::flatbuffers::TaggedUnionWIPOffset<"
+          "{{UNION_TYPE}}UnionTableOffset> {";
+      code_ +=
+          "        ::flatbuffers::TaggedUnionWIPOffset::new("
+          "Self::{{NATIVE_NAME}}, ::flatbuffers::WIPOffset::new(o.value()))";
+      code_ += "    }";
+    });
+    code_ += "}";
+    code_ += "";
+
+    code_ +=
+        "impl<'a: 'b, 'b> ::flatbuffers::BuildVector<'a, 'b> for "
+        "{{UNION_TYPE}} {";
+    code_ += "    type VectorBuilder = {{UNION_TYPE}}VectorBuilder<'a, 'b>;";
+    code_ += "}";
+    code_ += "";
+    code_ +=
+        "{{ACCESS_TYPE}} struct {{UNION_TYPE}}VectorBuilder<'a: 'b, 'b, "
+        "A: ::flatbuffers::Allocator = ::flatbuffers::DefaultAllocator> {";
+    code_ += "    fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>,";
+    code_ += "    num_items: usize,";
+    code_ += "}";
+    code_ += "";
+    code_ +=
+        "impl<'a: 'b, 'b, A: ::flatbuffers::Allocator> "
+        "{{UNION_TYPE}}VectorBuilder<'a, 'b, A> {";
+    code_ += "    /// Values must be pushed in reverse order.";
+    code_ += "    #[inline]";
+    code_ +=
+        "    pub fn new(fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>, "
+        "num_items: usize) -> Self {";
+    code_ +=
+        "        fbb.start_union_vector::<{{UNION_TYPE}}UnionTableOffset>("
+        "num_items);";
+    code_ += "        Self { fbb, num_items }";
+    code_ += "    }";
+    ForAllUnionVariantsBesidesNone(enum_def, [&](const EnumVal& unused) {
+      (void)unused;
+      code_ += "    #[inline]";
+      code_ += "    #[allow(non_snake_case)]";
+      code_ +=
+          "    pub fn push_as_{{U_ELEMENT_NAME}}(&mut self, o: "
+          "::flatbuffers::WIPOffset<{{U_ELEMENT_TABLE_TYPE}}>) {";
+      code_ +=
+          "        self.fbb.push_union_vector_item("
+          "{{UNION_TYPE}}::tag_as_{{U_ELEMENT_NAME}}(o));";
+      code_ += "    }";
+    });
+    code_ += "    #[inline]";
+    code_ +=
+        "    pub fn finish(self) -> ::flatbuffers::UnionVectorWIPOffsets<'a, "
+        "{{UNION_TYPE}}UnionTableOffset> {";
+    code_ += "        self.fbb.end_union_vector(self.num_items)";
+    code_ += "    }";
+    code_ += "}";
+  }
+
+  // Sets the Rust types used to refer to and read one union variant.
+  void SetUnionElementValues(const EnumVal& ev) {
+    if (IsString(ev.union_type)) {
+      code_.SetValue("U_ELEMENT_TABLE_TYPE", "&str");
+      code_.SetValue("U_ELEMENT_RETURN_TYPE", "&'a str");
+      return;
+    }
+    const auto& def = *ev.union_type.struct_def;
+    const auto name = WrapInNameSpace(def.defined_namespace, def.name);
+    code_.SetValue("U_ELEMENT_TABLE_TYPE", name);
+    code_.SetValue("U_ELEMENT_RETURN_TYPE",
+                   def.fixed ? "&'a " + name : name + "<'a>");
+  }
+
+  // An expression reading the variant from the verified table `var`.
+  std::string UnionElementRead(const EnumVal& ev,
+                               const std::string& var) const {
+    if (!IsString(ev.union_type) && !ev.union_type.struct_def->fixed) {
+      return "{{U_ELEMENT_TABLE_TYPE}}::init_from_table(" + var + ")";
+    }
+    const std::string followed =
+        IsString(ev.union_type) ? "&'a str" : "{{U_ELEMENT_TABLE_TYPE}}";
+    return "<" + followed + " as ::flatbuffers::Follow<'a>>::follow(" + var +
+           ".buf(), " + var + ".loc())";
+  }
+
   // TODO(cneo): dedup Object versions from non object versions.
-  void ForAllUnionObjectVariantsBesidesNone(const EnumDef& enum_def,
-                                            std::function<void()> cb) {
+  void ForAllUnionObjectVariantsBesidesNone(
+      const EnumDef& enum_def, std::function<void(const EnumVal&)> cb) {
     for (auto it = enum_def.Vals().begin(); it != enum_def.Vals().end(); ++it) {
       auto& enum_val = **it;
       if (enum_val.union_type.base_type == BASE_TYPE_NONE) continue;
@@ -965,10 +1108,13 @@ class RustGenerator : public BaseGenerator {
       code_.SetValue("NATIVE_VARIANT",
                      namer_.LegacyRustNativeVariant(enum_val));
       code_.SetValue("U_ELEMENT_NAME", namer_.Method(enum_val));
-      code_.SetValue("U_ELEMENT_TABLE_TYPE",
-                     NamespacedNativeName(*enum_val.union_type.struct_def));
+      code_.SetValue(
+          "NATIVE_U_ELEMENT_TYPE",
+          IsString(enum_val.union_type)
+              ? "alloc::string::String"
+              : NamespacedNativeName(*enum_val.union_type.struct_def));
       code_.IncrementIdentLevel();
-      cb();
+      cb(enum_val);
       code_.DecrementIdentLevel();
     }
   }
@@ -985,9 +1131,10 @@ class RustGenerator : public BaseGenerator {
     code_ += "#[derive(Debug, Clone, PartialEq)]";
     code_ += "{{ACCESS_TYPE}} enum {{ENUM_OTY}} {";
     code_ += "    NONE,";
-    ForAllUnionObjectVariantsBesidesNone(enum_def, [&] {
+    ForAllUnionObjectVariantsBesidesNone(enum_def, [&](const EnumVal& ev) {
+      (void)ev;
       code_ +=
-          "{{NATIVE_VARIANT}}(alloc::boxed::Box<{{U_ELEMENT_TABLE_TYPE}}>),";
+          "{{NATIVE_VARIANT}}(alloc::boxed::Box<{{NATIVE_U_ELEMENT_TYPE}}>),";
     });
     code_ += "}";
     code_ += "";
@@ -1008,7 +1155,8 @@ class RustGenerator : public BaseGenerator {
     code_ += "    pub fn {{ENUM_FN}}_type(&self) -> {{ENUM_TY}} {";
     code_ += "        match self {";
     code_ += "            Self::NONE => {{ENUM_TY}}::NONE,";
-    ForAllUnionObjectVariantsBesidesNone(enum_def, [&] {
+    ForAllUnionObjectVariantsBesidesNone(enum_def, [&](const EnumVal& ev) {
+      (void)ev;
       code_ +=
           "        Self::{{NATIVE_VARIANT}}(_) => {{ENUM_TY}}::"
           "{{VARIANT_NAME}},";
@@ -1026,23 +1174,28 @@ class RustGenerator : public BaseGenerator {
         " {";
     code_ += "        match self {";
     code_ += "            Self::NONE => None,";
-    ForAllUnionObjectVariantsBesidesNone(enum_def, [&] {
+    ForAllUnionObjectVariantsBesidesNone(enum_def, [&](const EnumVal& ev) {
+      code_.SetValue("PACK",
+                     IsString(ev.union_type) ? "fbb.create_string(v.as_str())"
+                     : ev.union_type.struct_def->fixed ? "fbb.push(v.pack())"
+                                                       : "v.pack(fbb)");
       code_ += "        Self::{{NATIVE_VARIANT}}(v) => \\";
-      code_ += "Some(v.pack(fbb).as_union_value()),";
+      code_ += "Some({{PACK}}.as_union_value()),";
     });
     code_ += "        }";
     code_ += "    }";
 
     // Generate some accessors;
-    ForAllUnionObjectVariantsBesidesNone(enum_def, [&] {
+    ForAllUnionObjectVariantsBesidesNone(enum_def, [&](const EnumVal& ev) {
+      (void)ev;
       // Move accessor.
       code_ += "";
       code_ +=
           "/// If the union variant matches, return the owned "
-          "{{U_ELEMENT_TABLE_TYPE}}, setting the union to NONE.";
+          "{{NATIVE_U_ELEMENT_TYPE}}, setting the union to NONE.";
       code_ +=
           "pub fn take_{{U_ELEMENT_NAME}}(&mut self) -> "
-          "Option<alloc::boxed::Box<{{U_ELEMENT_TABLE_TYPE}}>> {";
+          "Option<alloc::boxed::Box<{{NATIVE_U_ELEMENT_TYPE}}>> {";
       code_ += "    if let Self::{{NATIVE_VARIANT}}(_) = self {";
       code_ += "        let v = ::core::mem::replace(self, Self::NONE);";
       code_ += "        if let Self::{{NATIVE_VARIANT}}(w) = v {";
@@ -1059,10 +1212,10 @@ class RustGenerator : public BaseGenerator {
       code_ += "";
       code_ +=
           "/// If the union variant matches, return a reference to the "
-          "{{U_ELEMENT_TABLE_TYPE}}.";
+          "{{NATIVE_U_ELEMENT_TYPE}}.";
       code_ +=
           "pub fn as_{{U_ELEMENT_NAME}}(&self) -> "
-          "Option<&{{U_ELEMENT_TABLE_TYPE}}> {";
+          "Option<&{{NATIVE_U_ELEMENT_TYPE}}> {";
       code_ +=
           "    if let Self::{{NATIVE_VARIANT}}(v) = self "
           "{ Some(v.as_ref()) } else { None }";
@@ -1072,10 +1225,10 @@ class RustGenerator : public BaseGenerator {
       code_ += "";
       code_ +=
           "/// If the union variant matches, return a mutable reference"
-          " to the {{U_ELEMENT_TABLE_TYPE}}.";
+          " to the {{NATIVE_U_ELEMENT_TYPE}}.";
       code_ +=
           "pub fn as_{{U_ELEMENT_NAME}}_mut(&mut self) -> "
-          "Option<&mut {{U_ELEMENT_TABLE_TYPE}}> {";
+          "Option<&mut {{NATIVE_U_ELEMENT_TYPE}}> {";
       code_ +=
           "    if let Self::{{NATIVE_VARIANT}}(v) = self "
           "{ Some(v.as_mut()) } else { None }";
@@ -1164,6 +1317,7 @@ class RustGenerator : public BaseGenerator {
       case ftVectorOfStruct:
       case ftVectorOfTable:
       case ftVectorOfEnumKey:
+      case ftVectorOfUnionKey:
       case ftVectorOfUnionValue:
       case ftStruct:
       case ftTable: {
@@ -1238,6 +1392,7 @@ class RustGenerator : public BaseGenerator {
         const auto typname = GetTypeBasic(type.VectorType());
         return WrapVector(typname);
       }
+      case ftVectorOfUnionKey:
       case ftVectorOfEnumKey: {
         const auto typname = WrapInNameSpace(*type.enum_def);
         return WrapVector(typname);
@@ -1254,7 +1409,7 @@ class RustGenerator : public BaseGenerator {
         return WrapUOffsetsVector("&" + lifetime + " str");
       }
       case ftVectorOfUnionValue: {
-        return WrapUOffsetsVector("::flatbuffers::Table<" + lifetime + ">");
+        return WrapUOffsetsVector(UnionOffsetType(*type.enum_def));
       }
       case ftArrayOfEnum:
       case ftArrayOfStruct:
@@ -1326,9 +1481,13 @@ class RustGenerator : public BaseGenerator {
         ty = "alloc::vec::Vec<" + ty + ">";
         break;
       }
+      case ftVectorOfUnionKey: {
+        // Folded into the vector of native union values.
+        return "INVALID_CODE_GENERATION";
+      }
       case ftVectorOfUnionValue: {
-        FLATBUFFERS_ASSERT(false && "vectors of unions are not yet supported");
-        return "INVALID_CODE_GENERATION";  // OH NO!
+        ty = "alloc::vec::Vec<" + NamespacedNativeName(*type.enum_def) + ">";
+        return in_a_table && field.IsOptional() ? "Option<" + ty + ">" : ty;
       }
       case ftArrayOfEnum: {
         ty = "[" + WrapInNameSpace(*type.VectorType().enum_def) + "; " +
@@ -1380,6 +1539,7 @@ class RustGenerator : public BaseGenerator {
         return "::flatbuffers::WIPOffset<::flatbuffers::Vector<" + lifetime +
                ", ::flatbuffers::ForwardsUOffset<&" + lifetime + " str>>>";
       }
+      case ftVectorOfUnionKey:
       case ftVectorOfEnumKey: {
         const auto typname = WrapInNameSpace(*type.enum_def);
         return "::flatbuffers::WIPOffset<::flatbuffers::Vector<" + lifetime +
@@ -1387,8 +1547,8 @@ class RustGenerator : public BaseGenerator {
       }
       case ftVectorOfUnionValue: {
         return "::flatbuffers::WIPOffset<::flatbuffers::Vector<" + lifetime +
-               ", ::flatbuffers::ForwardsUOffset<::flatbuffers::Table<" +
-               lifetime + ">>>";
+               ", ::flatbuffers::ForwardsUOffset<" +
+               UnionOffsetType(*type.enum_def) + ">>>";
       }
       case ftEnumKey:
       case ftUnionKey: {
@@ -1470,6 +1630,7 @@ class RustGenerator : public BaseGenerator {
       case ftVectorOfFloat:
       case ftVectorOfBool:
       case ftVectorOfEnumKey:
+      case ftVectorOfUnionKey:
       case ftVectorOfStruct:
       case ftVectorOfTable:
       case ftVectorOfString:
@@ -1525,6 +1686,7 @@ class RustGenerator : public BaseGenerator {
         return WrapOption("::flatbuffers::Vector<" + lifetime + ", " + typname +
                           ">");
       }
+      case ftVectorOfUnionKey:
       case ftVectorOfEnumKey: {
         const auto typname = WrapInNameSpace(*type.enum_def);
         return WrapOption("::flatbuffers::Vector<" + lifetime + ", " + typname +
@@ -1547,10 +1709,12 @@ class RustGenerator : public BaseGenerator {
                           " str>>");
       }
       case ftVectorOfUnionValue: {
-        FLATBUFFERS_ASSERT(false && "vectors of unions are not yet supported");
-        // TODO(rw): when we do support these, we should consider using the
-        //           Into trait to convert tables to typesafe union values.
-        return "INVALID_CODE_GENERATION";  // for return analysis
+        // TODO(rw): consider using the Into trait to convert tables to typesafe
+        //           union values.
+        return WrapOption("::flatbuffers::Vector<" + lifetime +
+                          ", ::flatbuffers::ForwardsUOffset<"
+                          "::flatbuffers::Table<" +
+                          lifetime + ">>>");
       }
       case ftArrayOfEnum:
       case ftArrayOfStruct:
@@ -1604,6 +1768,7 @@ class RustGenerator : public BaseGenerator {
         const auto typname = GetTypeBasic(type.VectorType());
         return WrapForwardsUOffset(WrapVector(typname));
       }
+      case ftVectorOfUnionKey:
       case ftVectorOfEnumKey: {
         const auto typname = WrapInNameSpace(*type.VectorType().enum_def);
         return WrapForwardsUOffset(WrapVector(typname));
@@ -1621,8 +1786,8 @@ class RustGenerator : public BaseGenerator {
             WrapVector(WrapForwardsUOffset("&" + lifetime + " str")));
       }
       case ftVectorOfUnionValue: {
-        FLATBUFFERS_ASSERT(false && "vectors of unions are not yet supported");
-        return "INVALID_CODE_GENERATION";  // for return analysis
+        return WrapForwardsUOffset(WrapVector(
+            WrapForwardsUOffset("::flatbuffers::Table<" + lifetime + ">")));
       }
       case ftArrayOfEnum: {
         const auto typname = WrapInNameSpace(*type.VectorType().enum_def);
@@ -1680,10 +1845,8 @@ class RustGenerator : public BaseGenerator {
       code_.SetValue(
           "U_ELEMENT_ENUM_TYPE",
           WrapInNameSpace(def.defined_namespace, namer_.EnumVariant(def, ev)));
-      code_.SetValue(
-          "U_ELEMENT_TABLE_TYPE",
-          WrapInNameSpace(ev.union_type.struct_def->defined_namespace,
-                          ev.union_type.struct_def->name));
+      SetUnionElementValues(ev);
+      code_.SetValue("NATIVE_NAME", namer_.Variant(ev));
       code_.SetValue("U_ELEMENT_NAME", namer_.Function(ev.name));
       cb(ev);
     }
@@ -1756,7 +1919,9 @@ class RustGenerator : public BaseGenerator {
           "{{OFFSET_VALUE}};";
     });
 
-    if (struct_def.fields.vec.size() > 0) { code_ += ""; }
+    if (struct_def.fields.vec.size() > 0) {
+      code_ += "";
+    }
 
     if (parser_.opts.generate_name_strings) {
       GenFullyQualifiedNameGetter(struct_def, struct_def.name);
@@ -1835,7 +2000,10 @@ class RustGenerator : public BaseGenerator {
 
             code_ += "    let {{FIELD}} = match self.{{UNION_TYPE_METHOD}}() {";
             code_ += "        {{ENUM_TY}}::NONE => {{NATIVE_ENUM_NAME}}::NONE,";
-            ForAllUnionObjectVariantsBesidesNone(enum_def, [&] {
+            ForAllUnionObjectVariantsBesidesNone(enum_def, [&](const EnumVal&
+                                                                   ev) {
+              code_.SetValue("UNPACK", IsString(ev.union_type) ? "to_string()"
+                                                               : "unpack()");
               code_ +=
                   "    {{ENUM_TY}}::{{VARIANT_NAME}} => "
                   "{{NATIVE_ENUM_NAME}}::{{NATIVE_VARIANT}}(alloc::boxed::Box::"
@@ -1844,7 +2012,7 @@ class RustGenerator : public BaseGenerator {
               code_ +=
                   "            .expect(\"Invalid union table, "
                   "expected `{{ENUM_TY}}::{{VARIANT_NAME}}`.\")";
-              code_ += "            .unpack()";
+              code_ += "            .{{UNPACK}}";
               code_ += "    )),";
             });
             // Maybe we shouldn't throw away unknown discriminants?
@@ -1884,8 +2052,10 @@ class RustGenerator : public BaseGenerator {
             code_.SetValue("EXPR", "x.iter().map(|t| t.unpack()).collect()");
             break;
           }
+          case ftVectorOfUnionKey:
+            return;
           case ftVectorOfUnionValue: {
-            FLATBUFFERS_ASSERT(false && "vectors of unions not yet supported");
+            GenUnionVectorUnpack(field);
             return;
           }
           case ftArrayOfEnum:
@@ -1910,7 +2080,7 @@ class RustGenerator : public BaseGenerator {
 
       code_ += "        {{STRUCT_OTY}} {";
       ForAllObjectTableFields(struct_def, [&](const FieldDef& field) {
-        if (field.value.type.base_type == BASE_TYPE_UTYPE) return;
+        if (IsUnionKey(field)) return;
         code_ += "        {{FIELD}},";
       });
       code_ += "        }";
@@ -1993,14 +2163,13 @@ class RustGenerator : public BaseGenerator {
     ForAllTableFields(struct_def, [&](const FieldDef& field) {
       if (field.value.type.base_type != BASE_TYPE_UNION) return;
       ForAllUnionVariantsBesidesNone(
-          *field.value.type.enum_def, [&](const EnumVal& unused) {
-            (void)unused;
+          *field.value.type.enum_def, [&](const EnumVal& ev) {
             code_ += "";
             code_ += "#[inline]";
             code_ += "#[allow(non_snake_case)]";
             code_ +=
                 "pub fn {{FIELD}}_as_{{U_ELEMENT_NAME}}(&self) -> "
-                "Option<{{U_ELEMENT_TABLE_TYPE}}<'a>> {";
+                "Option<{{U_ELEMENT_RETURN_TYPE}}> {";
             // If the user defined schemas name a field that clashes with a
             // language reserved word, flatc will try to escape the field name
             // by appending an underscore. This works well for most cases,
@@ -2022,9 +2191,7 @@ class RustGenerator : public BaseGenerator {
               code_ += "        // Safety:";
               code_ += "        // Created from a valid Table for this object";
               code_ += "        // Which contains a valid union in this slot";
-              code_ +=
-                  "    Some(unsafe { "
-                  "{{U_ELEMENT_TABLE_TYPE}}::init_from_table(u) })";
+              code_ += "    Some(unsafe { " + UnionElementRead(ev, "u") + " })";
             } else {
               code_ += "        self.{{FIELD}}().map(|t| {";
               code_ += "            // Safety:";
@@ -2033,14 +2200,37 @@ class RustGenerator : public BaseGenerator {
               code_ +=
                   "            // Which contains a valid union in this slot";
               code_ +=
-                  "            unsafe { "
-                  "{{U_ELEMENT_TABLE_TYPE}}::init_from_table(t) "
-                  "}";
+                  "            unsafe { " + UnionElementRead(ev, "t") + " }";
               code_ += "        })";
             }
             code_ += "    } else {";
             code_ += "        None";
             code_ += "    }";
+            code_ += "}";
+          });
+    });
+    ForAllTableFields(struct_def, [&](const FieldDef& field) {
+      if (GetFullType(field.value.type) != ftVectorOfUnionValue) return;
+      ForAllUnionVariantsBesidesNone(
+          *field.value.type.enum_def, [&](const EnumVal& ev) {
+            code_ += "";
+            code_ += "#[inline]";
+            code_ += "#[allow(non_snake_case)]";
+            code_ +=
+                "pub fn {{FIELD}}_item_as_{{U_ELEMENT_NAME}}(&self, "
+                "idx: usize) -> Option<{{U_ELEMENT_RETURN_TYPE}}> {";
+            const std::string q = field.IsRequired() ? "" : "?";
+            code_ += "    let tags = self.{{DISCRIMINANT}}()" + q + ";";
+            code_ += "    let values = self.{{FIELD}}()" + q + ";";
+            code_ +=
+                "    let (tag, t) = tags.iter().zip(values.iter()).nth(idx)?;";
+            code_ += "    if tag != {{U_ELEMENT_ENUM_TYPE}} {";
+            code_ += "        return None;";
+            code_ += "    }";
+            code_ += "    // Safety:";
+            code_ += "    // Created from a valid Table for this object";
+            code_ += "    // Which contains a value matching this tag";
+            code_ += "    Some(unsafe { " + UnionElementRead(ev, "t") + " })";
             code_ += "}";
           });
     });
@@ -2057,9 +2247,23 @@ class RustGenerator : public BaseGenerator {
     // Escape newline and insert it onthe next line so we can end the builder
     // with a nice semicolon.
     ForAllTableFields(struct_def, [&](const FieldDef& field) {
-      if (GetFullType(field.value.type) == ftUnionKey) return;
+      // Union discriminants are verified along with their values.
+      if (IsUnionKey(field)) return;
 
       code_.SetValue("IS_REQ", field.IsRequired() ? "true" : "false");
+      if (GetFullType(field.value.type) == ftVectorOfUnionValue) {
+        code_.SetValue("UNION_OFFSET_TYPE",
+                       UnionOffsetType(*field.value.type.enum_def));
+        code_.SetValue("UNION_TYPE_OFFSET_NAME",
+                       namer_.LegacyRustUnionTypeOffsetName(field));
+        code_.SetValue("UNION_TYPE_METHOD",
+                       namer_.LegacyRustUnionTypeMethod(field));
+        code_ +=
+            "        .visit_union_vector::<{{UNION_OFFSET_TYPE}}>("
+            "\"{{UNION_TYPE_METHOD}}\", Self::{{UNION_TYPE_OFFSET_NAME}}, "
+            "\"{{FIELD}}\", Self::{{OFFSET_NAME}}, {{IS_REQ}})?";
+        return;
+      }
       if (GetFullType(field.value.type) != ftUnionValue) {
         // All types besides unions.
         code_.SetValue("TY", FollowType(field.value.type, "'_"));
@@ -2156,20 +2360,24 @@ class RustGenerator : public BaseGenerator {
 
             code_ += "    match self.{{UNION_TYPE_METHOD}}() {";
             code_ += "        {{ENUM_TY}}::NONE => (),";
-            ForAllUnionObjectVariantsBesidesNone(enum_def, [&] {
-              code_.SetValue("FIELD", namer_.Field(field));
-              code_ += "        {{ENUM_TY}}::{{VARIANT_NAME}} => {";
-              code_ +=
-                  "            let f = "
-                  "self.{{FIELD}}_as_{{U_ELEMENT_NAME}}()";
-              code_ +=
-                  "                .expect(\"Invalid union table, expected "
-                  "`{{ENUM_TY}}::{{VARIANT_NAME}}`.\");";
-              code_ += "            s.serialize_field(\"{{FIELD}}\", &f)?;";
-              code_ += "        }";
-            });
+            ForAllUnionObjectVariantsBesidesNone(
+                enum_def, [&](const EnumVal& ev) {
+                  (void)ev;
+                  code_.SetValue("FIELD", namer_.Field(field));
+                  code_ += "        {{ENUM_TY}}::{{VARIANT_NAME}} => {";
+                  code_ +=
+                      "            let f = "
+                      "self.{{FIELD}}_as_{{U_ELEMENT_NAME}}()";
+                  code_ +=
+                      "                .expect(\"Invalid union table, expected "
+                      "`{{ENUM_TY}}::{{VARIANT_NAME}}`.\");";
+                  code_ += "            s.serialize_field(\"{{FIELD}}\", &f)?;";
+                  code_ += "        }";
+                });
             code_ += "        _ => unimplemented!(),";
             code_ += "    }";
+          } else if (GetFullType(type) == ftVectorOfUnionValue) {
+            GenUnionVectorSerialize(field);
           } else {
             code_ +=
                 "    s.serialize_field(\"{{FIELD}}\", "
@@ -2332,7 +2540,7 @@ class RustGenerator : public BaseGenerator {
     ForAllObjectTableFields(table, [&](const FieldDef& field) {
       // Union objects combine both the union discriminant and value, so we
       // skip making a field for the discriminant.
-      if (field.value.type.base_type == BASE_TYPE_UTYPE) return;
+      if (IsUnionKey(field)) return;
       code_ += "pub {{FIELD}}: {{FIELD_OTY}},";
     });
     code_ += "}";
@@ -2342,7 +2550,7 @@ class RustGenerator : public BaseGenerator {
     code_ += "    fn default() -> Self {";
     code_ += "        Self {";
     ForAllObjectTableFields(table, [&](const FieldDef& field) {
-      if (field.value.type.base_type == BASE_TYPE_UTYPE) return;
+      if (IsUnionKey(field)) return;
       std::string default_value = GetDefaultValue(field, kObject);
       code_ += "        {{FIELD}}: " + default_value + ",";
     });
@@ -2439,8 +2647,10 @@ class RustGenerator : public BaseGenerator {
                               "_fbb.create_vector(&w)");
           return;
         }
+        case ftVectorOfUnionKey:
+          return;  // Written together with the union values.
         case ftVectorOfUnionValue: {
-          FLATBUFFERS_ASSERT(false && "vectors of unions not yet supported");
+          GenUnionVectorPack(field);
           return;
         }
         case ftArrayOfEnum:
@@ -2486,6 +2696,136 @@ class RustGenerator : public BaseGenerator {
       code_ += "        " + expr;
       code_ += "    });";
     }
+  }
+
+  void GenUnionVectorUnpack(const FieldDef& field) {
+    const auto& enum_def = *field.value.type.enum_def;
+    code_.SetValue("ENUM_TY", WrapInNameSpace(enum_def));
+    code_.SetValue("NATIVE_ENUM_NAME", NamespacedNativeName(enum_def));
+    code_.SetValue("UNION_TYPE_METHOD",
+                   namer_.LegacyRustUnionTypeMethod(field));
+    if (field.IsOptional()) {
+      code_ += "    let {{FIELD}} = self.{{FIELD}}().map(|values| {";
+      code_ +=
+          "        let tags = self.{{UNION_TYPE_METHOD}}()"
+          ".expect(\"Verified union vector\");";
+    } else {
+      code_ += "    let {{FIELD}} = {";
+      code_ += "        let values = self.{{FIELD}}();";
+      code_ += "        let tags = self.{{UNION_TYPE_METHOD}}();";
+    }
+    code_ += "        tags.iter()";
+    code_ += "            .zip(values.iter())";
+    code_ += "            .map(|(tag, t)| match tag {";
+    ForAllUnionObjectVariantsBesidesNone(enum_def, [&](const EnumVal& ev) {
+      SetUnionElementValues(ev);
+      std::string read = UnionElementRead(ev, "t");
+      // `unpack` has no `'a` in scope.
+      for (size_t i; (i = read.find("<'a>")) != std::string::npos;) {
+        read.erase(i, 4);
+      }
+      for (size_t i; (i = read.find("&'a ")) != std::string::npos;) {
+        read.replace(i, 4, "&");
+      }
+      code_.SetValue("UNPACK",
+                     IsString(ev.union_type) ? "to_string()" : "unpack()");
+      code_ += "    {{ENUM_TY}}::{{VARIANT_NAME}} => {";
+      code_ += "        // Safety:";
+      code_ += "        // The verifier checked this value against its tag";
+      code_ += "        let v = unsafe { " + read + " };";
+      code_ +=
+          "        {{NATIVE_ENUM_NAME}}::{{NATIVE_VARIANT}}"
+          "(alloc::boxed::Box::new(v.{{UNPACK}}))";
+      code_ += "    }";
+    });
+    code_ += "                _ => {{NATIVE_ENUM_NAME}}::NONE,";
+    code_ += "            })";
+    code_ += "            .collect()";
+    code_ += field.IsOptional() ? "    });" : "    };";
+  }
+
+  void GenUnionVectorPack(const FieldDef& field) {
+    const auto& enum_def = *field.value.type.enum_def;
+    code_.SetValue("ENUM_METHOD", namer_.Method(enum_def));
+    code_.SetValue("DISCRIMINANT", namer_.LegacyRustUnionTypeMethod(field));
+    code_.SetValue("UNION_OFFSET_TYPE", UnionOffsetType(enum_def));
+    if (field.IsOptional()) {
+      code_ += "    let {{FIELD}}_items = self.{{FIELD}}.as_ref();";
+    } else {
+      code_ += "    let {{FIELD}}_items = Some(&self.{{FIELD}});";
+    }
+    code_ += "    let {{FIELD}}_vectors = {{FIELD}}_items.map(|x| {";
+    code_ += "        let w: alloc::vec::Vec<_> = x";
+    code_ += "            .iter()";
+    code_ += "            .map(|t| {";
+    code_ += "                let offset = match t.pack(_fbb) {";
+    code_ += "                    Some(o) => o.value(),";
+    // A NONE value still needs a slot which points somewhere valid.
+    code_ += "                    None => {";
+    code_ += "                        let empty = _fbb.start_table();";
+    code_ += "                        _fbb.end_table(empty).value()";
+    code_ += "                    }";
+    code_ += "                };";
+    code_ +=
+        "                ::flatbuffers::TaggedUnionWIPOffset::"
+        "<{{UNION_OFFSET_TYPE}}>::new(";
+    code_ += "                    t.{{ENUM_METHOD}}_type(),";
+    code_ += "                    ::flatbuffers::WIPOffset::new(offset),";
+    code_ += "                )";
+    code_ += "            })";
+    code_ += "            .collect();";
+    code_ += "        _fbb.create_vector_of_unions(&w)";
+    code_ += "    });";
+    code_ +=
+        "    let {{DISCRIMINANT}} = {{FIELD}}_vectors.as_ref()"
+        ".map(|v| v.tags());";
+    code_ +=
+        "    let {{FIELD}} = {{FIELD}}_vectors.map(|v| v.values_offset());";
+  }
+
+  void GenUnionVectorSerialize(const FieldDef& field) {
+    const auto& enum_def = *field.value.type.enum_def;
+    code_.SetValue("ENUM_TY", WrapInNameSpace(enum_def));
+    code_.SetValue("DISCRIMINANT", namer_.LegacyRustUnionTypeMethod(field));
+    const std::string tags = field.IsRequired()
+                                 ? "Some(self.0.{{DISCRIMINANT}}())"
+                                 : "self.0.{{DISCRIMINANT}}()";
+    code_ += "    {";
+    code_ += "        struct Values<'a, 'b>(&'b {{STRUCT_TY}}<'a>);";
+    code_ += "        impl Serialize for Values<'_, '_> {";
+    code_ +=
+        "            fn serialize<S: Serializer>(&self, serializer: S) "
+        "-> Result<S::Ok, S::Error> {";
+    code_ += "                use self::serde::ser::SerializeSeq;";
+    code_ += "                let mut seq = serializer.serialize_seq(None)?;";
+    code_ += "                let tags = " + tags + ";";
+    code_ +=
+        "                for (i, tag) in tags.iter().flat_map(|t| t.iter())"
+        ".enumerate() {";
+    code_ += "                    match tag {";
+    ForAllUnionVariantsBesidesNone(enum_def, [&](const EnumVal& unused) {
+      (void)unused;
+      code_ +=
+          "                        {{U_ELEMENT_ENUM_TYPE}} => "
+          "seq.serialize_element(&self.0.{{FIELD}}_item_as_"
+          "{{U_ELEMENT_NAME}}(i))?,";
+    });
+    code_ += "                        _ => seq.serialize_element(&())?,";
+    code_ += "                    }";
+    code_ += "                }";
+    code_ += "                seq.end()";
+    code_ += "            }";
+    code_ += "        }";
+    if (field.IsRequired()) {
+      code_ += "        s.serialize_field(\"{{FIELD}}\", &Values(self))?;";
+    } else {
+      code_ += "        if self.{{FIELD}}().is_some() {";
+      code_ += "            s.serialize_field(\"{{FIELD}}\", &Values(self))?;";
+      code_ += "        } else {";
+      code_ += "            s.skip_field(\"{{FIELD}}\")?;";
+      code_ += "        }";
+    }
+    code_ += "    }";
   }
 
   // Generate functions to compare tables and structs by key. This function
@@ -3081,8 +3421,7 @@ class RustGenerator : public BaseGenerator {
             break;
           }
           default: {
-            std::string default_value =
-                GetDefaultValue(field, kObject);
+            std::string default_value = GetDefaultValue(field, kObject);
             code_ += "        {{FIELD}}: " + default_value + ",";
             break;
           }

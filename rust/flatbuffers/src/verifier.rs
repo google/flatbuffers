@@ -1,5 +1,8 @@
 use crate::follow::Follow;
-use crate::{ForwardsUOffset, SOffsetT, SkipSizePrefix, UOffsetT, VOffsetT, Vector, SIZE_UOFFSET};
+use crate::{
+    ForwardsUOffset, SOffsetT, SkipSizePrefix, TaggedUnion, UOffsetT, VOffsetT, Vector,
+    SIZE_UOFFSET,
+};
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -46,6 +49,18 @@ pub enum InvalidFlatbuffer {
     InconsistentUnion {
         field: Cow<'static, str>,
         field_type: Cow<'static, str>,
+        error_trace: ErrorTrace,
+    },
+    InconsistentUnionVector {
+        field: &'static str,
+        field_type: &'static str,
+        error_trace: ErrorTrace,
+    },
+    UnionVectorCountMismatch {
+        field: &'static str,
+        field_type: &'static str,
+        keys_count: usize,
+        vals_count: usize,
         error_trace: ErrorTrace,
     },
     Utf8Error {
@@ -99,6 +114,30 @@ impl core::fmt::Display for InvalidFlatbuffer {
                     f,
                     "Exactly one of union discriminant (`{}`) and value (`{}`) are present.\n{}",
                     field_type, field, error_trace
+                )?;
+            }
+            InvalidFlatbuffer::InconsistentUnionVector {
+                field,
+                field_type,
+                error_trace,
+            } => {
+                writeln!(
+                    f,
+                    "Only one of discriminants (`{}`) and values (`{}`) fields is present.\n{}",
+                    field, field_type, error_trace
+                )?;
+            }
+            InvalidFlatbuffer::UnionVectorCountMismatch {
+                field,
+                field_type,
+                keys_count,
+                vals_count,
+                error_trace,
+            } => {
+                writeln!(
+                    f,
+                    "Union vector `{}` has {} discriminants but `{}` has {} values.\n{}",
+                    field, keys_count, field_type, vals_count, error_trace
                 )?;
             }
             InvalidFlatbuffer::Utf8Error { error, range, error_trace } => {
@@ -210,6 +249,8 @@ fn append_trace<T>(mut res: Result<T>, d: ErrorTraceDetail) -> Result<T> {
         | Unaligned { error_trace, .. }
         | RangeOutOfBounds { error_trace, .. }
         | InconsistentUnion { error_trace, .. }
+        | InconsistentUnionVector { error_trace, .. }
+        | UnionVectorCountMismatch { error_trace, .. }
         | Utf8Error { error_trace, .. }
         | MissingNullTerminator { error_trace, .. }
         | SignedOffsetOutOfBounds { error_trace, .. } = e
@@ -497,10 +538,97 @@ impl<'ver, 'opts, 'buf> TableVerifier<'ver, 'opts, 'buf> {
             ),
         }
     }
+    /// Verifies the tag vector and value vector of a vector of unions, and each
+    /// value according to its tag.
+    pub fn visit_union_vector<T>(
+        mut self,
+        keys_field_name: &'static str,
+        keys_field_voff: VOffsetT,
+        vals_field_name: &'static str,
+        vals_field_voff: VOffsetT,
+        required: bool,
+    ) -> Result<Self>
+    where
+        T: UnionVerifiable<'buf>,
+        T::Tag: Follow<'buf, Inner = T::Tag> + Verifiable,
+    {
+        let keys_field = self.deref(keys_field_voff)?;
+        let vals_field = self.deref(vals_field_voff)?;
+        match (keys_field, vals_field) {
+            (None, None) => {
+                if required {
+                    InvalidFlatbuffer::new_missing_required(vals_field_name)
+                } else {
+                    Ok(self)
+                }
+            }
+            (Some(k), Some(v)) => {
+                let keys_pos = (self.verifier.get_uoffset(k)? as usize).saturating_add(k);
+                let keys = trace_field(
+                    verify_vector_range::<T::Tag>(self.verifier, keys_pos),
+                    keys_field_name.into(),
+                    keys_pos,
+                )?;
+                let vals_pos = (self.verifier.get_uoffset(v)? as usize).saturating_add(v);
+                let vals = trace_field(
+                    verify_vector_range::<ForwardsUOffset<T>>(self.verifier, vals_pos),
+                    vals_field_name.into(),
+                    vals_pos,
+                )?;
+                let key_size = core::mem::size_of::<T::Tag>();
+                let keys_count = keys.len() / key_size;
+                let vals_count = vals.len() / SIZE_UOFFSET;
+                if keys_count != vals_count {
+                    return Err(InvalidFlatbuffer::UnionVectorCountMismatch {
+                        field: keys_field_name,
+                        field_type: vals_field_name,
+                        keys_count,
+                        vals_count,
+                        error_trace: Default::default(),
+                    });
+                }
+                for (key, val) in keys.step_by(key_size).zip(vals.step_by(SIZE_UOFFSET)) {
+                    trace_field(
+                        T::Tag::run_verifier(self.verifier, key),
+                        keys_field_name.into(),
+                        key,
+                    )?;
+                    // Safety:
+                    // Run verifier on `key` above
+                    let tag = unsafe { T::Tag::follow(self.verifier.buffer, key) };
+                    trace_field(
+                        T::run_union_verifier(self.verifier, tag, val),
+                        vals_field_name.into(),
+                        val,
+                    )?;
+                }
+                Ok(self)
+            }
+            _ => Err(InvalidFlatbuffer::InconsistentUnionVector {
+                field: keys_field_name,
+                field_type: vals_field_name,
+                error_trace: Default::default(),
+            }),
+        }
+    }
+
     pub fn finish(self) -> &'ver mut Verifier<'opts, 'buf> {
         self.verifier.depth -= 1;
         self.verifier
     }
+}
+
+/// Verification of a union value selected by its tag.
+pub trait UnionVerifiable<'a>: TaggedUnion
+where
+    Self::Tag: Follow<'a>,
+{
+    /// Verifies the value offset at `pos`. Unknown tags are accepted.
+    fn run_union_verifier(
+        v: &mut Verifier,
+        tag: <Self::Tag as Follow<'a>>::Inner,
+        pos: usize,
+    ) -> Result<()>;
 }
 
 // Needs to be implemented for Tables and maybe structs.

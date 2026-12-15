@@ -138,6 +138,92 @@ impl ::flatbuffers::SimpleToVerifyInSlice for Any {}
 
 pub struct AnyUnionTableOffset {}
 
+impl From<Any> for u8 {
+    fn from(v: Any) -> u8 {
+        v.0
+    }
+}
+
+impl ::flatbuffers::TaggedUnion for AnyUnionTableOffset {
+    type Tag = Any;
+}
+
+impl<'a> ::flatbuffers::UnionVerifiable<'a> for AnyUnionTableOffset {
+    fn run_union_verifier(
+        v: &mut ::flatbuffers::Verifier,
+        tag: Any,
+        pos: usize,
+    ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
+        match tag {
+            Any::Monster => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<Monster>>("Any::Monster", pos),
+            Any::TestSimpleTableWithEnum => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<TestSimpleTableWithEnum>>("Any::TestSimpleTableWithEnum", pos),
+            Any::MyGame_Example2_Monster => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<super::example_2::Monster>>("Any::MyGame_Example2_Monster", pos),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Any {
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn tag_as_monster(
+        o: ::flatbuffers::WIPOffset<Monster>,
+    ) -> ::flatbuffers::TaggedUnionWIPOffset<AnyUnionTableOffset> {
+        ::flatbuffers::TaggedUnionWIPOffset::new(Self::Monster, ::flatbuffers::WIPOffset::new(o.value()))
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn tag_as_test_simple_table_with_enum(
+        o: ::flatbuffers::WIPOffset<TestSimpleTableWithEnum>,
+    ) -> ::flatbuffers::TaggedUnionWIPOffset<AnyUnionTableOffset> {
+        ::flatbuffers::TaggedUnionWIPOffset::new(Self::TestSimpleTableWithEnum, ::flatbuffers::WIPOffset::new(o.value()))
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn tag_as_my_game_example_2_monster(
+        o: ::flatbuffers::WIPOffset<super::example_2::Monster>,
+    ) -> ::flatbuffers::TaggedUnionWIPOffset<AnyUnionTableOffset> {
+        ::flatbuffers::TaggedUnionWIPOffset::new(Self::MyGame_Example2_Monster, ::flatbuffers::WIPOffset::new(o.value()))
+    }
+}
+
+impl<'a: 'b, 'b> ::flatbuffers::BuildVector<'a, 'b> for Any {
+    type VectorBuilder = AnyVectorBuilder<'a, 'b>;
+}
+
+pub struct AnyVectorBuilder<'a: 'b, 'b, A: ::flatbuffers::Allocator = ::flatbuffers::DefaultAllocator> {
+    fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>,
+    num_items: usize,
+}
+
+impl<'a: 'b, 'b, A: ::flatbuffers::Allocator> AnyVectorBuilder<'a, 'b, A> {
+    /// Values must be pushed in reverse order.
+    #[inline]
+    pub fn new(fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>, num_items: usize) -> Self {
+        fbb.start_union_vector::<AnyUnionTableOffset>(num_items);
+        Self { fbb, num_items }
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn push_as_monster(&mut self, o: ::flatbuffers::WIPOffset<Monster>) {
+        self.fbb.push_union_vector_item(Any::tag_as_monster(o));
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn push_as_test_simple_table_with_enum(&mut self, o: ::flatbuffers::WIPOffset<TestSimpleTableWithEnum>) {
+        self.fbb.push_union_vector_item(Any::tag_as_test_simple_table_with_enum(o));
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn push_as_my_game_example_2_monster(&mut self, o: ::flatbuffers::WIPOffset<super::example_2::Monster>) {
+        self.fbb.push_union_vector_item(Any::tag_as_my_game_example_2_monster(o));
+    }
+    #[inline]
+    pub fn finish(self) -> ::flatbuffers::UnionVectorWIPOffsets<'a, AnyUnionTableOffset> {
+        self.fbb.end_union_vector(self.num_items)
+    }
+}
+
 #[allow(clippy::upper_case_acronyms)]
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]

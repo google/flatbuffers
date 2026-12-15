@@ -108,6 +108,92 @@ impl ::flatbuffers::SimpleToVerifyInSlice for GameMessage {}
 
 pub struct GameMessageUnionTableOffset {}
 
+impl From<GameMessage> for u8 {
+    fn from(v: GameMessage) -> u8 {
+        v.0
+    }
+}
+
+impl ::flatbuffers::TaggedUnion for GameMessageUnionTableOffset {
+    type Tag = GameMessage;
+}
+
+impl<'a> ::flatbuffers::UnionVerifiable<'a> for GameMessageUnionTableOffset {
+    fn run_union_verifier(
+        v: &mut ::flatbuffers::Verifier,
+        tag: GameMessage,
+        pos: usize,
+    ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
+        match tag {
+            GameMessage::PlayerStatEvent => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<PlayerStatEvent>>("GameMessage::PlayerStatEvent", pos),
+            GameMessage::PlayerSpectate => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<PlayerSpectate>>("GameMessage::PlayerSpectate", pos),
+            GameMessage::PlayerInputChange => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<PlayerInputChange>>("GameMessage::PlayerInputChange", pos),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl GameMessage {
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn tag_as_player_stat_event(
+        o: ::flatbuffers::WIPOffset<PlayerStatEvent>,
+    ) -> ::flatbuffers::TaggedUnionWIPOffset<GameMessageUnionTableOffset> {
+        ::flatbuffers::TaggedUnionWIPOffset::new(Self::PlayerStatEvent, ::flatbuffers::WIPOffset::new(o.value()))
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn tag_as_player_spectate(
+        o: ::flatbuffers::WIPOffset<PlayerSpectate>,
+    ) -> ::flatbuffers::TaggedUnionWIPOffset<GameMessageUnionTableOffset> {
+        ::flatbuffers::TaggedUnionWIPOffset::new(Self::PlayerSpectate, ::flatbuffers::WIPOffset::new(o.value()))
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn tag_as_player_input_change(
+        o: ::flatbuffers::WIPOffset<PlayerInputChange>,
+    ) -> ::flatbuffers::TaggedUnionWIPOffset<GameMessageUnionTableOffset> {
+        ::flatbuffers::TaggedUnionWIPOffset::new(Self::PlayerInputChange, ::flatbuffers::WIPOffset::new(o.value()))
+    }
+}
+
+impl<'a: 'b, 'b> ::flatbuffers::BuildVector<'a, 'b> for GameMessage {
+    type VectorBuilder = GameMessageVectorBuilder<'a, 'b>;
+}
+
+pub struct GameMessageVectorBuilder<'a: 'b, 'b, A: ::flatbuffers::Allocator = ::flatbuffers::DefaultAllocator> {
+    fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>,
+    num_items: usize,
+}
+
+impl<'a: 'b, 'b, A: ::flatbuffers::Allocator> GameMessageVectorBuilder<'a, 'b, A> {
+    /// Values must be pushed in reverse order.
+    #[inline]
+    pub fn new(fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>, num_items: usize) -> Self {
+        fbb.start_union_vector::<GameMessageUnionTableOffset>(num_items);
+        Self { fbb, num_items }
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn push_as_player_stat_event(&mut self, o: ::flatbuffers::WIPOffset<PlayerStatEvent>) {
+        self.fbb.push_union_vector_item(GameMessage::tag_as_player_stat_event(o));
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn push_as_player_spectate(&mut self, o: ::flatbuffers::WIPOffset<PlayerSpectate>) {
+        self.fbb.push_union_vector_item(GameMessage::tag_as_player_spectate(o));
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn push_as_player_input_change(&mut self, o: ::flatbuffers::WIPOffset<PlayerInputChange>) {
+        self.fbb.push_union_vector_item(GameMessage::tag_as_player_input_change(o));
+    }
+    #[inline]
+    pub fn finish(self) -> ::flatbuffers::UnionVectorWIPOffsets<'a, GameMessageUnionTableOffset> {
+        self.fbb.end_union_vector(self.num_items)
+    }
+}
+
 #[allow(clippy::upper_case_acronyms)]
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]

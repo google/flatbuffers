@@ -108,6 +108,92 @@ impl ::flatbuffers::SimpleToVerifyInSlice for AnyUniqueAliases {}
 
 pub struct AnyUniqueAliasesUnionTableOffset {}
 
+impl From<AnyUniqueAliases> for u8 {
+    fn from(v: AnyUniqueAliases) -> u8 {
+        v.0
+    }
+}
+
+impl ::flatbuffers::TaggedUnion for AnyUniqueAliasesUnionTableOffset {
+    type Tag = AnyUniqueAliases;
+}
+
+impl<'a> ::flatbuffers::UnionVerifiable<'a> for AnyUniqueAliasesUnionTableOffset {
+    fn run_union_verifier(
+        v: &mut ::flatbuffers::Verifier,
+        tag: AnyUniqueAliases,
+        pos: usize,
+    ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
+        match tag {
+            AnyUniqueAliases::M => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<Monster>>("AnyUniqueAliases::M", pos),
+            AnyUniqueAliases::TS => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<TestSimpleTableWithEnum>>("AnyUniqueAliases::TS", pos),
+            AnyUniqueAliases::M2 => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<super::example_2::Monster>>("AnyUniqueAliases::M2", pos),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl AnyUniqueAliases {
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn tag_as_m(
+        o: ::flatbuffers::WIPOffset<Monster>,
+    ) -> ::flatbuffers::TaggedUnionWIPOffset<AnyUniqueAliasesUnionTableOffset> {
+        ::flatbuffers::TaggedUnionWIPOffset::new(Self::M, ::flatbuffers::WIPOffset::new(o.value()))
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn tag_as_ts(
+        o: ::flatbuffers::WIPOffset<TestSimpleTableWithEnum>,
+    ) -> ::flatbuffers::TaggedUnionWIPOffset<AnyUniqueAliasesUnionTableOffset> {
+        ::flatbuffers::TaggedUnionWIPOffset::new(Self::TS, ::flatbuffers::WIPOffset::new(o.value()))
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn tag_as_m2(
+        o: ::flatbuffers::WIPOffset<super::example_2::Monster>,
+    ) -> ::flatbuffers::TaggedUnionWIPOffset<AnyUniqueAliasesUnionTableOffset> {
+        ::flatbuffers::TaggedUnionWIPOffset::new(Self::M2, ::flatbuffers::WIPOffset::new(o.value()))
+    }
+}
+
+impl<'a: 'b, 'b> ::flatbuffers::BuildVector<'a, 'b> for AnyUniqueAliases {
+    type VectorBuilder = AnyUniqueAliasesVectorBuilder<'a, 'b>;
+}
+
+pub struct AnyUniqueAliasesVectorBuilder<'a: 'b, 'b, A: ::flatbuffers::Allocator = ::flatbuffers::DefaultAllocator> {
+    fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>,
+    num_items: usize,
+}
+
+impl<'a: 'b, 'b, A: ::flatbuffers::Allocator> AnyUniqueAliasesVectorBuilder<'a, 'b, A> {
+    /// Values must be pushed in reverse order.
+    #[inline]
+    pub fn new(fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>, num_items: usize) -> Self {
+        fbb.start_union_vector::<AnyUniqueAliasesUnionTableOffset>(num_items);
+        Self { fbb, num_items }
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn push_as_m(&mut self, o: ::flatbuffers::WIPOffset<Monster>) {
+        self.fbb.push_union_vector_item(AnyUniqueAliases::tag_as_m(o));
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn push_as_ts(&mut self, o: ::flatbuffers::WIPOffset<TestSimpleTableWithEnum>) {
+        self.fbb.push_union_vector_item(AnyUniqueAliases::tag_as_ts(o));
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn push_as_m2(&mut self, o: ::flatbuffers::WIPOffset<super::example_2::Monster>) {
+        self.fbb.push_union_vector_item(AnyUniqueAliases::tag_as_m2(o));
+    }
+    #[inline]
+    pub fn finish(self) -> ::flatbuffers::UnionVectorWIPOffsets<'a, AnyUniqueAliasesUnionTableOffset> {
+        self.fbb.end_union_vector(self.num_items)
+    }
+}
+
 #[allow(clippy::upper_case_acronyms)]
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]

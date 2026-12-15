@@ -138,6 +138,92 @@ impl ::flatbuffers::SimpleToVerifyInSlice for AnyAmbiguousAliases {}
 
 pub struct AnyAmbiguousAliasesUnionTableOffset {}
 
+impl From<AnyAmbiguousAliases> for u8 {
+    fn from(v: AnyAmbiguousAliases) -> u8 {
+        v.0
+    }
+}
+
+impl ::flatbuffers::TaggedUnion for AnyAmbiguousAliasesUnionTableOffset {
+    type Tag = AnyAmbiguousAliases;
+}
+
+impl<'a> ::flatbuffers::UnionVerifiable<'a> for AnyAmbiguousAliasesUnionTableOffset {
+    fn run_union_verifier(
+        v: &mut ::flatbuffers::Verifier,
+        tag: AnyAmbiguousAliases,
+        pos: usize,
+    ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
+        match tag {
+            AnyAmbiguousAliases::M1 => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<Monster>>("AnyAmbiguousAliases::M1", pos),
+            AnyAmbiguousAliases::M2 => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<Monster>>("AnyAmbiguousAliases::M2", pos),
+            AnyAmbiguousAliases::M3 => v.verify_union_variant::<::flatbuffers::ForwardsUOffset<Monster>>("AnyAmbiguousAliases::M3", pos),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl AnyAmbiguousAliases {
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn tag_as_m1(
+        o: ::flatbuffers::WIPOffset<Monster>,
+    ) -> ::flatbuffers::TaggedUnionWIPOffset<AnyAmbiguousAliasesUnionTableOffset> {
+        ::flatbuffers::TaggedUnionWIPOffset::new(Self::M1, ::flatbuffers::WIPOffset::new(o.value()))
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn tag_as_m2(
+        o: ::flatbuffers::WIPOffset<Monster>,
+    ) -> ::flatbuffers::TaggedUnionWIPOffset<AnyAmbiguousAliasesUnionTableOffset> {
+        ::flatbuffers::TaggedUnionWIPOffset::new(Self::M2, ::flatbuffers::WIPOffset::new(o.value()))
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn tag_as_m3(
+        o: ::flatbuffers::WIPOffset<Monster>,
+    ) -> ::flatbuffers::TaggedUnionWIPOffset<AnyAmbiguousAliasesUnionTableOffset> {
+        ::flatbuffers::TaggedUnionWIPOffset::new(Self::M3, ::flatbuffers::WIPOffset::new(o.value()))
+    }
+}
+
+impl<'a: 'b, 'b> ::flatbuffers::BuildVector<'a, 'b> for AnyAmbiguousAliases {
+    type VectorBuilder = AnyAmbiguousAliasesVectorBuilder<'a, 'b>;
+}
+
+pub struct AnyAmbiguousAliasesVectorBuilder<'a: 'b, 'b, A: ::flatbuffers::Allocator = ::flatbuffers::DefaultAllocator> {
+    fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>,
+    num_items: usize,
+}
+
+impl<'a: 'b, 'b, A: ::flatbuffers::Allocator> AnyAmbiguousAliasesVectorBuilder<'a, 'b, A> {
+    /// Values must be pushed in reverse order.
+    #[inline]
+    pub fn new(fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>, num_items: usize) -> Self {
+        fbb.start_union_vector::<AnyAmbiguousAliasesUnionTableOffset>(num_items);
+        Self { fbb, num_items }
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn push_as_m1(&mut self, o: ::flatbuffers::WIPOffset<Monster>) {
+        self.fbb.push_union_vector_item(AnyAmbiguousAliases::tag_as_m1(o));
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn push_as_m2(&mut self, o: ::flatbuffers::WIPOffset<Monster>) {
+        self.fbb.push_union_vector_item(AnyAmbiguousAliases::tag_as_m2(o));
+    }
+    #[inline]
+    #[allow(non_snake_case)]
+    pub fn push_as_m3(&mut self, o: ::flatbuffers::WIPOffset<Monster>) {
+        self.fbb.push_union_vector_item(AnyAmbiguousAliases::tag_as_m3(o));
+    }
+    #[inline]
+    pub fn finish(self) -> ::flatbuffers::UnionVectorWIPOffsets<'a, AnyAmbiguousAliasesUnionTableOffset> {
+        self.fbb.end_union_vector(self.num_items)
+    }
+}
+
 #[allow(clippy::upper_case_acronyms)]
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
