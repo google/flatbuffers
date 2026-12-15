@@ -830,6 +830,75 @@ void UnknownFieldsTest() {
   TEST_EQ_STR(jsongen.c_str(), "{str: \"test\",i: 10}");
 }
 
+static void ParseUnionPositiveControl() {
+  flatbuffers::Parser parser;
+  parser.opts.lang_to_generate = flatbuffers::IDLOptions::kCpp;
+  TEST_EQ(parser.Parse("table A { a: int; }"
+                       "table B { b: int; }"
+                       "union U : int { A = 555, B = 666 }"
+                       "table R { u: U; }"
+                       "root_type R;"),
+          true);
+  const auto* u = parser.enums_.Lookup("U");
+  TEST_NOTNULL(u);
+  TEST_EQ(u->ReverseLookup(0, false), u->Lookup("NONE"));
+  TEST_EQ(u->ReverseLookup(0, true) == nullptr, true);
+  TEST_EQ(u->ReverseLookup(555, true), u->Lookup("A"));
+  TEST_EQ(u->ReverseLookup(666, true), u->Lookup("B"));
+
+  flatbuffers::Parser json_parser;
+  json_parser.opts.lang_to_generate = flatbuffers::IDLOptions::kCpp;
+  TEST_EQ(json_parser.Parse("table A { a: int; }"
+                            "union U : int { A = 5 }"
+                            "table R { u: U; }"
+                            "root_type R;"
+                            "{ u_type: A, u: { a: 7 } }"),
+          true);
+}
+
+static void ParseUnionNegativeValueRegression() {
+  flatbuffers::Parser parser;
+  parser.opts.lang_to_generate = flatbuffers::IDLOptions::kCpp;
+  TEST_EQ(parser.Parse("table A { a: int; }"
+                       "table B { b: int; }"
+                       "union U : int { A = -5, B = 6 }"
+                       "table R { u: U; }"
+                       "root_type R;"),
+          true);
+  const auto* u = parser.enums_.Lookup("U");
+  TEST_NOTNULL(u);
+  TEST_EQ_STR(u->Vals().front()->name.c_str(), "A");
+  TEST_EQ(u->ReverseLookup(-5, true), u->Lookup("A"));
+  TEST_EQ(u->ReverseLookup(0, true) == nullptr, true);
+  TEST_EQ(u->ReverseLookup(0, false), u->Lookup("NONE"));
+  TEST_EQ(u->ReverseLookup(6, true), u->Lookup("B"));
+
+  flatbuffers::Parser min_parser;
+  min_parser.opts.lang_to_generate = flatbuffers::IDLOptions::kCpp;
+  TEST_EQ(min_parser.Parse("table A { a: int; }"
+                           "union UMin : int { A = -2147483648 }"
+                           "table R { u: UMin; }"
+                           "root_type R;"),
+          true);
+  const auto* u_min = min_parser.enums_.Lookup("UMin");
+  TEST_NOTNULL(u_min);
+  TEST_EQ(u_min->ReverseLookup(-2147483648LL, true), u_min->Lookup("A"));
+  TEST_EQ(u_min->ReverseLookup(0, true) == nullptr, true);
+
+  flatbuffers::Parser json_parser;
+  json_parser.opts.lang_to_generate = flatbuffers::IDLOptions::kCpp;
+  TEST_EQ(json_parser.Parse("table A { a: int; }"
+                            "union U : int { A = -5 }"
+                            "table R { u: U; }"
+                            "root_type R;"
+                            "{ u_type: NONE, u: {} }"),
+          false);
+
+  flatbuffers::EnumDef empty_union;
+  empty_union.is_union = true;
+  TEST_EQ(empty_union.ReverseLookup(0, true) == nullptr, true);
+}
+
 void ParseUnionTest() {
   // Unions must be parseable with the type field following the object.
   flatbuffers::Parser parser;
@@ -857,6 +926,9 @@ void ParseUnionTest() {
 
   parser3.opts.lang_to_generate &= flatbuffers::IDLOptions::kJava;
   TEST_EQ(parser3.Parse(source), false);
+
+  ParseUnionPositiveControl();
+  ParseUnionNegativeValueRegression();
 }
 
 void ValidSameNameDifferentNamespaceTest() {

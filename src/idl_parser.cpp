@@ -2375,8 +2375,11 @@ std::string EnumDef::AllFlags() const {
 
 EnumVal* EnumDef::ReverseLookup(int64_t enum_idx,
                                 bool skip_union_default) const {
-  auto skip_first = static_cast<int>(is_union && skip_union_default);
-  for (auto it = Vals().begin() + skip_first; it != Vals().end(); ++it) {
+  for (auto it = Vals().begin(); it != Vals().end(); ++it) {
+    if (is_union && skip_union_default &&
+        (*it)->union_type.base_type == BASE_TYPE_NONE) {
+      continue;
+    }
     if ((*it)->GetAsInt64() == enum_idx) {
       return *it;
     }
