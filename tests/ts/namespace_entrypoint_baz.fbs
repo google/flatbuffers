@@ -1,0 +1,5 @@
+namespace A.B.C;
+
+table Baz {
+  z: uint32;
+}

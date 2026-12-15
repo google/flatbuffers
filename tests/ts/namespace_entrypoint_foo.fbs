@@ -1,0 +1,7 @@
+// Regression test: schemas sharing a namespace in one flatc call must all
+// be exported from that namespace's entry point file.
+namespace A.B;
+
+table Foo {
+  x: uint32;
+}
