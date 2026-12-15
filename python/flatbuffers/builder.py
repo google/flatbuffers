@@ -384,6 +384,8 @@ class Builder(object):
 
     # Reallocate the buffer if needed:
     needed = alignSize + size + additionalBytes
+    if head < needed and needed - head > Builder.MAX_BUFFER_SIZE - buf_len:
+      raise BuilderSizeError("flatbuffers: cannot grow buffer beyond 2 gigabytes")
     while head < needed:
       oldBufSize = buf_len
       self.GrowByteBuffer()
