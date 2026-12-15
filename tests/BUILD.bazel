@@ -74,6 +74,7 @@ cc_test(
         "test_builder.h",
         "union_underlying_type_test_generated.h",
         "union_vector/union_vector_generated.h",
+        "union_vector_field_case_test_generated.h",
         "util_test.cpp",
         "util_test.h",
         "vector_table_naked_ptr/vector_table_naked_ptr_generated.h",
@@ -142,6 +143,7 @@ cc_test(
         ":monster_extra_cc_fbs",
         ":monster_test_cc_fbs",
         ":native_type_test_cc_fbs",
+        ":union_vector_field_case_test_cc_fbs",
         "//:flatbuffers",
         "//src:generate_fbs",
     ],
@@ -271,6 +273,18 @@ flatbuffer_cc_library(
         "--gen-mutable",
         "--gen-compare",
         "--reflect-names",
+    ],
+)
+
+flatbuffer_cc_library(
+    name = "union_vector_field_case_test_cc_fbs",
+    srcs = ["union_vector_field_case_test.fbs"],
+    flatc_args = [
+        "--gen-object-api",
+        "--gen-mutable",
+        "--gen-compare",
+        "--reflect-names",
+        "--cpp-field-case-style lower",
     ],
 )
 
