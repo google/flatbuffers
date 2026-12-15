@@ -1136,6 +1136,19 @@ class JavaGenerator : public BaseGenerator {
             if (!field.deprecated &&
                 (!struct_def.sortbysize ||
                  size == SizeOf(field.value.type.base_type))) {
+              if (field.IsScalarOptional()) {
+                // The primitive parameters of this method cannot express
+                // null, so keep skipping optional scalars equal to zero here
+                // (as before) instead of calling add<Field>, which always
+                // writes the value.
+                const auto field_index = struct_def.fields.vec.rend() - it - 1;
+                code += "    builder.add" + GenMethod(field.value.type) + "(";
+                code += NumToString(field_index) + ", ";
+                code += SourceCastBasic(field.value.type) + field_name + ", ";
+                code += SourceCastBasic(field.value.type);
+                code += GenDefaultValue(field) + ");\n";
+                continue;
+              }
               code += "    " + struct_class + ".";
               code += namer_.Method("add", field) + "(builder, " + field_name;
               if (!IsScalar(field.value.type.base_type)) code += "Offset";
@@ -1170,12 +1183,15 @@ class JavaGenerator : public BaseGenerator {
         code += " " + argname + ") { builder.add";
         code += GenMethod(field.value.type) + "(";
 
-        if (field.key) {
+        if (field.key || field.IsScalarOptional()) {
           // field has key attribute, so always need to exist
           // even if its value is equal to default.
+          // Optional scalars have a default of null, so any value passed in
+          // (including 0 / false) must be written; absence is expressed by
+          // not calling the add method at all.
           // Generated code will bypass default checking
           // resulting in { builder.addShort(name); slot(id); }
-          key_field = &field;
+          if (field.key) key_field = &field;
           code += SourceCastBasic(field.value.type);
           code += argname;
           code += "); builder.slot(" +

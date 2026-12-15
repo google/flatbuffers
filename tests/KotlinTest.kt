@@ -79,6 +79,7 @@ class KotlinTest {
 
       TestSharedStringPool()
       TestScalarOptional()
+      TestScalarOptionalDefaultValues()
       TestDictionaryLookup()
       TestNullFields()
       println("FlatBuffers test: completed successfully")
@@ -615,6 +616,75 @@ class KotlinTest {
       assert(scalarStuff.justEnum == OptionalByte.Two)
       assert(scalarStuff.maybeEnum == OptionalByte.Two)
       assert(scalarStuff.defaultEnum == OptionalByte.Two)
+    }
+
+    // Optional scalars have a default of null, so explicitly setting them to
+    // the zero value of their type must still store the field.
+    fun TestScalarOptionalDefaultValues() {
+      val fbb = FlatBufferBuilder(1)
+      ScalarStuff.startScalarStuff(fbb)
+      ScalarStuff.addMaybeI8(fbb, 0.toByte())
+      ScalarStuff.addMaybeU8(fbb, 0.toUByte())
+      ScalarStuff.addMaybeI16(fbb, 0.toShort())
+      ScalarStuff.addMaybeU16(fbb, 0.toUShort())
+      ScalarStuff.addMaybeI32(fbb, 0)
+      ScalarStuff.addMaybeU32(fbb, 0u)
+      ScalarStuff.addMaybeI64(fbb, 0L)
+      ScalarStuff.addMaybeU64(fbb, 0UL)
+      ScalarStuff.addMaybeF32(fbb, 0.0f)
+      ScalarStuff.addMaybeF64(fbb, 0.0)
+      ScalarStuff.addMaybeBool(fbb, false)
+      ScalarStuff.addMaybeEnum(fbb, OptionalByte.None)
+      fbb.finish(ScalarStuff.endScalarStuff(fbb))
+
+      var scalarStuff = ScalarStuff.getRootAsScalarStuff(fbb.dataBuffer())
+      assert(scalarStuff.maybeI8 == 0.toByte())
+      assert(scalarStuff.maybeU8 == 0.toUByte())
+      assert(scalarStuff.maybeI16 == 0.toShort())
+      assert(scalarStuff.maybeU16 == 0.toUShort())
+      assert(scalarStuff.maybeI32 == 0)
+      assert(scalarStuff.maybeU32 == 0u)
+      assert(scalarStuff.maybeI64 == 0L)
+      assert(scalarStuff.maybeU64 == 0UL)
+      assert(scalarStuff.maybeF32 == 0.0f)
+      assert(scalarStuff.maybeF64 == 0.0)
+      assert(scalarStuff.maybeBool == false)
+      assert(scalarStuff.maybeEnum == OptionalByte.None)
+
+      // create function: null leaves the field absent, zero values are stored.
+      for (v in listOf(false, true)) {
+        val builder = FlatBufferBuilder(1)
+        builder.finish(
+          ScalarStuff.createScalarStuff(
+            builder,
+            0, if (v) 0.toByte() else null, 42,
+            0u, if (v) 0.toUByte() else null, 42u,
+            0, if (v) 0.toShort() else null, 42,
+            0u, if (v) 0.toUShort() else null, 42u,
+            0, if (v) 0 else null, 42,
+            0u, if (v) 0u else null, 42u,
+            0L, if (v) 0L else null, 42L,
+            0UL, if (v) 0UL else null, 42UL,
+            0.0f, if (v) 0.0f else null, 42.0f,
+            0.0, if (v) 0.0 else null, 42.0,
+            false, if (v) false else null, true,
+            OptionalByte.None, if (v) OptionalByte.None else null, OptionalByte.One,
+          )
+        )
+        scalarStuff = ScalarStuff.getRootAsScalarStuff(builder.dataBuffer())
+        assert(scalarStuff.maybeI8 == (if (v) 0.toByte() else null))
+        assert(scalarStuff.maybeU8 == (if (v) 0.toUByte() else null))
+        assert(scalarStuff.maybeI16 == (if (v) 0.toShort() else null))
+        assert(scalarStuff.maybeU16 == (if (v) 0.toUShort() else null))
+        assert(scalarStuff.maybeI32 == (if (v) 0 else null))
+        assert(scalarStuff.maybeU32 == (if (v) 0u else null))
+        assert(scalarStuff.maybeI64 == (if (v) 0L else null))
+        assert(scalarStuff.maybeU64 == (if (v) 0UL else null))
+        assert(scalarStuff.maybeF32 == (if (v) 0.0f else null))
+        assert(scalarStuff.maybeF64 == (if (v) 0.0 else null))
+        assert(scalarStuff.maybeBool == (if (v) false else null))
+        assert(scalarStuff.maybeEnum == (if (v) OptionalByte.None else null))
+      }
     }
 
     fun TestNullFields() {

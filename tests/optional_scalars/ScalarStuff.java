@@ -115,80 +115,80 @@ public final class ScalarStuff extends com.google.flatbuffers.Table {
       byte defaultEnum) {
     builder.startTable(36);
     ScalarStuff.addDefaultF64(builder, defaultF64);
-    ScalarStuff.addMaybeF64(builder, maybeF64);
+    builder.addDouble(28, maybeF64, 0.0);
     ScalarStuff.addJustF64(builder, justF64);
     ScalarStuff.addDefaultU64(builder, defaultU64);
-    ScalarStuff.addMaybeU64(builder, maybeU64);
+    builder.addLong(22, maybeU64, 0L);
     ScalarStuff.addJustU64(builder, justU64);
     ScalarStuff.addDefaultI64(builder, defaultI64);
-    ScalarStuff.addMaybeI64(builder, maybeI64);
+    builder.addLong(19, maybeI64, 0L);
     ScalarStuff.addJustI64(builder, justI64);
     ScalarStuff.addDefaultF32(builder, defaultF32);
-    ScalarStuff.addMaybeF32(builder, maybeF32);
+    builder.addFloat(25, maybeF32, 0f);
     ScalarStuff.addJustF32(builder, justF32);
     ScalarStuff.addDefaultU32(builder, defaultU32);
-    ScalarStuff.addMaybeU32(builder, maybeU32);
+    builder.addInt(16, (int) maybeU32, (int) 0L);
     ScalarStuff.addJustU32(builder, justU32);
     ScalarStuff.addDefaultI32(builder, defaultI32);
-    ScalarStuff.addMaybeI32(builder, maybeI32);
+    builder.addInt(13, maybeI32, 0);
     ScalarStuff.addJustI32(builder, justI32);
     ScalarStuff.addDefaultU16(builder, defaultU16);
-    ScalarStuff.addMaybeU16(builder, maybeU16);
+    builder.addShort(10, (short) maybeU16, (short) 0);
     ScalarStuff.addJustU16(builder, justU16);
     ScalarStuff.addDefaultI16(builder, defaultI16);
-    ScalarStuff.addMaybeI16(builder, maybeI16);
+    builder.addShort(7, maybeI16, 0);
     ScalarStuff.addJustI16(builder, justI16);
     ScalarStuff.addDefaultEnum(builder, defaultEnum);
-    ScalarStuff.addMaybeEnum(builder, maybeEnum);
+    builder.addByte(34, maybeEnum, 0);
     ScalarStuff.addJustEnum(builder, justEnum);
     ScalarStuff.addDefaultBool(builder, defaultBool);
-    ScalarStuff.addMaybeBool(builder, maybeBool);
+    builder.addBoolean(31, maybeBool, false);
     ScalarStuff.addJustBool(builder, justBool);
     ScalarStuff.addDefaultU8(builder, defaultU8);
-    ScalarStuff.addMaybeU8(builder, maybeU8);
+    builder.addByte(4, (byte) maybeU8, (byte) 0);
     ScalarStuff.addJustU8(builder, justU8);
     ScalarStuff.addDefaultI8(builder, defaultI8);
-    ScalarStuff.addMaybeI8(builder, maybeI8);
+    builder.addByte(1, maybeI8, 0);
     ScalarStuff.addJustI8(builder, justI8);
     return ScalarStuff.endScalarStuff(builder);
   }
 
   public static void startScalarStuff(FlatBufferBuilder builder) { builder.startTable(36); }
   public static void addJustI8(FlatBufferBuilder builder, byte justI8) { builder.addByte(0, justI8, 0); }
-  public static void addMaybeI8(FlatBufferBuilder builder, byte maybeI8) { builder.addByte(1, maybeI8, 0); }
+  public static void addMaybeI8(FlatBufferBuilder builder, byte maybeI8) { builder.addByte(maybeI8); builder.slot(1); }
   public static void addDefaultI8(FlatBufferBuilder builder, byte defaultI8) { builder.addByte(2, defaultI8, 42); }
   public static void addJustU8(FlatBufferBuilder builder, int justU8) { builder.addByte(3, (byte) justU8, (byte) 0); }
-  public static void addMaybeU8(FlatBufferBuilder builder, int maybeU8) { builder.addByte(4, (byte) maybeU8, (byte) 0); }
+  public static void addMaybeU8(FlatBufferBuilder builder, int maybeU8) { builder.addByte((byte) maybeU8); builder.slot(4); }
   public static void addDefaultU8(FlatBufferBuilder builder, int defaultU8) { builder.addByte(5, (byte) defaultU8, (byte) 42); }
   public static void addJustI16(FlatBufferBuilder builder, short justI16) { builder.addShort(6, justI16, 0); }
-  public static void addMaybeI16(FlatBufferBuilder builder, short maybeI16) { builder.addShort(7, maybeI16, 0); }
+  public static void addMaybeI16(FlatBufferBuilder builder, short maybeI16) { builder.addShort(maybeI16); builder.slot(7); }
   public static void addDefaultI16(FlatBufferBuilder builder, short defaultI16) { builder.addShort(8, defaultI16, 42); }
   public static void addJustU16(FlatBufferBuilder builder, int justU16) { builder.addShort(9, (short) justU16, (short) 0); }
-  public static void addMaybeU16(FlatBufferBuilder builder, int maybeU16) { builder.addShort(10, (short) maybeU16, (short) 0); }
+  public static void addMaybeU16(FlatBufferBuilder builder, int maybeU16) { builder.addShort((short) maybeU16); builder.slot(10); }
   public static void addDefaultU16(FlatBufferBuilder builder, int defaultU16) { builder.addShort(11, (short) defaultU16, (short) 42); }
   public static void addJustI32(FlatBufferBuilder builder, int justI32) { builder.addInt(12, justI32, 0); }
-  public static void addMaybeI32(FlatBufferBuilder builder, int maybeI32) { builder.addInt(13, maybeI32, 0); }
+  public static void addMaybeI32(FlatBufferBuilder builder, int maybeI32) { builder.addInt(maybeI32); builder.slot(13); }
   public static void addDefaultI32(FlatBufferBuilder builder, int defaultI32) { builder.addInt(14, defaultI32, 42); }
   public static void addJustU32(FlatBufferBuilder builder, long justU32) { builder.addInt(15, (int) justU32, (int) 0L); }
-  public static void addMaybeU32(FlatBufferBuilder builder, long maybeU32) { builder.addInt(16, (int) maybeU32, (int) 0L); }
+  public static void addMaybeU32(FlatBufferBuilder builder, long maybeU32) { builder.addInt((int) maybeU32); builder.slot(16); }
   public static void addDefaultU32(FlatBufferBuilder builder, long defaultU32) { builder.addInt(17, (int) defaultU32, (int) 42L); }
   public static void addJustI64(FlatBufferBuilder builder, long justI64) { builder.addLong(18, justI64, 0L); }
-  public static void addMaybeI64(FlatBufferBuilder builder, long maybeI64) { builder.addLong(19, maybeI64, 0L); }
+  public static void addMaybeI64(FlatBufferBuilder builder, long maybeI64) { builder.addLong(maybeI64); builder.slot(19); }
   public static void addDefaultI64(FlatBufferBuilder builder, long defaultI64) { builder.addLong(20, defaultI64, 42L); }
   public static void addJustU64(FlatBufferBuilder builder, long justU64) { builder.addLong(21, justU64, 0L); }
-  public static void addMaybeU64(FlatBufferBuilder builder, long maybeU64) { builder.addLong(22, maybeU64, 0L); }
+  public static void addMaybeU64(FlatBufferBuilder builder, long maybeU64) { builder.addLong(maybeU64); builder.slot(22); }
   public static void addDefaultU64(FlatBufferBuilder builder, long defaultU64) { builder.addLong(23, defaultU64, 42L); }
   public static void addJustF32(FlatBufferBuilder builder, float justF32) { builder.addFloat(24, justF32, 0.0f); }
-  public static void addMaybeF32(FlatBufferBuilder builder, float maybeF32) { builder.addFloat(25, maybeF32, 0f); }
+  public static void addMaybeF32(FlatBufferBuilder builder, float maybeF32) { builder.addFloat(maybeF32); builder.slot(25); }
   public static void addDefaultF32(FlatBufferBuilder builder, float defaultF32) { builder.addFloat(26, defaultF32, 42.0f); }
   public static void addJustF64(FlatBufferBuilder builder, double justF64) { builder.addDouble(27, justF64, 0.0); }
-  public static void addMaybeF64(FlatBufferBuilder builder, double maybeF64) { builder.addDouble(28, maybeF64, 0.0); }
+  public static void addMaybeF64(FlatBufferBuilder builder, double maybeF64) { builder.addDouble(maybeF64); builder.slot(28); }
   public static void addDefaultF64(FlatBufferBuilder builder, double defaultF64) { builder.addDouble(29, defaultF64, 42.0); }
   public static void addJustBool(FlatBufferBuilder builder, boolean justBool) { builder.addBoolean(30, justBool, false); }
-  public static void addMaybeBool(FlatBufferBuilder builder, boolean maybeBool) { builder.addBoolean(31, maybeBool, false); }
+  public static void addMaybeBool(FlatBufferBuilder builder, boolean maybeBool) { builder.addBoolean(maybeBool); builder.slot(31); }
   public static void addDefaultBool(FlatBufferBuilder builder, boolean defaultBool) { builder.addBoolean(32, defaultBool, true); }
   public static void addJustEnum(FlatBufferBuilder builder, byte justEnum) { builder.addByte(33, justEnum, 0); }
-  public static void addMaybeEnum(FlatBufferBuilder builder, byte maybeEnum) { builder.addByte(34, maybeEnum, 0); }
+  public static void addMaybeEnum(FlatBufferBuilder builder, byte maybeEnum) { builder.addByte(maybeEnum); builder.slot(34); }
   public static void addDefaultEnum(FlatBufferBuilder builder, byte defaultEnum) { builder.addByte(35, defaultEnum, 1); }
   public static int endScalarStuff(FlatBufferBuilder builder) {
     int o = builder.endTable();
