@@ -1719,6 +1719,7 @@ static void Offset64Tests() {
   Offset64SizePrefix();
   Offset64ManyVectors();
   Offset64ForceAlign();
+  Offset64ReflectionVerifyTest();
 #endif
 }
 
@@ -1763,6 +1764,8 @@ int FlatBufferTests(const std::string& tests_data_path) {
 
   MiniReflectFlatBuffersTest(flatbuf.data());
   MiniReflectFixedLengthArrayTest();
+  ReflectionVerifierHardeningTest();
+  BfbsDeserializeHardeningTest();
 
   SizePrefixedTest();
 

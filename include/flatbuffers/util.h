@@ -498,6 +498,18 @@ std::string PosixPath(const std::string& path);
 // creating dirs for any parts of the path that don't exist yet.
 void EnsureDirExists(const std::string& filepath);
 
+// Validates that `ident` is a non-empty FlatBuffers identifier
+// matching `[A-Za-z_][A-Za-z0-9_]*` with no embedded NUL characters.
+bool IsSchemaIdentifier(const std::string& ident);
+
+// Validates that `name` is a non-empty dot-separated sequence of valid
+// FlatBuffers identifiers (`<ident>('.'<ident>)*`).
+bool IsQualifiedSchemaIdentifier(const std::string& name);
+
+// Validates that `subpath` is a safe relative path (or ".") that cannot
+// escape an output directory via root separators, drive prefixes, or `..`.
+bool IsSafeRelativeSubpath(const std::string& subpath);
+
 // Obtains the relative or absolute path.
 std::string FilePath(const std::string& project, const std::string& filePath,
                      bool absolute);

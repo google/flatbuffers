@@ -11,8 +11,11 @@
 #include "flatbuffers/buffer.h"
 #include "flatbuffers/flatbuffer_builder.h"
 #include "flatbuffers/flatbuffers.h"
+#include "flatbuffers/idl.h"
+#include "flatbuffers/reflection.h"
 #include "tests/64bit/evolution/v1_generated.h"
 #include "tests/64bit/evolution/v2_generated.h"
+#include "tests/64bit/test_64bit_bfbs_generated.h"
 #include "tests/64bit/test_64bit_generated.h"
 #include "tests/test_assert.h"
 
@@ -458,6 +461,128 @@ void Offset64ForceAlign() {
 
   // Finish the buffer.
   FinishRootTableBuffer(builder, root_table_offset);
+}
+
+void Offset64ReflectionVerifyTest() {
+  Verifier schema_verifier(RootTableBinarySchema::data(),
+                           RootTableBinarySchema::size());
+  TEST_EQ(reflection::VerifySchemaBuffer(schema_verifier), true);
+  const auto* schema = reflection::GetSchema(RootTableBinarySchema::data());
+  TEST_NOTNULL(schema);
+  TEST_NOTNULL(schema->root_table());
+
+  // Verify that Parser::Deserialize handles 64-bit schemas including Vector64
+  // of structs (big_struct_vector).
+  Parser parser;
+  TEST_EQ(parser.Deserialize(RootTableBinarySchema::data(),
+                             RootTableBinarySchema::size()),
+          true);
+
+  FlatBufferBuilder64 builder;
+  std::vector<uint8_t> far_data{4, 5, 6, 2};
+  std::vector<bool> big_bool_data{true, false, true, true};
+  std::vector<uint8_t> big_data{8, 9, 10, 3};
+  std::vector<LeafStruct> far_structs{{1, 2.5}, {3, 4.5}};
+  std::vector<LeafStruct> big_structs{{7, 8.5}, {9, 10.5}};
+
+  const auto far_vector_offset = builder.CreateVector64<Vector>(far_data);
+  const auto far_string_offset =
+      builder.CreateString<Offset64>("some far string");
+  const auto big_bool_offset = builder.CreateVector64(big_bool_data);
+  const auto big_vector_offset = builder.CreateVector64(big_data);
+  const auto far_structs_offset =
+      builder.CreateVectorOfStructs64<Vector>(far_structs);
+  const auto big_structs_offset =
+      builder.CreateVectorOfStructs64(big_structs);
+  const auto near_string_offset = builder.CreateString("some near string");
+
+  const auto root_offset = CreateRootTable(
+      builder, far_vector_offset, 42, far_string_offset, big_bool_offset,
+      big_vector_offset, near_string_offset, 0, far_structs_offset,
+      big_structs_offset);
+  builder.Finish(root_offset);
+
+  const uint8_t* valid_ptr = builder.GetBufferPointer();
+  const size_t valid_size = builder.GetSize();
+
+  TEST_EQ(flatbuffers::Verify(*schema, *schema->root_table(), valid_ptr,
+                              valid_size),
+          true);
+
+  // Locate big_vector's 64-bit offset slot and length header in a mutable copy
+  // and verify that corrupting either fails reflection verification.
+  const auto* big_vec_field =
+      schema->root_table()->fields()->LookupByKey("big_vector");
+  TEST_NOTNULL(big_vec_field);
+  const auto* root_tbl = flatbuffers::GetAnyRoot(valid_ptr);
+  const auto* field_addr = root_tbl->GetAddressOf(big_vec_field->offset());
+  TEST_NOTNULL(field_addr);
+  const size_t slot_pos = static_cast<size_t>(field_addr - valid_ptr);
+  const uoffset64_t orig_rel = ReadScalar<uoffset64_t>(valid_ptr + slot_pos);
+  const size_t vec_header_pos = slot_pos + static_cast<size_t>(orig_rel);
+
+  // 1) Offset pointing to exact end of buffer (no room for 8-byte Vector64
+  // length header).
+  {
+    std::vector<uint8_t> bad_buf(valid_ptr, valid_ptr + valid_size);
+    const uoffset64_t oob_rel = static_cast<uoffset64_t>(valid_size - slot_pos);
+    WriteScalar<uoffset64_t>(bad_buf.data() + slot_pos, oob_rel);
+    Verifier v(bad_buf.data(), bad_buf.size());
+    TEST_EQ(VerifyRootTableBuffer(v), false);
+    TEST_EQ(flatbuffers::Verify(*schema, *schema->root_table(), bad_buf.data(),
+                                bad_buf.size()),
+            false);
+  }
+
+  // 2) Vector64 element count exceeding remaining buffer bytes.
+  {
+    std::vector<uint8_t> bad_buf(valid_ptr, valid_ptr + valid_size);
+    WriteScalar<uoffset64_t>(bad_buf.data() + vec_header_pos,
+                             static_cast<uoffset64_t>(valid_size + 64));
+    Verifier v(bad_buf.data(), bad_buf.size());
+    TEST_EQ(VerifyRootTableBuffer(v), false);
+    TEST_EQ(flatbuffers::Verify(*schema, *schema->root_table(), bad_buf.data(),
+                                bad_buf.size()),
+            false);
+  }
+
+  // 3) Corrupted 64-bit offset on far_string (offset64 String).
+  {
+    const auto* far_str_field =
+        schema->root_table()->fields()->LookupByKey("far_string");
+    TEST_NOTNULL(far_str_field);
+    const auto* str_addr = root_tbl->GetAddressOf(far_str_field->offset());
+    TEST_NOTNULL(str_addr);
+    const size_t str_slot = static_cast<size_t>(str_addr - valid_ptr);
+    std::vector<uint8_t> bad_buf(valid_ptr, valid_ptr + valid_size);
+    WriteScalar<uoffset64_t>(bad_buf.data() + str_slot,
+                             static_cast<uoffset64_t>(valid_size + 16));
+    TEST_EQ(flatbuffers::Verify(*schema, *schema->root_table(), bad_buf.data(),
+                                bad_buf.size()),
+            false);
+  }
+
+  // 4) Size-prefixed 64-bit buffer positive and negative checks.
+  {
+    FlatBufferBuilder64 sp_builder;
+    const auto sp_big = sp_builder.CreateVector64(big_data);
+    const auto sp_root =
+        CreateRootTable(sp_builder, 0, 7, 0, 0, sp_big, 0);
+    FinishSizePrefixedRootTableBuffer(sp_builder, sp_root);
+    TEST_EQ(flatbuffers::VerifySizePrefixed(*schema, *schema->root_table(),
+                                            sp_builder.GetBufferPointer(),
+                                            sp_builder.GetSize()),
+            true);
+
+    std::vector<uint8_t> bad_sp(
+        sp_builder.GetBufferPointer(),
+        sp_builder.GetBufferPointer() + sp_builder.GetSize());
+    WriteScalar<uoffset64_t>(bad_sp.data(),
+                             static_cast<uoffset64_t>(bad_sp.size() + 32));
+    TEST_EQ(flatbuffers::VerifySizePrefixed(*schema, *schema->root_table(),
+                                            bad_sp.data(), bad_sp.size()),
+            false);
+  }
 }
 
 }  // namespace tests

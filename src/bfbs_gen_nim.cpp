@@ -99,15 +99,20 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
                             const CodeGenOptions& options)
       FLATBUFFERS_OVERRIDE {
     options_ = options;
+    bool ok = true;
     ForAllEnums(schema->enums(), [&](const r::Enum* enum_def) {
       StartCodeBlock(enum_def);
-      GenerateEnum(enum_def);
+      if (!GenerateEnum(enum_def)) {
+        ok = false;
+      }
     });
     ForAllObjects(schema->objects(), [&](const r::Object* object) {
       StartCodeBlock(object);
-      GenerateObject(object);
+      if (!GenerateObject(object)) {
+        ok = false;
+      }
     });
-    return OK;
+    return ok ? OK : ERROR;
   }
 
   using BaseBfbsGenerator::GenerateCode;
@@ -161,7 +166,7 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
   }
 
  protected:
-  void GenerateEnum(const r::Enum* enum_def) {
+  bool GenerateEnum(const r::Enum* enum_def) {
     std::string code;
 
     std::string ns;
@@ -178,10 +183,13 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
               NumToString(enum_val->value()) + "." + enum_type + ",\n";
     });
 
-    EmitCodeBlock(code, enum_name, ns, enum_def->declaration_file()->str());
+    const std::string decl_file = enum_def->declaration_file()
+                                      ? enum_def->declaration_file()->str()
+                                      : "";
+    return EmitCodeBlock(code, enum_name, ns, decl_file);
   }
 
-  void GenerateObject(const r::Object* object) {
+  bool GenerateObject(const r::Object* object) {
     // Register the main flatbuffers module.
     RegisterImports("flatbuffers", "");
     std::string code;
@@ -349,7 +357,9 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
               "*(builder: var Builder): uoffset =\n";
       code += "  return builder.EndObject()\n";
     }
-    EmitCodeBlock(code, object_name, ns, object->declaration_file()->str());
+    const std::string decl_file =
+        object->declaration_file() ? object->declaration_file()->str() : "";
+    return EmitCodeBlock(code, object_name, ns, decl_file);
   }
 
  private:
@@ -673,7 +683,7 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
     imports_[local_name] = imports_name;
   }
 
-  void EmitCodeBlock(const std::string& code_block, const std::string& name,
+  bool EmitCodeBlock(const std::string& code_block, const std::string& name,
                      const std::string& ns, const std::string& declaring_file) {
     const std::string full_qualified_name = ns.empty() ? name : ns + "." + name;
 
@@ -689,7 +699,9 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
     if (schema_->root_table() != nullptr) {
       const std::string root_type = schema_->root_table()->name()->str();
       const std::string root_file =
-          schema_->root_table()->declaration_file()->str();
+          schema_->root_table()->declaration_file()
+              ? schema_->root_table()->declaration_file()->str()
+              : "";
       code += "  Rooting type : " + root_type + " (" + root_file + ")\n";
     }
     code += "]#\n\n";
@@ -715,11 +727,23 @@ class NimBfbsGenerator : public BaseBfbsGenerator {
       std::replace(path.begin(), path.end(), '.', '/');
     }
 
-    // TODO(derekbailey): figure out a save file without depending on util.h
-    EnsureDirExists(path);
-    const std::string file_name =
-        options_.output_path + path + "/" + namer_.File(name);
-    options_.file_saver->SaveFile(file_name.c_str(), code, false);
+    const std::string file_only = namer_.File(name);
+    if (!IsSafeRelativeSubpath(path) || !IsSafeRelativeSubpath(file_only) ||
+        file_only.find('/') != std::string::npos ||
+        file_only.find('\\') != std::string::npos) {
+      return false;
+    }
+
+    const std::string target_dir =
+        options_.output_path.empty()
+            ? path
+            : (ns.empty() ? options_.output_path
+                          : ConCatPathFileName(PosixPath(options_.output_path),
+                                               path));
+    EnsureDirExists(target_dir);
+    const std::string file_name = ConCatPathFileName(target_dir, file_only);
+    if (!options_.file_saver) return false;
+    return options_.file_saver->SaveFile(file_name.c_str(), code, false);
   }
 
   std::unordered_set<std::string> keywords_;

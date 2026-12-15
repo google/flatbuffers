@@ -1,8 +1,12 @@
 #include "reflection_test.h"
 
+#include <vector>
+
+#include "flatbuffers/idl.h"
 #include "flatbuffers/minireflect.h"
 #include "flatbuffers/reflection.h"
 #include "flatbuffers/reflection_generated.h"
+#include "flatbuffers/util.h"
 #include "flatbuffers/verifier.h"
 #include "monster_test.h"
 #include "monster_test_generated.h"
@@ -407,6 +411,320 @@ void MiniReflectFixedLengthArrayTest() {
       "}",
       s.c_str());
 #endif
+}
+
+namespace {
+
+static DetachedBuffer BuildMinimalTableBuffer() {
+  FlatBufferBuilder fbb;
+  const auto start = fbb.StartTable();
+  fbb.Finish(Offset<Table>(fbb.EndTable(start)));
+  return fbb.Release();
+}
+
+static DetachedBuffer BuildSingleFieldSchemaBuffer(
+    const std::string& obj_name, const std::string& field_name,
+    reflection::BaseType base_type,
+    reflection::BaseType element = reflection::None, uint16_t field_id = 0,
+    uint16_t field_offset = 4, bool is_struct = false, int32_t bytesize = 0,
+    int32_t minalign = 1) {
+  FlatBufferBuilder sbuilder;
+  const auto f_type =
+      reflection::CreateType(sbuilder, base_type, element, -1, 0, 4, 0);
+  const auto f_name = sbuilder.CreateString(field_name);
+  const auto f_off = reflection::CreateField(sbuilder, f_name, f_type, field_id,
+                                             field_offset);
+  std::vector<Offset<reflection::Field>> fields_vec{f_off};
+  const auto fields = sbuilder.CreateVectorOfSortedTables(&fields_vec);
+  const auto o_name = sbuilder.CreateString(obj_name);
+  const auto obj_off = reflection::CreateObject(
+      sbuilder, o_name, fields, is_struct, minalign, bytesize);
+  std::vector<Offset<reflection::Object>> objs_vec{obj_off};
+  const auto objects = sbuilder.CreateVectorOfSortedTables(&objs_vec);
+  std::vector<Offset<reflection::Enum>> enums_vec;
+  const auto enums = sbuilder.CreateVectorOfSortedTables(&enums_vec);
+  const auto schema_off =
+      reflection::CreateSchema(sbuilder, objects, enums, 0, 0, obj_off);
+  reflection::FinishSchemaBuffer(sbuilder, schema_off);
+  return sbuilder.Release();
+}
+
+}  // namespace
+
+void ReflectionVerifierHardeningTest() {
+  const auto valid_schema_buf =
+      BuildSingleFieldSchemaBuffer("SafeNs.Root", "x", reflection::Int);
+  Verifier sv(valid_schema_buf.data(), valid_schema_buf.size());
+  TEST_EQ(reflection::VerifySchemaBuffer(sv), true);
+  const auto* valid_schema = reflection::GetSchema(valid_schema_buf.data());
+  const auto minimal_buf = BuildMinimalTableBuffer();
+  TEST_EQ(flatbuffers::Verify(*valid_schema, *valid_schema->root_table(),
+                              minimal_buf.data(), minimal_buf.size()),
+          true);
+
+  // 1) Null and sub-minimum buffers must fail closed without OOB reads.
+  const uint8_t tiny[7] = {4, 0, 0, 0, 0, 0, 0};
+  TEST_EQ(flatbuffers::Verify(*valid_schema, *valid_schema->root_table(),
+                              nullptr, 0),
+          false);
+  TEST_EQ(flatbuffers::Verify(*valid_schema, *valid_schema->root_table(), tiny,
+                              sizeof(tiny)),
+          false);
+  TEST_EQ(flatbuffers::VerifySizePrefixed(
+              *valid_schema, *valid_schema->root_table(), nullptr, 0),
+          false);
+  TEST_EQ(flatbuffers::VerifySizePrefixed(
+              *valid_schema, *valid_schema->root_table(), tiny, sizeof(tiny)),
+          false);
+  {
+    FlatBufferBuilder sp_fbb;
+    const auto sp_start = sp_fbb.StartTable();
+    sp_fbb.FinishSizePrefixed(Offset<Table>(sp_fbb.EndTable(sp_start)));
+    TEST_EQ(flatbuffers::VerifySizePrefixed(
+                *valid_schema, *valid_schema->root_table(),
+                sp_fbb.GetBufferPointer(), sp_fbb.GetSize()),
+            true);
+    std::vector<uint8_t> bad_sp(
+        sp_fbb.GetBufferPointer(),
+        sp_fbb.GetBufferPointer() + sp_fbb.GetSize());
+    WriteScalar<uoffset_t>(bad_sp.data(),
+                           static_cast<uoffset_t>(bad_sp.size() + 16));
+    TEST_EQ(flatbuffers::VerifySizePrefixed(
+                *valid_schema, *valid_schema->root_table(), bad_sp.data(),
+                bad_sp.size()),
+            false);
+  }
+
+  // 2) VerifyObject must fail closed on None, table-level Array, and
+  // MaxBaseType sentinel values even in -DNDEBUG builds.
+  for (const auto bad_type :
+       {reflection::None, reflection::Array, reflection::MaxBaseType}) {
+    const auto bad_schema_buf =
+        BuildSingleFieldSchemaBuffer("SafeNs.Root", "x", bad_type);
+    const auto* bad_schema = reflection::GetSchema(bad_schema_buf.data());
+    TEST_EQ(flatbuffers::Verify(*bad_schema, *bad_schema->root_table(),
+                                minimal_buf.data(), minimal_buf.size()),
+            false);
+  }
+
+  // 3) Out-of-bounds vtable field_offset on String / Vector / Obj must be
+  // rejected before dereferencing Table::GetPointer.
+  {
+    // Hand-crafted 20-byte buffer:
+    // [0..3]: root uoffset = 12 (table at byte 12)
+    // [4..9]: vtable: vsize = 6, table_size = 8, slot[0] = 0x1000 (OOB!)
+    // [10..11]: padding
+    // [12..15]: soffset to vtable = 8 (12 - 8 = 4)
+    // [16..19]: table payload = 0
+    const uint8_t oob_vtable_buf[20] = {
+        12, 0, 0, 0, 6, 0, 8, 0, 0x00, 0x10,
+        0,  0, 8, 0, 0, 0, 0, 0, 0,    0};
+    for (const auto ptr_type : {reflection::String, reflection::Vector}) {
+      const auto sbuf = BuildSingleFieldSchemaBuffer(
+          "SafeNs.Root", "f", ptr_type, reflection::UByte);
+      const auto* sc = reflection::GetSchema(sbuf.data());
+      TEST_EQ(flatbuffers::Verify(*sc, *sc->root_table(), oob_vtable_buf,
+                                  sizeof(oob_vtable_buf)),
+              false);
+    }
+  }
+
+  // 4) Union vector with present values vector and missing _type vector must
+  // return false instead of dereferencing a null type_vec.
+  {
+    FlatBufferBuilder sbuilder;
+    const auto u_name = sbuilder.CreateString("U");
+    const auto none_name = sbuilder.CreateString("NONE");
+    const auto item_name = sbuilder.CreateString("Item");
+    const auto str_type =
+        reflection::CreateType(sbuilder, reflection::String);
+    const auto ev0 = reflection::CreateEnumVal(sbuilder, none_name, 0);
+    const auto ev1 =
+        reflection::CreateEnumVal(sbuilder, item_name, 1, str_type);
+    std::vector<Offset<reflection::EnumVal>> evs{ev0, ev1};
+    const auto ev_vec = sbuilder.CreateVector(evs);
+    const auto utype_t =
+        reflection::CreateType(sbuilder, reflection::UType, reflection::None, 0);
+    const auto enum_off =
+        reflection::CreateEnum(sbuilder, u_name, ev_vec, true, utype_t);
+    std::vector<Offset<reflection::Enum>> enums_vec{enum_off};
+    const auto enums = sbuilder.CreateVectorOfSortedTables(&enums_vec);
+
+    const auto f_utype_name = sbuilder.CreateString("u_type");
+    const auto f_utype_type = reflection::CreateType(
+        sbuilder, reflection::Vector, reflection::UType, 0);
+    const auto f_utype =
+        reflection::CreateField(sbuilder, f_utype_name, f_utype_type, 0, 4);
+    const auto f_uval_name = sbuilder.CreateString("u");
+    const auto f_uval_type = reflection::CreateType(
+        sbuilder, reflection::Vector, reflection::Union, 0);
+    const auto f_uval =
+        reflection::CreateField(sbuilder, f_uval_name, f_uval_type, 1, 6);
+    std::vector<Offset<reflection::Field>> fvec{f_utype, f_uval};
+    const auto fields = sbuilder.CreateVectorOfSortedTables(&fvec);
+    const auto root_name = sbuilder.CreateString("Root");
+    const auto root_obj =
+        reflection::CreateObject(sbuilder, root_name, fields, false, 4, 0);
+    std::vector<Offset<reflection::Object>> ovec{root_obj};
+    const auto objects = sbuilder.CreateVectorOfSortedTables(&ovec);
+    const auto sc_off =
+        reflection::CreateSchema(sbuilder, objects, enums, 0, 0, root_obj);
+    reflection::FinishSchemaBuffer(sbuilder, sc_off);
+    const auto uvec_schema_buf = sbuilder.Release();
+    const auto* uvec_schema = reflection::GetSchema(uvec_schema_buf.data());
+
+    // Build table with slot 6 (u values vector) populated as empty vector, but
+    // slot 4 (u_type vector) omitted.
+    FlatBufferBuilder dbuilder;
+    std::vector<Offset<String>> empty_offsets;
+    const auto vals_off = dbuilder.CreateVector(empty_offsets);
+    const auto tstart = dbuilder.StartTable();
+    dbuilder.AddOffset(6, vals_off);
+    dbuilder.Finish(Offset<Table>(dbuilder.EndTable(tstart)));
+    TEST_EQ(flatbuffers::Verify(*uvec_schema, *uvec_schema->root_table(),
+                                dbuilder.GetBufferPointer(),
+                                dbuilder.GetSize()),
+            false);
+  }
+
+  // 5) Zero-size struct in schema must fail closed without division by zero.
+  {
+    const auto bad_struct_schema = BuildSingleFieldSchemaBuffer(
+        "SafeNs.BadStruct", "x", reflection::Int, reflection::None, 0, 0,
+        /*is_struct=*/true, /*bytesize=*/0, /*minalign=*/4);
+    const auto* sc = reflection::GetSchema(bad_struct_schema.data());
+    TEST_EQ(flatbuffers::Verify(*sc, *sc->root_table(), minimal_buf.data(),
+                                minimal_buf.size()),
+            false);
+  }
+
+  // 6) ForAllFields must reject out-of-bounds and duplicate field IDs without
+  // writing past field_to_id_map.
+  {
+    const auto oob_id_schema = BuildSingleFieldSchemaBuffer(
+        "SafeNs.BadId", "x", reflection::Int, reflection::None,
+        /*field_id=*/4096);
+    const auto* sc = reflection::GetSchema(oob_id_schema.data());
+    size_t visited = 0;
+    flatbuffers::ForAllFields(
+        sc->root_table(), /*reverse=*/false,
+        [&visited](const reflection::Field*) { ++visited; });
+    TEST_EQ(visited, 0u);
+  }
+}
+
+void BfbsDeserializeHardeningTest() {
+  TEST_EQ(flatbuffers::IsSchemaIdentifier(" Monster"), false);
+  TEST_EQ(flatbuffers::IsSchemaIdentifier("Monster_1"), true);
+  TEST_EQ(flatbuffers::IsSchemaIdentifier("1Monster"), false);
+  TEST_EQ(flatbuffers::IsSchemaIdentifier("Bad/Field"), false);
+
+  TEST_EQ(flatbuffers::IsQualifiedSchemaIdentifier("MyGame.Example.Monster"),
+          true);
+  TEST_EQ(flatbuffers::IsQualifiedSchemaIdentifier("Monster"), true);
+  TEST_EQ(flatbuffers::IsQualifiedSchemaIdentifier("/tmp/escape.Victim"),
+          false);
+  TEST_EQ(flatbuffers::IsQualifiedSchemaIdentifier("../escape.Victim"), false);
+  TEST_EQ(flatbuffers::IsQualifiedSchemaIdentifier("MyGame..Monster"), false);
+  TEST_EQ(flatbuffers::IsQualifiedSchemaIdentifier("C:Escape.Victim"), false);
+  TEST_EQ(flatbuffers::IsQualifiedSchemaIdentifier("Back\\Slash.Victim"),
+          false);
+
+  TEST_EQ(flatbuffers::IsSafeRelativeSubpath("."), true);
+  TEST_EQ(flatbuffers::IsSafeRelativeSubpath("MyGame/Example"), true);
+  TEST_EQ(flatbuffers::IsSafeRelativeSubpath("Monster.lua"), true);
+  TEST_EQ(flatbuffers::IsSafeRelativeSubpath(""), false);
+  TEST_EQ(flatbuffers::IsSafeRelativeSubpath("/abs/path"), false);
+  TEST_EQ(flatbuffers::IsSafeRelativeSubpath("../escape"), false);
+  TEST_EQ(flatbuffers::IsSafeRelativeSubpath("MyGame/../escape"), false);
+  TEST_EQ(flatbuffers::IsSafeRelativeSubpath("C:/escape"), false);
+
+  // Sub-minimum binary schema buffers must fail without OOB reads.
+  {
+    const uint8_t tiny_bfbs[6] = {'B', 'F', 'B', 'S', 0, 0};
+    Parser p;
+    TEST_EQ(p.Deserialize(nullptr, 0), false);
+    TEST_EQ(p.Deserialize(tiny_bfbs, sizeof(tiny_bfbs)), false);
+  }
+
+  // Valid qualified identifier control must deserialize cleanly.
+  {
+    const auto good_bfbs = BuildSingleFieldSchemaBuffer(
+        "SafeNs.SubNs.SafeTable", "safe_field", reflection::Int);
+    Verifier v(good_bfbs.data(), good_bfbs.size());
+    TEST_EQ(reflection::VerifySchemaBuffer(v), true);
+    Parser p;
+    TEST_EQ(p.Deserialize(good_bfbs.data(), good_bfbs.size()), true);
+  }
+
+  // Crafted binary schemas that pass flatbuffer structural verification but
+  // embed path-traversal or invalid identifiers must be rejected.
+  const char* const bad_object_names[] = {
+      "/abs/escape.Victim",    "../escape.Victim",
+      "SafeNs/../Victim",      "SafeNs..Victim",
+      "Drive:Escape.Victim",   "Back\\Slash.Victim",
+      ".LeadingDot",           "TrailingDot.",
+  };
+  for (const char* bad_name : bad_object_names) {
+    const auto bad_bfbs =
+        BuildSingleFieldSchemaBuffer(bad_name, "ok_field", reflection::Int);
+    Verifier v(bad_bfbs.data(), bad_bfbs.size());
+    TEST_EQ(reflection::VerifySchemaBuffer(v), true);
+    Parser p;
+    TEST_EQ(p.Deserialize(bad_bfbs.data(), bad_bfbs.size()), false);
+  }
+
+  // Invalid field names and out-of-bounds field IDs must also be rejected.
+  {
+    const auto bad_field_bfbs = BuildSingleFieldSchemaBuffer(
+        "SafeNs.Table", "../bad_field", reflection::Int);
+    Verifier v(bad_field_bfbs.data(), bad_field_bfbs.size());
+    TEST_EQ(reflection::VerifySchemaBuffer(v), true);
+    Parser p;
+    TEST_EQ(p.Deserialize(bad_field_bfbs.data(), bad_field_bfbs.size()), false);
+  }
+  {
+    const auto bad_id_bfbs = BuildSingleFieldSchemaBuffer(
+        "SafeNs.Table", "ok_field", reflection::Int, reflection::None,
+        /*field_id=*/99);
+    Verifier v(bad_id_bfbs.data(), bad_id_bfbs.size());
+    TEST_EQ(reflection::VerifySchemaBuffer(v), true);
+    Parser p;
+    TEST_EQ(p.Deserialize(bad_id_bfbs.data(), bad_id_bfbs.size()), false);
+  }
+  {
+    FlatBufferBuilder sbuilder;
+    const auto f_type = reflection::CreateType(sbuilder, reflection::Int);
+    const auto f0_name = sbuilder.CreateString("a");
+    const auto f1_name = sbuilder.CreateString("b");
+    const auto f0 = reflection::CreateField(sbuilder, f0_name, f_type, 0, 4);
+    const auto f1 = reflection::CreateField(sbuilder, f1_name, f_type, 0, 6);
+    std::vector<Offset<reflection::Field>> fvec{f0, f1};
+    const auto fields = sbuilder.CreateVectorOfSortedTables(&fvec);
+    const auto o_name = sbuilder.CreateString("SafeNs.DupIds");
+    const auto obj_off =
+        reflection::CreateObject(sbuilder, o_name, fields, false, 4, 0);
+    std::vector<Offset<reflection::Object>> ovec{obj_off};
+    const auto objects = sbuilder.CreateVectorOfSortedTables(&ovec);
+    std::vector<Offset<reflection::Enum>> evec;
+    const auto enums = sbuilder.CreateVectorOfSortedTables(&evec);
+    const auto sc_off =
+        reflection::CreateSchema(sbuilder, objects, enums, 0, 0, obj_off);
+    reflection::FinishSchemaBuffer(sbuilder, sc_off);
+    const auto dup_bfbs = sbuilder.Release();
+
+    Verifier v(dup_bfbs.data(), dup_bfbs.size());
+    TEST_EQ(reflection::VerifySchemaBuffer(v), true);
+    Parser p;
+    TEST_EQ(p.Deserialize(dup_bfbs.data(), dup_bfbs.size()), false);
+
+    const auto* sc = reflection::GetSchema(dup_bfbs.data());
+    size_t visited = 0;
+    flatbuffers::ForAllFields(
+        sc->root_table(), /*reverse=*/false,
+        [&visited](const reflection::Field*) { ++visited; });
+    TEST_EQ(visited, 0u);
+  }
 }
 
 }  // namespace tests

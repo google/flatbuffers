@@ -127,8 +127,15 @@ std::string BaseGenerator::NamespaceDir(const Parser& parser,
   std::string namespace_dir = path;  // Either empty or ends in separator.
   auto& namespaces = ns.components;
   for (auto it = namespaces.begin(); it != namespaces.end(); ++it) {
-    namespace_dir +=
+    const std::string component =
         !dasherize ? *it : ConvertCase(*it, Case::kDasher, Case::kUpperCamel);
+    if (!IsSafeRelativeSubpath(component) ||
+        component.find('/') != std::string::npos ||
+        component.find('\\') != std::string::npos) {
+      FLATBUFFERS_ASSERT(false);
+      return path;
+    }
+    namespace_dir += component;
     namespace_dir += kPathSeparator;
     EnsureDirExists(namespace_dir);
   }
