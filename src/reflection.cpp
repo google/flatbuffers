@@ -173,10 +173,54 @@ static bool VerifyVector(flatbuffers::Verifier& v,
   }
 }
 
+static bool IsValidTableFieldOffset(const reflection::Field& fielddef) {
+  const voffset_t offset = fielddef.offset();
+  const voffset_t min_offset =
+      (fielddef.type() &&
+       (fielddef.type()->base_type() == reflection::Union ||
+        (fielddef.type()->base_type() == reflection::Vector &&
+         fielddef.type()->element() == reflection::Union)))
+          ? static_cast<voffset_t>(FieldIndexToOffset(0) + sizeof(voffset_t))
+          : FieldIndexToOffset(0);
+  if (offset < min_offset) return false;
+  if ((offset & (sizeof(voffset_t) - 1)) != 0) return false;
+  if (offset > static_cast<voffset_t>((std::numeric_limits<voffset_t>::max)() -
+                                      sizeof(voffset_t))) {
+    return false;
+  }
+  return true;
+}
+
+static bool VerifyTableFieldOffsets(const reflection::Object& obj) {
+  if (obj.is_struct()) return true;
+  const auto* fields = obj.fields();
+  if (!fields) return false;
+  const uoffset_t count = fields->size();
+  const uoffset_t max_table_fields = static_cast<uoffset_t>(
+      ((std::numeric_limits<voffset_t>::max)() - FieldIndexToOffset(0)) /
+      sizeof(voffset_t));
+  if (count > max_table_fields) return false;
+  voffset_t small_offsets[64];
+  std::vector<voffset_t> heap_offsets;
+  voffset_t* offsets = small_offsets;
+  if (count > sizeof(small_offsets) / sizeof(small_offsets[0])) {
+    heap_offsets.resize(count);
+    offsets = heap_offsets.data();
+  }
+  for (uoffset_t i = 0; i < count; ++i) {
+    const auto* field_def = fields->Get(i);
+    if (!field_def || !IsValidTableFieldOffset(*field_def)) return false;
+    offsets[i] = field_def->offset();
+  }
+  std::sort(offsets, offsets + count);
+  return std::adjacent_find(offsets, offsets + count) == offsets + count;
+}
+
 static bool VerifyObject(flatbuffers::Verifier& v,
                          const reflection::Schema& schema,
                          const reflection::Object& obj,
                          const flatbuffers::Table* table, bool required) {
+  if (!VerifyTableFieldOffsets(obj)) return false;
   if (!table) return !required;
   if (!table->VerifyTableStart(v)) return false;
   for (uoffset_t i = 0; i < obj.fields()->size(); i++) {
@@ -660,6 +704,9 @@ Offset<const Table*> CopyTable(FlatBufferBuilder& fbb,
                                const reflection::Schema& schema,
                                const reflection::Object& objectdef,
                                const Table& table, bool use_string_pooling) {
+  if (!VerifyTableFieldOffsets(objectdef)) {
+    return fbb.EndTable(fbb.StartTable());
+  }
   // Before we can construct the table, we have to first generate any
   // subobjects, and collect their offsets.
   std::vector<uoffset_t> offsets;

@@ -226,6 +226,389 @@ void ReflectionTest(const std::string& tests_data_path, uint8_t* flatbuf,
                               resizingbuf.size()),
           true);
 
+  // Verify table field vtable offsets in reflection::Verify and CopyTable.
+  {
+    struct ReflectionTableFieldOffsetTests {
+      static bool PatchFieldOffset(std::vector<uint8_t>& schema_buf,
+                                   const char* object_name,
+                                   const char* field_name,
+                                   voffset_t new_offset) {
+        const auto* s = reflection::GetSchema(schema_buf.data());
+        if (!s || !s->objects()) return false;
+        const auto* obj = s->objects()->LookupByKey(object_name);
+        if (!obj || !obj->fields()) return false;
+        const auto* fld = obj->fields()->LookupByKey(field_name);
+        if (!fld) return false;
+        const auto* fld_tbl = reinterpret_cast<const flatbuffers::Table*>(fld);
+        const auto off_pos =
+            fld_tbl->GetOptionalFieldOffset(reflection::Field::VT_OFFSET);
+        if (!off_pos) return false;
+        const size_t byte_pos =
+            static_cast<size_t>(reinterpret_cast<const uint8_t*>(fld_tbl) -
+                                schema_buf.data()) +
+            off_pos;
+        flatbuffers::WriteScalar<voffset_t>(schema_buf.data() + byte_pos,
+                                            new_offset);
+        return true;
+      }
+
+      static std::vector<uint8_t> BuildSyntheticSchema(
+          uint32_t field_count, voffset_t first_offset,
+          reflection::BaseType base_type, reflection::BaseType elem_type,
+          bool clear_fields_slot, bool is_struct) {
+        flatbuffers::FlatBufferBuilder sfbb;
+        std::vector<flatbuffers::Offset<reflection::Field>> field_vec;
+        field_vec.reserve(field_count);
+        for (uint32_t i = 0; i < field_count; ++i) {
+          const std::string fname = "f" + flatbuffers::NumToString(i);
+          const auto ftype = reflection::CreateType(sfbb, base_type, elem_type);
+          const voffset_t foff =
+              i == 0 ? first_offset
+                     : static_cast<voffset_t>(
+                           FieldIndexToOffset(0) +
+                           static_cast<voffset_t>((i % 32765) *
+                                                  sizeof(voffset_t)));
+          field_vec.push_back(
+              reflection::CreateField(sfbb, sfbb.CreateString(fname), ftype,
+                                      static_cast<uint16_t>(i & 0xFFFF), foff));
+        }
+        const auto obj_off = reflection::CreateObject(
+            sfbb, sfbb.CreateString("T"), sfbb.CreateVector(field_vec),
+            is_struct, 1, 0);
+        std::vector<flatbuffers::Offset<reflection::Object>> objs;
+        objs.push_back(obj_off);
+        std::vector<flatbuffers::Offset<reflection::Enum>> enums;
+        const auto schema_off =
+            reflection::CreateSchema(sfbb, sfbb.CreateVector(objs),
+                                     sfbb.CreateVector(enums), 0, 0, obj_off);
+        sfbb.Finish(schema_off, reflection::SchemaIdentifier());
+        std::vector<uint8_t> out(sfbb.GetBufferPointer(),
+                                 sfbb.GetBufferPointer() + sfbb.GetSize());
+        if (clear_fields_slot) {
+          const auto* s = reflection::GetSchema(out.data());
+          const auto* rt =
+              reinterpret_cast<const flatbuffers::Table*>(s->root_table());
+          const uint8_t* vt = rt->GetVTable();
+          const size_t vt_off = static_cast<size_t>(vt - out.data());
+          flatbuffers::WriteScalar<voffset_t>(
+              out.data() + vt_off + reflection::Object::VT_FIELDS, 0);
+        }
+        return out;
+      }
+
+      static void AssertValidEmptyTable(const uint8_t* buf, size_t len) {
+        flatbuffers::Verifier v(buf, len);
+        TEST_ASSERT(len >= FLATBUFFERS_MIN_BUFFER_SIZE);
+        TEST_NE(v.VerifyOffset<uoffset_t>(0), 0u);
+        const auto* tbl = flatbuffers::GetAnyRoot(buf);
+        TEST_EQ(tbl->VerifyTableStart(v), true);
+        const auto* vt = tbl->GetVTable();
+        TEST_EQ(flatbuffers::ReadScalar<voffset_t>(vt),
+                static_cast<voffset_t>(FieldIndexToOffset(0)));
+        TEST_EQ(flatbuffers::ReadScalar<voffset_t>(vt + sizeof(voffset_t)),
+                static_cast<voffset_t>(sizeof(soffset_t)));
+      }
+
+      static void ValidControlTest(const std::string& bfbs_bytes,
+                                   const uint8_t* valid_buf, size_t valid_len) {
+        const auto* root_tbl = flatbuffers::GetAnyRoot(valid_buf);
+        // Valid maximum even table field offset (0xFFFC = 65532) on an absent
+        // optional field must verify and copy cleanly.
+        std::vector<uint8_t> max_off_schema(bfbs_bytes.begin(),
+                                            bfbs_bytes.end());
+        TEST_ASSERT(PatchFieldOffset(max_off_schema, "MyGame.Example.Monster",
+                                     "double_inf_default", 0xFFFC));
+        flatbuffers::Verifier sv(max_off_schema.data(), max_off_schema.size());
+        TEST_EQ(reflection::VerifySchemaBuffer(sv), true);
+        const auto* s = reflection::GetSchema(max_off_schema.data());
+        TEST_EQ(flatbuffers::Verify(*s, *s->root_table(), valid_buf, valid_len),
+                true);
+        flatbuffers::FlatBufferBuilder fbb;
+        const auto copied =
+            flatbuffers::CopyTable(fbb, *s, *s->root_table(), *root_tbl, true);
+        fbb.Finish(copied, MonsterIdentifier());
+        flatbuffers::Verifier mv(fbb.GetBufferPointer(), fbb.GetSize());
+        TEST_EQ(VerifyMonsterBuffer(mv), true);
+        const auto* copied_root =
+            flatbuffers::GetAnyRoot(fbb.GetBufferPointer());
+        TEST_EQ(
+            flatbuffers::GetFieldI<int16_t>(
+                *copied_root, *s->root_table()->fields()->LookupByKey("hp")),
+            80);
+        TEST_EQ_STR(
+            flatbuffers::GetFieldS(
+                *copied_root, *s->root_table()->fields()->LookupByKey("name"))
+                ->c_str(),
+            "MyMonster");
+
+        // Large valid table (> 64 fields) exercises the heap offset buffer.
+        const auto large_schema_buf =
+            BuildSyntheticSchema(70, FieldIndexToOffset(0), reflection::Int,
+                                 reflection::None, false, false);
+        flatbuffers::Verifier lsv(large_schema_buf.data(),
+                                  large_schema_buf.size());
+        TEST_EQ(reflection::VerifySchemaBuffer(lsv), true);
+        const auto* large_schema =
+            reflection::GetSchema(large_schema_buf.data());
+        flatbuffers::FlatBufferBuilder empty_fbb;
+        const auto empty_tbl = empty_fbb.EndTable(empty_fbb.StartTable());
+        empty_fbb.Finish(flatbuffers::Offset<flatbuffers::Table>(empty_tbl));
+        TEST_EQ(flatbuffers::Verify(*large_schema, *large_schema->root_table(),
+                                    empty_fbb.GetBufferPointer(),
+                                    empty_fbb.GetSize()),
+                true);
+        flatbuffers::FlatBufferBuilder large_copy_fbb;
+        const auto large_copied = flatbuffers::CopyTable(
+            large_copy_fbb, *large_schema, *large_schema->root_table(),
+            *flatbuffers::GetAnyRoot(empty_fbb.GetBufferPointer()), false);
+        large_copy_fbb.Finish(large_copied);
+        TEST_EQ(flatbuffers::Verify(*large_schema, *large_schema->root_table(),
+                                    large_copy_fbb.GetBufferPointer(),
+                                    large_copy_fbb.GetSize()),
+                true);
+
+        // Struct object (is_struct = true) uses struct byte offsets rather than
+        // table vtable offsets.
+        const auto struct_schema_buf = BuildSyntheticSchema(
+            0, 0, reflection::None, reflection::None, false, true);
+        const auto* struct_schema =
+            reflection::GetSchema(struct_schema_buf.data());
+        TEST_EQ(flatbuffers::Verify(
+                    *struct_schema, *struct_schema->root_table(),
+                    empty_fbb.GetBufferPointer(), empty_fbb.GetSize()),
+                true);
+        flatbuffers::FlatBufferBuilder struct_copy_fbb;
+        const auto struct_copied = flatbuffers::CopyTable(
+            struct_copy_fbb, *struct_schema, *struct_schema->root_table(),
+            *flatbuffers::GetAnyRoot(empty_fbb.GetBufferPointer()), false);
+        TEST_EQ(struct_copied.o, 0u);
+      }
+
+      static void RejectInvalidTest(const std::string& bfbs_bytes,
+                                    const uint8_t* valid_buf,
+                                    size_t valid_len) {
+        const auto* root_tbl = flatbuffers::GetAnyRoot(valid_buf);
+        flatbuffers::FlatBufferBuilder min_fbb;
+        const auto min_name = min_fbb.CreateString("Minimal");
+        MonsterBuilder min_builder(min_fbb);
+        min_builder.add_name(min_name);
+        FinishMonsterBuffer(min_fbb, min_builder.Finish());
+
+        // 1. Invalid non-union table vtable offsets: header aliases (< 4),
+        // odd offsets, and uint16_t overflow bounds (>= 0xFFFE).
+        const voffset_t invalid_offsets[] = {0, 1,      2,      3,
+                                             5, 0xFFFD, 0xFFFE, 0xFFFF};
+        for (voffset_t bad_off : invalid_offsets) {
+          std::vector<uint8_t> sbuf(bfbs_bytes.begin(), bfbs_bytes.end());
+          TEST_ASSERT(PatchFieldOffset(sbuf, "MyGame.Example.Monster",
+                                       "friendly", bad_off));
+          flatbuffers::Verifier sv(sbuf.data(), sbuf.size());
+          TEST_EQ(reflection::VerifySchemaBuffer(sv), true);
+          const auto* s = reflection::GetSchema(sbuf.data());
+          const auto* rt = s->root_table();
+          TEST_EQ(flatbuffers::Verify(*s, *rt, valid_buf, valid_len), false);
+          TEST_EQ(flatbuffers::Verify(*s, *rt, min_fbb.GetBufferPointer(),
+                                      min_fbb.GetSize()),
+                  false);
+
+          flatbuffers::FlatBufferBuilder fbb;
+          const auto copied =
+              flatbuffers::CopyTable(fbb, *s, *rt, *root_tbl, false);
+          fbb.Finish(copied, MonsterIdentifier());
+          AssertValidEmptyTable(fbb.GetBufferPointer(), fbb.GetSize());
+        }
+
+        // 2. Duplicate valid table field offsets (mana.offset = hp.offset = 8)
+        // previously triggered EndTable duplicate-slot assertion in debug and
+        // clobbered vtable entries in release.
+        {
+          std::vector<uint8_t> sbuf(bfbs_bytes.begin(), bfbs_bytes.end());
+          TEST_ASSERT(
+              PatchFieldOffset(sbuf, "MyGame.Example.Monster", "mana", 8));
+          flatbuffers::Verifier sv(sbuf.data(), sbuf.size());
+          TEST_EQ(reflection::VerifySchemaBuffer(sv), true);
+          const auto* s = reflection::GetSchema(sbuf.data());
+          const auto* rt = s->root_table();
+          TEST_EQ(flatbuffers::Verify(*s, *rt, valid_buf, valid_len), false);
+          flatbuffers::FlatBufferBuilder fbb;
+          const auto copied =
+              flatbuffers::CopyTable(fbb, *s, *rt, *root_tbl, false);
+          fbb.Finish(copied, MonsterIdentifier());
+          AssertValidEmptyTable(fbb.GetBufferPointer(), fbb.GetSize());
+        }
+
+        // 3. Malformed nested table schema (Stat.val.offset = 0) while root
+        // Monster schema is valid: Verify rejects and direct CopyTable emits a
+        // valid empty nested table without desynchronizing parent offsets.
+        {
+          std::vector<uint8_t> sbuf(bfbs_bytes.begin(), bfbs_bytes.end());
+          TEST_ASSERT(PatchFieldOffset(sbuf, "MyGame.Example.Stat", "val", 0));
+          flatbuffers::Verifier sv(sbuf.data(), sbuf.size());
+          TEST_EQ(reflection::VerifySchemaBuffer(sv), true);
+          const auto* s = reflection::GetSchema(sbuf.data());
+          const auto* rt = s->root_table();
+          TEST_EQ(flatbuffers::Verify(*s, *rt, valid_buf, valid_len), false);
+          flatbuffers::FlatBufferBuilder fbb;
+          const auto copied =
+              flatbuffers::CopyTable(fbb, *s, *rt, *root_tbl, true);
+          fbb.Finish(copied, MonsterIdentifier());
+          flatbuffers::Verifier mv(fbb.GetBufferPointer(), fbb.GetSize());
+          TEST_EQ(VerifyMonsterBuffer(mv), true);
+          const auto* copied_root =
+              flatbuffers::GetAnyRoot(fbb.GetBufferPointer());
+          TEST_EQ(flatbuffers::GetFieldI<int16_t>(
+                      *copied_root, *rt->fields()->LookupByKey("hp")),
+                  80);
+          TEST_EQ_STR(flatbuffers::GetFieldS(*copied_root,
+                                             *rt->fields()->LookupByKey("name"))
+                          ->c_str(),
+                      "MyMonster");
+        }
+
+        // 4. Odd header offset (1) with two identical child tables in
+        // testarrayoftables previously corrupted vt1_size/vt2_size and caused
+        // a heap-buffer-overflow read in EndTable vtable deduplication memcmp.
+        {
+          std::vector<uint8_t> sbuf(bfbs_bytes.begin(), bfbs_bytes.end());
+          TEST_ASSERT(
+              PatchFieldOffset(sbuf, "MyGame.Example.Monster", "friendly", 1));
+          const auto* s = reflection::GetSchema(sbuf.data());
+          const auto* rt = s->root_table();
+          std::vector<uint8_t> buf(2560, 0);
+          const size_t vt_elem = 8;
+          const size_t vt_root = 1032;
+          const size_t p_root = 2064;
+          const size_t p_vec = 2128;
+          const size_t p_e1 = 2160;
+          const size_t p_e2 = 2224;
+          const size_t p_str = 2288;
+          flatbuffers::WriteScalar<uoffset_t>(buf.data(),
+                                              static_cast<uoffset_t>(p_root));
+          flatbuffers::WriteScalar<voffset_t>(buf.data() + vt_elem, 0x0400);
+          flatbuffers::WriteScalar<voffset_t>(buf.data() + vt_elem + 4, 16);
+          flatbuffers::WriteScalar<voffset_t>(buf.data() + vt_elem + 8, 8);
+          flatbuffers::WriteScalar<voffset_t>(buf.data() + vt_elem + 10, 12);
+          flatbuffers::WriteScalar<voffset_t>(buf.data() + vt_root, 0x0400);
+          flatbuffers::WriteScalar<voffset_t>(buf.data() + vt_root + 10, 8);
+          flatbuffers::WriteScalar<voffset_t>(buf.data() + vt_root + 26, 12);
+          flatbuffers::WriteScalar<uoffset_t>(buf.data() + p_str, 1);
+          buf[p_str + 4] = 'M';
+          flatbuffers::WriteScalar<soffset_t>(
+              buf.data() + p_root, static_cast<soffset_t>(p_root - vt_root));
+          flatbuffers::WriteScalar<uoffset_t>(
+              buf.data() + p_root + 8,
+              static_cast<uoffset_t>(p_str - (p_root + 8)));
+          flatbuffers::WriteScalar<uoffset_t>(
+              buf.data() + p_root + 12,
+              static_cast<uoffset_t>(p_vec - (p_root + 12)));
+          flatbuffers::WriteScalar<uoffset_t>(buf.data() + p_vec, 2);
+          flatbuffers::WriteScalar<uoffset_t>(
+              buf.data() + p_vec + 4,
+              static_cast<uoffset_t>(p_e1 - (p_vec + 4)));
+          flatbuffers::WriteScalar<uoffset_t>(
+              buf.data() + p_vec + 8,
+              static_cast<uoffset_t>(p_e2 - (p_vec + 8)));
+          const size_t elems[2] = {p_e1, p_e2};
+          for (size_t pe : elems) {
+            flatbuffers::WriteScalar<soffset_t>(
+                buf.data() + pe, static_cast<soffset_t>(pe - vt_elem));
+            flatbuffers::WriteScalar<int16_t>(buf.data() + pe + 8, 80);
+            flatbuffers::WriteScalar<uoffset_t>(
+                buf.data() + pe + 12,
+                static_cast<uoffset_t>(p_str - (pe + 12)));
+          }
+          TEST_EQ(flatbuffers::Verify(*s, *rt, buf.data(), buf.size()), false);
+          flatbuffers::FlatBufferBuilder fbb;
+          const auto copied = flatbuffers::CopyTable(
+              fbb, *s, *rt, *flatbuffers::GetAnyRoot(buf.data()), true);
+          fbb.Finish(copied, MonsterIdentifier());
+          AssertValidEmptyTable(fbb.GetBufferPointer(), fbb.GetSize());
+        }
+
+        // 5. Max uint16_t overflow offset (0xFFFE) previously wrapped
+        // max_voffset_ + 2 to 0 in EndTable and wrote out of bounds.
+        {
+          std::vector<uint8_t> sbuf(bfbs_bytes.begin(), bfbs_bytes.end());
+          TEST_ASSERT(PatchFieldOffset(sbuf, "MyGame.Example.Monster",
+                                       "friendly", 0xFFFE));
+          const auto* s = reflection::GetSchema(sbuf.data());
+          const auto* rt = s->root_table();
+          std::vector<uint8_t> buf(65600, 0);
+          const size_t vt = 4;
+          const size_t tab = 65544;
+          flatbuffers::WriteScalar<uoffset_t>(buf.data(),
+                                              static_cast<uoffset_t>(tab));
+          flatbuffers::WriteScalar<voffset_t>(buf.data() + vt, 0xFFFF);
+          flatbuffers::WriteScalar<voffset_t>(buf.data() + vt + 2, 16);
+          flatbuffers::WriteScalar<voffset_t>(buf.data() + vt + 0xFFFE, 4);
+          flatbuffers::WriteScalar<soffset_t>(buf.data() + tab,
+                                              static_cast<soffset_t>(tab - vt));
+          buf[tab + 4] = 1;
+          flatbuffers::FlatBufferBuilder fbb;
+          const auto copied = flatbuffers::CopyTable(
+              fbb, *s, *rt, *flatbuffers::GetAnyRoot(buf.data()), false);
+          fbb.Finish(copied, MonsterIdentifier());
+          AssertValidEmptyTable(fbb.GetBufferPointer(), fbb.GetSize());
+        }
+
+        // 6. Union and Vector<Union> fields at offset 4 place their implicit
+        // companion type field at offset 2 (vtable header table_object_size).
+        {
+          std::vector<uint8_t> sbuf(bfbs_bytes.begin(), bfbs_bytes.end());
+          TEST_ASSERT(
+              PatchFieldOffset(sbuf, "MyGame.Example.Monster", "test", 4));
+          const auto* s = reflection::GetSchema(sbuf.data());
+          const auto* rt = s->root_table();
+          TEST_EQ(flatbuffers::Verify(*s, *rt, valid_buf, valid_len), false);
+          flatbuffers::FlatBufferBuilder fbb;
+          const auto copied =
+              flatbuffers::CopyTable(fbb, *s, *rt, *root_tbl, false);
+          fbb.Finish(copied, MonsterIdentifier());
+          AssertValidEmptyTable(fbb.GetBufferPointer(), fbb.GetSize());
+        }
+        {
+          const auto uv_schema_buf =
+              BuildSyntheticSchema(1, FieldIndexToOffset(0), reflection::Vector,
+                                   reflection::Union, false, false);
+          const auto* uv_schema = reflection::GetSchema(uv_schema_buf.data());
+          TEST_EQ(flatbuffers::Verify(*uv_schema, *uv_schema->root_table(),
+                                      min_fbb.GetBufferPointer(),
+                                      min_fbb.GetSize()),
+                  false);
+        }
+
+        // 7. Table with > 32765 fields or missing fields vector must be
+        // rejected.
+        {
+          const auto too_many_buf = BuildSyntheticSchema(
+              32766, FieldIndexToOffset(0), reflection::Int, reflection::None,
+              false, false);
+          const auto* too_many_schema =
+              reflection::GetSchema(too_many_buf.data());
+          TEST_EQ(flatbuffers::Verify(
+                      *too_many_schema, *too_many_schema->root_table(),
+                      min_fbb.GetBufferPointer(), min_fbb.GetSize()),
+                  false);
+        }
+        {
+          const auto null_fields_buf = BuildSyntheticSchema(
+              0, 0, reflection::None, reflection::None, true, false);
+          const auto* null_fields_schema =
+              reflection::GetSchema(null_fields_buf.data());
+          TEST_EQ(flatbuffers::Verify(
+                      *null_fields_schema, *null_fields_schema->root_table(),
+                      min_fbb.GetBufferPointer(), min_fbb.GetSize()),
+                  false);
+        }
+      }
+    };
+
+    ReflectionTableFieldOffsetTests::ValidControlTest(bfbsfile, flatbuf,
+                                                      length);
+    ReflectionTableFieldOffsetTests::RejectInvalidTest(bfbsfile, flatbuf,
+                                                       length);
+  }
+
   // As an additional test, also set it on the name field.
   // Note: unlike the name change above, this just overwrites the offset,
   // rather than changing the string in-place.
