@@ -160,11 +160,44 @@ add_subdirectory(${FLATBUFFERS_SRC_DIR}
                  EXCLUDE_FROM_ALL)
 
 # Now simply link against flatbuffers as needed to your already declared target.
-# The flatbuffers target carry header search path automatically if CMake > 2.8.11.
-target_link_libraries(own_project_target PRIVATE flatbuffers)
+# The flatbuffers target carries header search paths automatically (and is also
+# available under the `flatbuffers::flatbuffers` alias).
+target_link_libraries(own_project_target PRIVATE flatbuffers::flatbuffers)
 ```
-When build your project the `flatbuffers` library will be compiled and linked
-to a target as part of your project.
+When building your project, the `flatbuffers` library will be compiled and linked
+to your target as part of your project. Its library type (static or shared)
+follows `BUILD_SHARED_LIBS`, or `FlatBuffers_SHARED_LIBS` if set.
+
+#### Using an installed FlatBuffers package
+If FlatBuffers is installed on your system (or via a package manager), consume
+it via `find_package`:
+```cmake
+find_package(FlatBuffers CONFIG REQUIRED)
+target_link_libraries(own_project_target PRIVATE flatbuffers::flatbuffers)
+```
+
+When building FlatBuffers for installation, `flatbuffers::flatbuffers` is built
+as a static or shared library according to `BUILD_SHARED_LIBS` (or
+`FlatBuffers_SHARED_LIBS`). To install both static and shared libraries into the
+same prefix, run two separate configure/build/install passes (one with
+`-DBUILD_SHARED_LIBS=OFF` and one with `-DBUILD_SHARED_LIBS=ON`); each pass
+installs its own targets file (`FlatBuffersStaticTargets.cmake` or
+`FlatBuffersSharedTargets.cmake`).
+
+At `find_package()` time, `flatbuffers-config.cmake` selects which library
+flavor to load using the following precedence order:
+
+1. An explicit component: `find_package(FlatBuffers CONFIG REQUIRED COMPONENTS static)`
+   or `COMPONENTS shared` (or `OPTIONAL_COMPONENTS`).
+2. `FlatBuffers_SHARED_LIBS` (`ON` requires shared; `OFF` requires static).
+3. `BUILD_SHARED_LIBS` (prefers the matching flavor, falling back to whichever
+   flavor is installed).
+4. Whichever flavor is installed, preferring static if both are present.
+
+> **Windows / MSVC note:** FlatBuffers does not currently annotate symbols with
+> `__declspec(dllexport)`. If you build FlatBuffers inside a Windows superbuild
+> that sets `BUILD_SHARED_LIBS=ON` globally, pass `-DFlatBuffers_SHARED_LIBS=OFF`
+> to build `flatbuffers::flatbuffers` statically.
 
 #### Override default depth limit of nested objects
 To override [the depth limit of recursion](languages/cpp.md),
