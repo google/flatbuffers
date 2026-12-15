@@ -39,6 +39,8 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
     size_t max_size = FLATBUFFERS_MAX_BUFFER_SIZE;
     // Use assertions to check for errors.
     bool assert = false;
+    // Require each verified inline field to fit in the table's declared size.
+    bool check_object_size = false;
   };
 
   explicit VerifierTemplate(const uint8_t* const buf, const size_t buf_len,
@@ -107,11 +109,27 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
     return VerifyAlignment(f, align) && Verify(f, elem_len);
   }
 
+  // The base is a verified table, unlike a standalone struct in a union.
+  bool VerifyTableFieldStruct(const uint8_t* const base,
+                              const voffset_t elem_off,
+                              const size_t elem_len,
+                              const size_t align) const {
+    return (!opts_.check_object_size ||
+            VerifyInlineRange(base, elem_off, elem_len)) &&
+           VerifyFieldStruct(base, elem_off, elem_len, align);
+  }
+
   template <typename T>
   bool VerifyField(const uint8_t* const base, const voffset_t elem_off,
                    const size_t align) const {
-    const auto f = static_cast<size_t>(base - buf_) + elem_off;
-    return VerifyAlignment(f, align) && Verify(f, sizeof(T));
+    return VerifyFieldStruct(base, elem_off, sizeof(T), align);
+  }
+
+  template <typename T>
+  bool VerifyTableField(const uint8_t* const base,
+                        const voffset_t elem_off,
+                        const size_t align) const {
+    return VerifyTableFieldStruct(base, elem_off, sizeof(T), align);
   }
 
   // Verify a pointer (may be NULL) of a table type.
@@ -196,7 +214,10 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
                           sizeof(voffset_t))))
       return false;
     const auto vsize = ReadScalar<voffset_t>(buf_ + vtableo);
-    return Check((vsize & 1) == 0) && Verify(vtableo, vsize);
+    if (!Check((vsize & 1) == 0) || !Verify(vtableo, vsize)) return false;
+    if (!opts_.check_object_size) return true;
+    voffset_t object_size;
+    return ReadObjectSize(tableo, vtableo, &object_size);
   }
 
   template <typename T>
@@ -280,6 +301,16 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
     return VerifyOffset<OffsetT>(static_cast<size_t>(base - buf_) + start);
   }
 
+  // The base is a verified table, unlike a general relative-offset base.
+  template <typename OffsetT = uoffset_t>
+  size_t VerifyTableOffset(const uint8_t* const base,
+                           const voffset_t start) const {
+    if (opts_.check_object_size &&
+        !VerifyInlineRange(base, start, sizeof(OffsetT)))
+      return 0;
+    return VerifyOffset<OffsetT>(base, start);
+  }
+
   // Called at the start of a table to increase counters measuring data
   // structure depth and amount, and possibly bails out with false if limits set
   // by the constructor have been hit. Needs to be balanced with EndTable().
@@ -325,6 +356,31 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
   }
 
  private:
+  // Validate both fixed headers and the declared extent before using the
+  // size. No per-table stack: nested verification and early exits need no
+  // special cleanup.
+  bool ReadObjectSize(size_t table, size_t vtable, voffset_t* size) const {
+    const size_t header_size = 2 * sizeof(voffset_t);
+    if (!VerifyAlignment(vtable, sizeof(voffset_t)) ||
+        !Verify(vtable, header_size) ||
+        !Check(ReadScalar<voffset_t>(buf_ + vtable) >= header_size))
+      return false;
+    *size = ReadScalar<voffset_t>(buf_ + vtable + sizeof(voffset_t));
+    return Check(*size >= sizeof(soffset_t)) && Verify(table, *size);
+  }
+
+  FLATBUFFERS_SUPPRESS_UBSAN("unsigned-integer-overflow")
+  bool VerifyInlineRange(const uint8_t* base, voffset_t off,
+                         size_t width) const {
+    const auto table = static_cast<size_t>(base - buf_);
+    if (!Verify<soffset_t>(table)) return false;
+    const auto vt = table - static_cast<size_t>(ReadScalar<soffset_t>(base));
+    voffset_t size;
+    return ReadObjectSize(table, vt, &size) &&
+           Check(off >= sizeof(soffset_t) && off < size &&
+                 width <= static_cast<size_t>(size - off));
+  }
+
   const uint8_t* buf_;
   const size_t size_;
   const Options opts_;

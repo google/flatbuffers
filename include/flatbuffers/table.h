@@ -163,7 +163,7 @@ class Table {
     auto field_offset = GetOptionalFieldOffset(field);
     // Check the actual field.
     return !field_offset ||
-           verifier.template VerifyField<T>(data_, field_offset, align);
+           verifier.template VerifyTableField<T>(data_, field_offset, align);
   }
 
   // VerifyField for required fields.
@@ -172,7 +172,7 @@ class Table {
                            size_t align) const {
     auto field_offset = GetOptionalFieldOffset(field);
     return verifier.Check(field_offset != 0) &&
-           verifier.template VerifyField<T>(data_, field_offset, align);
+           verifier.template VerifyTableField<T>(data_, field_offset, align);
   }
 
   // Versions for offsets.
@@ -181,7 +181,7 @@ class Table {
                     voffset_t field) const {
     auto field_offset = GetOptionalFieldOffset(field);
     return !field_offset ||
-           verifier.template VerifyOffset<OffsetT>(data_, field_offset);
+           verifier.template VerifyTableOffset<OffsetT>(data_, field_offset);
   }
 
   template <typename OffsetT = uoffset_t, bool B = false>
@@ -189,7 +189,7 @@ class Table {
                             voffset_t field) const {
     auto field_offset = GetOptionalFieldOffset(field);
     return verifier.Check(field_offset != 0) &&
-           verifier.template VerifyOffset<OffsetT>(data_, field_offset);
+           verifier.template VerifyTableOffset<OffsetT>(data_, field_offset);
   }
 
   template <bool B>

@@ -54,6 +54,13 @@ void DefaultVectorsStringsTest_EmptyOnDefault_Const() {
 
   VerifyDefaultVectorsBuffer(builder);
 
+  SizeVerifier::Options strict_options;
+  strict_options.check_object_size = true;
+  SizeVerifier strict_verifier(builder.GetBufferPointer(), builder.GetSize(),
+                               strict_options);
+  TEST_ASSERT(DefaultVectorsStringsTest::VerifyTableWithDefaultVectorsBuffer(
+      strict_verifier));
+
   const auto* table = DefaultVectorsStringsTest::GetTableWithDefaultVectors(
       builder.GetBufferPointer());
   TEST_NOTNULL(table);
@@ -214,6 +221,13 @@ void DefaultVectorsStringsTest_WithValues() {
   builder.Finish(offset);
 
   VerifyDefaultVectorsBuffer(builder);
+
+  SizeVerifier::Options strict_options;
+  strict_options.check_object_size = true;
+  SizeVerifier strict_verifier(builder.GetBufferPointer(), builder.GetSize(),
+                               strict_options);
+  TEST_ASSERT(DefaultVectorsStringsTest::VerifyTableWithDefaultVectorsBuffer(
+      strict_verifier));
 
   const auto* table = DefaultVectorsStringsTest::GetTableWithDefaultVectors(
       builder.GetBufferPointer());

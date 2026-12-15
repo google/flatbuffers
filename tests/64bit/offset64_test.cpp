@@ -76,6 +76,9 @@ void Offset64Test() {
     Verifier verifier(builder.GetBufferPointer(), builder.GetSize(), options);
 
     TEST_EQ(VerifyRootTableBuffer(verifier), true);
+    options.check_object_size = true;
+    Verifier strict(builder.GetBufferPointer(), builder.GetSize(), options);
+    TEST_EQ(VerifyRootTableBuffer(strict), true);
   }
 
   {

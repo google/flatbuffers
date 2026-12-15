@@ -1,0 +1,6 @@
+namespace ObjectSizeVerifier;
+struct Wide { first:long; second:long; }
+union Payload { Wide }
+table Envelope { item:Payload; }
+root_type Envelope;
+file_identifier "WSIZ";
