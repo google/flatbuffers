@@ -91,6 +91,8 @@ public class JavaTest {
     assertThat(Monster.MonsterBufferHasIdentifier(bb)).isEqualTo(true);
 
     Monster monster = Monster.getRootAsMonster(bb);
+    assertThat(monster.getByteBuffer()).isSameInstanceAs(bb);
+    assertThat(monster.getPosition()).isEqualTo(bb.getInt(bb.position()) + bb.position());
 
     assertThat(monster.hp()).isEqualTo((short) 80);
     // default
@@ -113,6 +115,8 @@ public class JavaTest {
     assertThat(monster.testType()).isEqualTo((byte) Any.Monster);
     Monster monster2 = new Monster();
     assertThat(monster.test(monster2) != null).isTrue();
+    assertThat(monster2.getPosition()).isGreaterThan(0);
+    assertThat(monster2.getPosition()).isNotEqualTo(monster.getPosition());
     assertThat(monster2.name()).isEqualTo("Fred");
 
     assertThat(monster.inventoryLength()).isEqualTo(5);
@@ -163,6 +167,8 @@ public class JavaTest {
     TestBuffer(bb);
 
     Monster monster = Monster.getRootAsMonster(bb);
+    assertThat(monster.getByteBuffer()).isSameInstanceAs(bb);
+    assertThat(monster.getPosition()).isEqualTo(bb.getInt(bb.position()) + bb.position());
 
     assertThat(monster.testhashu32Fnv1()).isEqualTo((Integer.MAX_VALUE + 1L));
   }
