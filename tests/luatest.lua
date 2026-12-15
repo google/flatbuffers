@@ -372,7 +372,7 @@ local benchmarks =
     }, 
 }
 
-local result, err = xpcall(function()
+local result, status = xpcall(function()
     flatbuffers = assert(require("flatbuffers"))
     monster = assert(require("MyGame.Example.Monster"))  
     test = assert(require("MyGame.Example.Test"))
@@ -418,11 +418,11 @@ local result, err = xpcall(function()
             or 0)
         )
     
-    return 0
+    return testsFailed == 0 and 0 or 1
 end, debug.traceback)
 
 if not result then
-    print("Unable to run tests due to test framework error: ",err)
+    print("Unable to run tests due to test framework error: ",status)
 end
 
-os.exit(result and 0 or -1)
+os.exit(result and status or 1)

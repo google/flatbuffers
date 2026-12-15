@@ -1,0 +1,31 @@
+name: Lua CI
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - '*'
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+  schedule:
+    - cron: '45 4 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  build-lua:
+    name: Build Lua
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Install Lua 5.4
+        run: sudo apt-get update && sudo apt-get install -y lua5.4
+      - name: Test Lua
+        working-directory: tests
+        run: lua5.4 luatest.lua
