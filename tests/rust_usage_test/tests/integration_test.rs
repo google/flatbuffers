@@ -879,6 +879,29 @@ mod roundtrip_generated_code {
         assert_eq!(rust_vec_iter_rev_collect[0], "baz");
         assert_eq!(rust_vec_iter_rev_collect[1], "foobar");
     }
+
+    #[test]
+    fn vector_iterator_skips_from_both_ends() {
+        let mut builder = flatbuffers::FlatBufferBuilder::new();
+        let offset = builder.create_vector(&[10u32, 20, 30, 40, 50]);
+        builder.finish(offset, None);
+        let vector =
+            flatbuffers::root::<flatbuffers::Vector<'_, u32>>(builder.finished_data()).unwrap();
+
+        let mut iter = vector.iter();
+        assert_eq!(iter.nth(1), Some(20));
+        assert_eq!(iter.nth_back(1), Some(40));
+        assert_eq!(iter.size_hint(), (1, Some(1)));
+        assert_eq!(iter.clone().next(), Some(30));
+
+        let mut reverse = iter.clone();
+        assert_eq!(reverse.nth_back(usize::MAX), None);
+        assert_eq!(reverse.next(), None);
+        assert_eq!(iter.nth(usize::MAX), None);
+        assert_eq!(iter.len(), 0);
+        assert_eq!(iter.next_back(), None);
+    }
+
     #[test]
     fn vector_of_ubyte_store() {
         let mut b = flatbuffers::FlatBufferBuilder::new();

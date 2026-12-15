@@ -225,6 +225,15 @@ impl<'a, T: 'a> VectorIter<'a, T> {
     }
 }
 
+impl<'a, T: Follow<'a>> VectorIter<'a, T> {
+    #[inline]
+    fn follow_index(&self, index: usize) -> T::Inner {
+        // Safety: both callers select an element in the contiguous range
+        // guaranteed by the constructor, relative to the current front.
+        unsafe { T::follow(self.buf, self.loc + size_of::<T>() * index) }
+    }
+}
+
 impl<'a, T: Follow<'a> + 'a> Clone for VectorIter<'a, T> {
     #[inline]
     fn clone(&self) -> Self {
@@ -248,10 +257,7 @@ impl<'a, T: Follow<'a> + 'a> Iterator for VectorIter<'a, T> {
         if self.remaining == 0 {
             None
         } else {
-            // Safety:
-            // VectorIter can only be created from a contiguous sequence of `items_num`
-            // And remaining is initialized to `items_num`
-            let result = unsafe { T::follow(self.buf, self.loc) };
+            let result = self.follow_index(0);
             self.loc += sz;
             self.remaining -= 1;
             Some(result)
@@ -263,12 +269,9 @@ impl<'a, T: Follow<'a> + 'a> Iterator for VectorIter<'a, T> {
         let sz = size_of::<T>();
         debug_assert!(sz > 0);
 
-        self.remaining = self.remaining.saturating_sub(n);
-
-        // Note that this might overflow, but that is okay because
-        // in that case self.remaining will have been set to zero.
-        self.loc = self.loc.wrapping_add(sz * n);
-
+        let skipped = n.min(self.remaining);
+        self.loc += skipped * sz;
+        self.remaining -= skipped;
         self.next()
     }
 
@@ -288,10 +291,7 @@ impl<'a, T: Follow<'a> + 'a> DoubleEndedIterator for VectorIter<'a, T> {
             None
         } else {
             self.remaining -= 1;
-            // Safety:
-            // VectorIter can only be created from a contiguous sequence of `items_num`
-            // And remaining is initialized to `items_num`
-            Some(unsafe { T::follow(self.buf, self.loc + sz * self.remaining) })
+            Some(self.follow_index(self.remaining))
         }
     }
 
