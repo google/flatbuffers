@@ -41,4 +41,41 @@ table SmallStructs {
   odd_structs: [OddSmallStruct];
 }
 
+struct ForceAlign16Control (force_align: 16) {
+  a: int8;
+}
+
+struct ForceAlign32Trailing16 (force_align: 32) {
+  a: uint64;
+  b: uint64;
+}
+
+struct ForceAlign32Trailing24 (force_align: 32) {
+  k: int8;
+  id: uint32;
+}
+
+struct ForceAlign32Trailing31 (force_align: 32) {
+  x: int8;
+}
+
+struct ForceAlign32Array16 (force_align: 32) {
+  a: [uint8:16];
+}
+
+struct ForceAlign32InterField {
+  prefix: int8;
+  inner: ForceAlign32Trailing31;
+}
+
+table ForceAlign32Holder {
+  ctrl: ForceAlign16Control;
+  t16: ForceAlign32Trailing16;
+  t24: ForceAlign32Trailing24;
+  t31: ForceAlign32Trailing31;
+  arr16: ForceAlign32Array16;
+  inter: ForceAlign32InterField;
+  vec24: [ForceAlign32Trailing24];
+}
+
 root_type SmallStructs;
