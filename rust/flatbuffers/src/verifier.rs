@@ -308,7 +308,10 @@ impl<'opts, 'buf> Verifier<'opts, 'buf> {
         if end > self.buffer.len() {
             return InvalidFlatbuffer::new_range_oob(pos, end);
         }
-        self.apparent_size += size;
+        self.apparent_size = self
+            .apparent_size
+            .checked_add(size)
+            .ok_or(InvalidFlatbuffer::ApparentSizeTooLarge)?;
         if self.apparent_size > self.opts.max_apparent_size {
             return Err(InvalidFlatbuffer::ApparentSizeTooLarge);
         }
@@ -627,3 +630,36 @@ impl_verifiable_for!(f32);
 impl_verifiable_for!(u64);
 impl_verifiable_for!(i64);
 impl_verifiable_for!(f64);
+
+#[cfg(test)]
+mod tests {
+    use super::{InvalidFlatbuffer, Verifier, VerifierOptions};
+
+    #[test]
+    fn apparent_size_budget_counts_verified_bytes() {
+        let options = VerifierOptions {
+            max_apparent_size: 4,
+            ..VerifierOptions::default()
+        };
+        let mut verifier = Verifier::new(&options, &[0; 4]);
+        assert_eq!(verifier.range_in_buffer(0, 4), Ok(()));
+        assert_eq!(
+            verifier.range_in_buffer(0, 1),
+            Err(InvalidFlatbuffer::ApparentSizeTooLarge)
+        );
+    }
+
+    #[test]
+    fn apparent_size_budget_error_when_counter_cannot_represent_total() {
+        let options = VerifierOptions {
+            max_apparent_size: usize::MAX,
+            ..VerifierOptions::default()
+        };
+        let mut verifier = Verifier::new(&options, &[0]);
+        verifier.apparent_size = usize::MAX;
+        assert_eq!(
+            verifier.range_in_buffer(0, 1),
+            Err(InvalidFlatbuffer::ApparentSizeTooLarge)
+        );
+    }
+}
