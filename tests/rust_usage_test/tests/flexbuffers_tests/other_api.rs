@@ -204,3 +204,99 @@ fn build_map_panic_on_internal_null() {
     m.push("foo\0", 5u8);
     m.end_map();
 }
+
+#[cfg(target_endian = "little")]
+#[allow(deprecated)]
+mod typed_slices {
+    use flexbuffers::*;
+
+    #[repr(align(2))]
+    struct Aligned<const N: usize>([u8; N]);
+
+    const UINT16_VECTOR: u8 = (FlexBufferType::VectorUInt as u8) << 2 | BitWidth::W16 as u8;
+
+    #[test]
+    fn fixed_vector_borrows_aligned_input() {
+        let kind = (FlexBufferType::VectorUInt2 as u8) << 2 | BitWidth::W16 as u8;
+        let input = Aligned([0, 1, 1, 2, 4, kind, 1]);
+        let reader = Reader::get_root(&input.0[..]).unwrap();
+        let values = reader.get_slice::<u16>().unwrap();
+        assert_eq!(values, &[256, 513]);
+        assert_eq!(values.as_ptr().cast::<u8>(), input.0.as_ptr());
+
+        let mut shifted = Aligned([0; 8]);
+        shifted.0[1..].copy_from_slice(&input.0);
+        let reader = Reader::get_root(&shifted.0[1..]).unwrap();
+        assert_eq!(reader.get_slice::<u16>(), Err(ReaderError::AlignmentError));
+    }
+
+    #[test]
+    fn variable_vector_borrows_after_the_length_slot() {
+        let input = Aligned([1, 0, 0, 1, 2, UINT16_VECTOR, 1]);
+        let reader = Reader::get_root(&input.0[..]).unwrap();
+        assert_eq!(reader.length(), 1);
+        let values = reader.get_slice::<u16>().unwrap();
+        assert_eq!(values, &[256]);
+        assert_eq!(values.as_ptr().cast::<u8>(), input.0[2..].as_ptr());
+    }
+
+    #[cfg(target_pointer_width = "32")]
+    #[test]
+    fn vector_length_cannot_truncate_to_zero() {
+        let kind = (FlexBufferType::VectorUInt as u8) << 2 | BitWidth::W64 as u8;
+        let mut input = (1u64 << 32).to_le_bytes().to_vec();
+        input.extend_from_slice(&[0, kind, 1]);
+        let reader = Reader::get_root(&input[..]).unwrap();
+        assert_eq!(reader.length(), 0);
+        assert_eq!(reader.get_slice::<u64>(), Err(ReaderError::ReadUsizeOverflowed));
+    }
+
+    #[test]
+    fn empty_vector_needs_no_alignment() {
+        // Start the two-byte length slot at an odd address.
+        let input = Aligned([0, 0, 0, 0, UINT16_VECTOR, 1]);
+        let reader = Reader::get_root(&input.0[1..]).unwrap();
+        assert_eq!(reader.get_slice::<u16>().unwrap(), &[] as &[u16]);
+    }
+
+    #[test]
+    fn missing_length_is_not_an_empty_vector() {
+        let input = [0, UINT16_VECTOR, 1];
+        let reader = Reader::get_root(&input[..]).unwrap();
+        assert_eq!(reader.length(), 0);
+        assert_eq!(reader.get_slice::<u16>(), Err(ReaderError::FlexbufferOutOfBounds));
+    }
+
+    #[test]
+    fn vector_length_must_fit_in_bytes() {
+        let kind = (FlexBufferType::VectorUInt as u8) << 2 | BitWidth::W64 as u8;
+        let mut input = u64::MAX.to_le_bytes().to_vec();
+        input.extend_from_slice(&[0, kind, 1]);
+        let reader = Reader::get_root(&input[..]).unwrap();
+        assert_eq!(reader.get_slice::<u64>(), Err(ReaderError::ReadUsizeOverflowed));
+    }
+
+    #[test]
+    fn truncated_vector_returns_bounds_error() {
+        let input = [3, 0, 0, UINT16_VECTOR, 1];
+        let reader = Reader::get_root(&input[..]).unwrap();
+        assert_eq!(reader.get_slice::<u16>(), Err(ReaderError::FlexbufferOutOfBounds));
+    }
+}
+
+#[test]
+fn nested_map_sort_keeps_values_with_their_keys() {
+    let mut builder = Builder::default();
+    {
+        let mut outer = builder.start_map();
+        outer.push("z", 9u8);
+        let mut inner = outer.start_map("a");
+        inner.push("z", 3u8);
+        inner.push("a", 1u8);
+    }
+    let outer = Reader::get_root(builder.view()).unwrap().get_map().unwrap();
+    let inner = outer.index("a").unwrap().get_map().unwrap();
+    assert_eq!(inner.index("a").unwrap().get_u64().unwrap(), 1);
+    assert_eq!(inner.index("z").unwrap().get_u64().unwrap(), 3);
+    assert_eq!(outer.index("z").unwrap().get_u64().unwrap(), 9);
+}

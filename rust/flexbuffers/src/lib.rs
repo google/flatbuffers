@@ -28,7 +28,7 @@
 //             Serializable structs are Pushable
 //             Serde with maps - field names and type names.
 
-// Until flat/flexbuffers is on Rust v1.42, we cannot use the previously unstable matches! macro.
+#![forbid(unsafe_code)]
 #![allow(unknown_lints)]
 #![allow(clippy::match_like_matches_macro)]
 

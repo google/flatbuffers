@@ -15,6 +15,7 @@
 use crate::bitwidth::BitWidth;
 use crate::flexbuffer_type::FlexBufferType;
 use crate::{Blob, Buffer};
+use byteorder::{ByteOrder, LittleEndian};
 use std::convert::{TryFrom, TryInto};
 use std::fmt;
 use std::ops::Rem;
@@ -102,7 +103,7 @@ impl std::error::Error for Error {
     }
 }
 
-pub trait ReadLE: crate::private::Sealed + std::marker::Sized {
+pub trait ReadLE: crate::private::Sealed + bytemuck::AnyBitPattern {
     const VECTOR_TYPE: FlexBufferType;
     const WIDTH: BitWidth;
 }
@@ -255,14 +256,24 @@ impl<B: Buffer> Reader<B> {
     /// Returns the length of the Flexbuffer. If the type has no length, or if an error occurs,
     /// 0 is returned.
     pub fn length(&self) -> usize {
-        if let Some(len) = self.fxb_type.fixed_length_vector_length() {
-            len
-        } else if self.fxb_type.has_length_slot() && self.address >= self.width.n_bytes() {
-            read_usize(&self.buffer, self.address - self.width.n_bytes(), self.width)
-        } else {
-            0
-        }
+        self.checked_length().unwrap_or_default()
     }
+
+    // Preserve the distinction between an empty vector and an invalid length slot
+    // for readers that can return errors.
+    fn checked_length(&self) -> Result<usize, Error> {
+        if let Some(len) = self.fxb_type.fixed_length_vector_length() {
+            return Ok(len);
+        }
+        if !self.fxb_type.has_length_slot() {
+            return Ok(0);
+        }
+        let width = self.width.n_bytes();
+        let start = safe_sub(self.address, width)?;
+        let slot = self.buffer.get(start..self.address).ok_or(Error::FlexbufferOutOfBounds)?;
+        usize::try_from(LittleEndian::read_uint(slot, width)).map_err(|_| Error::ReadUsizeOverflowed)
+    }
+
     /// Returns true if the flexbuffer is aligned to 8 bytes. This guarantees, for valid
     /// flexbuffers, that the data is correctly aligned in memory and slices can be read directly
     /// e.g. with `get_f64s` or `get_i16s`.
@@ -290,13 +301,10 @@ impl<B: Buffer> Reader<B> {
     }
 
     /// Directly reads a slice of type `T` where `T` is one of `u8,u16,u32,u64,i8,i16,i32,i64,f32,f64`.
-    /// Returns Err if the type, bitwidth, or memory alignment does not match. Since the bitwidth is
-    /// dynamic, its better to use a VectorReader unless you know your data and performance is critical.
+    /// Returns an error for invalid lengths, out-of-bounds data, or a type, width or alignment
+    /// mismatch. Prefer a VectorReader unless the element width is known in advance.
     #[cfg(target_endian = "little")]
-    #[deprecated(
-        since = "0.3.0",
-        note = "This function is unsafe - if this functionality is needed use `Reader::buffer::align_to`"
-    )]
+    #[deprecated(since = "0.3.0", note = "Use `Reader::get_vector` for width-independent access")]
     pub fn get_slice<T: ReadLE>(&self) -> Result<&[T], Error> {
         if self.flexbuffer_type().typed_vector_type() != T::VECTOR_TYPE.typed_vector_type() {
             self.expect_type(T::VECTOR_TYPE)?;
@@ -304,19 +312,21 @@ impl<B: Buffer> Reader<B> {
         if self.bitwidth().n_bytes() != std::mem::size_of::<T>() {
             self.expect_bw(T::WIDTH)?;
         }
-        let end = self.address + self.length() * std::mem::size_of::<T>();
-        let slice: &[u8] =
-            self.buffer.get(self.address..end).ok_or(Error::FlexbufferOutOfBounds)?;
+        let byte_len = self
+            .checked_length()?
+            .checked_mul(std::mem::size_of::<T>())
+            .ok_or(Error::ReadUsizeOverflowed)?;
+        let bytes = self
+            .buffer
+            .get(self.address..)
+            .and_then(|tail| tail.get(..byte_len))
+            .ok_or(Error::FlexbufferOutOfBounds)?;
 
-        // `align_to` is required because the point of this function is to directly hand back a
-        // slice of scalars. This can fail because Rust's default allocator is not 16byte aligned
-        // (though in practice this only happens for small buffers).
-        let (pre, mid, suf) = unsafe { slice.align_to::<T>() };
-        if pre.is_empty() && suf.is_empty() {
-            Ok(mid)
-        } else {
-            Err(Error::AlignmentError)
+        // Empty vectors have no alignment requirement, even at an unaligned address.
+        if bytes.is_empty() {
+            return Ok(&[]);
         }
+        bytemuck::try_cast_slice(bytes).map_err(|_| Error::AlignmentError)
     }
 
     /// Returns the value of the reader if it is a boolean.
