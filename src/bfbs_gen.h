@@ -66,8 +66,18 @@ static void ForAllDocumentation(
 // Maps the field index into object->fields() to the field's ID (the ith element
 // in the return vector).
 static std::vector<uint32_t> FieldIdToIndex(const reflection::Object* object) {
-  std::vector<uint32_t> field_index_by_id;
-  field_index_by_id.resize(object->fields()->size());
+  // Field IDs come from the (possibly untrusted) binary schema and are not
+  // guaranteed to be dense or smaller than the number of fields, so size
+  // the map by the largest ID present instead of the field count. Entries
+  // with no field keep the UINT32_MAX sentinel and must be skipped by
+  // callers.
+  uint32_t max_id = 0;
+  for (uint32_t i = 0; i < object->fields()->size(); ++i) {
+    max_id = (std::max)(max_id,
+                        static_cast<uint32_t>(object->fields()->Get(i)->id()));
+  }
+  std::vector<uint32_t> field_index_by_id(
+      object->fields()->size() ? max_id + 1 : 0, UINT32_MAX);
 
   // Create the mapping of field ID to the index into the vector.
   for (uint32_t i = 0; i < object->fields()->size(); ++i) {
@@ -188,8 +198,9 @@ class BaseBfbsGenerator : public CodeGenerator {
                     std::function<void(const reflection::Field*)> func) const {
     const std::vector<uint32_t> field_to_id_map = FieldIdToIndex(object);
     for (size_t i = 0; i < field_to_id_map.size(); ++i) {
-      func(object->fields()->Get(
-          field_to_id_map[reverse ? field_to_id_map.size() - (i + 1) : i]));
+      const uint32_t index =
+          field_to_id_map[reverse ? field_to_id_map.size() - (i + 1) : i];
+      if (index != UINT32_MAX) func(object->fields()->Get(index));
     }
   }
 
