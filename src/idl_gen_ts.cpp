@@ -20,6 +20,7 @@
 #include <cassert>
 #include <cmath>
 #include <iostream>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -102,6 +103,19 @@ struct SupportsObjectAPI<StructDef> : std::true_type {};
 }  // namespace
 
 namespace ts {
+// Entry point exports accumulated across schemas in one flatc run, since
+// each schema gets a fresh Parser and TsGenerator.
+struct EntryPoint {
+  std::string filepath;
+  std::string symbolic_name;
+  std::vector<std::string> components;
+  std::vector<std::string> type_exports;
+  std::vector<std::string> child_exports;
+  std::set<std::string> seen_exports;
+};
+
+typedef std::map<std::string, EntryPoint> EntryPoints;
+
 // Iterate through all definitions we haven't generate code for (enums, structs,
 // and tables) and output them to a single file.
 class TsGenerator : public BaseGenerator {
@@ -109,10 +123,11 @@ class TsGenerator : public BaseGenerator {
   typedef std::map<std::string, ImportDefinition> import_set;
 
   TsGenerator(const Parser& parser, const std::string& path,
-              const std::string& file_name)
+              const std::string& file_name, EntryPoints& entry_points)
       : BaseGenerator(parser, path, file_name, "", "_", "ts"),
         namer_(WithFlagOptions(TypeScriptDefaultConfig(), parser.opts, path),
                TypescriptKeywords()),
+        entry_points_(entry_points),
         null_keyword_(parser_.opts.ts_undefined_for_optionals ? "undefined"
                                                               : "null") {}
 
@@ -217,6 +232,8 @@ class TsGenerator : public BaseGenerator {
 
   std::map<std::string, NsDefinition> ns_defs_;
 
+  EntryPoints& entry_points_;
+
   std::string null_keyword_;
 
   // Generate code for all enums.
@@ -251,10 +268,19 @@ class TsGenerator : public BaseGenerator {
     }
   }
 
+  static bool IsParentNamespace(const std::vector<std::string>& parent,
+                                const std::vector<std::string>& child) {
+    return child.size() == parent.size() + 1 &&
+           std::equal(parent.begin(), parent.end(), child.begin());
+  }
+
+  static void AddExport(EntryPoint& entry, std::vector<std::string>& exports,
+                        const std::string& line) {
+    if (entry.seen_exports.insert(line).second) exports.push_back(line);
+  }
+
   // Generate code for a single entry point module.
   void generateEntry() {
-    std::string code;
-
     // add root namespace def if not already existing from defs tracking
     std::string root;
     if (ns_defs_.count(root) == 0) {
@@ -266,61 +292,90 @@ class TsGenerator : public BaseGenerator {
       ns_defs_[nsDef.path] = nsDef;
     }
 
+    std::set<std::string> touched;
     for (const auto& it : ns_defs_) {
-      code = "// " + std::string(FlatBuffersGeneratedWarning()) + "\n\n" +
-             "/* eslint-disable @typescript-eslint/no-unused-vars, "
-             "@typescript-eslint/no-explicit-any, "
-             "@typescript-eslint/no-non-null-assertion */\n\n";
+      std::string key = it.second.filepath;
+      for (const auto& component : it.second.ns->components) {
+        key += "\n" + component;
+      }
+      auto& entry = entry_points_[key];
+      if (entry.filepath.empty()) {
+        entry.filepath = it.second.filepath;
+        entry.symbolic_name = it.second.symbolic_name;
+        entry.components = it.second.ns->components;
+      }
+      touched.insert(key);
 
-      // export all definitions in ns entry point module
-      int export_counter = 0;
       for (const auto& def : it.second.definitions) {
         std::vector<std::string> rel_components;
-        // build path for root level vs child level
         if (it.second.ns->components.size() > 0) {
           rel_components.push_back(it.second.ns->components.back());
         }
-        auto base_file_name =
-            namer_.File(*(def.second), SkipFile::SuffixAndExtension);
         auto base_name_rel = std::string("./");
         base_name_rel +=
             namer_.Directories(rel_components, SkipDir::OutputPath);
-        base_name_rel += base_file_name;
+        base_name_rel +=
+            namer_.File(*(def.second), SkipFile::SuffixAndExtension);
         auto type_name = def.first;
         auto fully_qualified_type_name =
             it.second.ns->GetFullyQualifiedName(type_name);
         auto is_struct = parser_.structs_.Lookup(fully_qualified_type_name);
-        code += "export { " + type_name;
+        std::string line = "export { " + type_name;
         if (parser_.opts.generate_object_based_api && is_struct) {
-          code += ", " + type_name + parser_.opts.object_suffix;
+          line += ", " + type_name + parser_.opts.object_suffix;
         }
-        code += " } from '";
-        std::string import_extension =
-            parser_.opts.ts_no_import_ext ? "" : ".js";
-        code += base_name_rel + import_extension + "';\n";
-        export_counter++;
+        line += " } from '" + base_name_rel +
+                (parser_.opts.ts_no_import_ext ? "" : ".js") + "';\n";
+        AddExport(entry, entry.type_exports, line);
       }
+    }
 
-      // re-export child namespace(s) in parent
-      const auto child_ns_level = it.second.ns->components.size() + 1;
-      for (const auto& it2 : ns_defs_) {
-        if (it2.second.ns->components.size() != child_ns_level) continue;
-        code += "export * as " + it2.second.symbolic_name + " from './";
-        int count = it2.second.ns->components.size() > 1 ? 2 : 1;
+    for (const auto& it : entry_points_) {
+      if (it.second.components.empty()) continue;
+      for (const auto& ns : ns_defs_) {
+        if (IsParentNamespace(it.second.components,
+                              ns.second.ns->components)) {
+          touched.insert(it.first);
+          break;
+        }
+      }
+    }
+
+    for (const auto& key : touched) {
+      auto& entry = entry_points_[key];
+      for (const auto& child : entry_points_) {
+        if (!IsParentNamespace(entry.components, child.second.components)) {
+          continue;
+        }
+        if (entry.components.empty()) {
+          bool in_schema = false;
+          for (const auto& ns : ns_defs_) {
+            in_schema |= ns.second.ns->components == child.second.components;
+          }
+          if (!in_schema) continue;
+        }
+        std::string line =
+            "export * as " + child.second.symbolic_name + " from './";
+        int count = child.second.components.size() > 1 ? 2 : 1;
         std::vector<std::string> rel_path;
-        std::copy(it2.second.ns->components.end() - count,
-                  it2.second.ns->components.end(),
+        std::copy(child.second.components.end() - count,
+                  child.second.components.end(),
                   std::back_inserter(rel_path));
-        code += namer_.Directories(
+        line += namer_.Directories(
                     rel_path, SkipDir::OutputPathAndTrailingPathSeparator) +
                 ".js';\n";
-        export_counter++;
+        AddExport(entry, entry.child_exports, line);
       }
 
-      if (export_counter > 0) {
-        parser_.opts.file_saver->SaveFile(it.second.filepath.c_str(), code,
-                                          false);
-      }
+      if (entry.type_exports.empty() && entry.child_exports.empty()) continue;
+      std::string code =
+          "// " + std::string(FlatBuffersGeneratedWarning()) + "\n\n" +
+          "/* eslint-disable @typescript-eslint/no-unused-vars, "
+          "@typescript-eslint/no-explicit-any, "
+          "@typescript-eslint/no-non-null-assertion */\n\n";
+      for (const auto& line : entry.type_exports) code += line;
+      for (const auto& line : entry.child_exports) code += line;
+      parser_.opts.file_saver->SaveFile(entry.filepath.c_str(), code, false);
     }
   }
 
@@ -2386,8 +2441,9 @@ class TsGenerator : public BaseGenerator {
 }  // namespace ts
 
 static bool GenerateTS(const Parser& parser, const std::string& path,
-                       const std::string& file_name) {
-  ts::TsGenerator generator(parser, path, file_name);
+                       const std::string& file_name,
+                       ts::EntryPoints& entry_points) {
+  ts::TsGenerator generator(parser, path, file_name, entry_points);
   return generator.generate();
 }
 
@@ -2395,7 +2451,8 @@ static std::string TSMakeRule(const Parser& parser, const std::string& path,
                               const std::string& file_name) {
   std::string filebase =
       flatbuffers::StripPath(flatbuffers::StripExtension(file_name));
-  ts::TsGenerator generator(parser, path, file_name);
+  ts::EntryPoints entry_points;
+  ts::TsGenerator generator(parser, path, file_name, entry_points);
   std::string make_rule =
       generator.GeneratedFileName(path, filebase, parser.opts) + ": ";
 
@@ -2412,7 +2469,7 @@ class TsCodeGenerator : public CodeGenerator {
  public:
   Status GenerateCode(const Parser& parser, const std::string& path,
                       const std::string& filename) override {
-    if (!GenerateTS(parser, path, filename)) {
+    if (!GenerateTS(parser, path, filename, entry_points_)) {
       return Status::ERROR;
     }
     return Status::OK;
@@ -2451,6 +2508,9 @@ class TsCodeGenerator : public CodeGenerator {
   IDLOptions::Language Language() const override { return IDLOptions::kTs; }
 
   std::string LanguageName() const override { return "TS"; }
+
+ private:
+  ts::EntryPoints entry_points_;
 };
 }  // namespace
 

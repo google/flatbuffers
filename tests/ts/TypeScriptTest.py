@@ -207,6 +207,22 @@ flatc(
 flatc(options=["--ts"], schema="../long_namespace.fbs")
 flatc(options=["--ts"], schema="../longer_namespace.fbs")
 
+flatc(
+    options=["--ts", "--gen-object-api"],
+    schema=[
+        "namespace_entrypoint_foo.fbs",
+        "namespace_entrypoint_bar.fbs",
+        "namespace_entrypoint_baz.fbs",
+    ],
+    prefix="namespace_entrypoint_test",
+)
+entrypoint = (
+    tests_path / "namespace_entrypoint_test" / "a" / "b.ts"
+).read_text()
+assert "export { Foo, FooT } from './b/foo.js';" in entrypoint
+assert "export { Bar, BarT } from './b/bar.js';" in entrypoint
+assert "export * as C from './b/c.js';" in entrypoint
+
 
 flatc(
     options=[

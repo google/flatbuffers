@@ -21,6 +21,7 @@
     "union_underlying_type_test.ts",
     "long-namespace/**/*.ts",
     "longer-namespace/**/*.ts",
+    "namespace_entrypoint_test/**/*.ts",
     "relative_imports/**/*.ts"
   ]
 }
