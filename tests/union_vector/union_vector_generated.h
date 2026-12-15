@@ -931,6 +931,7 @@ inline void *CharacterUnion::UnPack(const void *obj, enum Character type, const 
 
 inline ::flatbuffers::Offset<void> CharacterUnion::Pack(::flatbuffers::FlatBufferBuilder &_fbb, const ::flatbuffers::rehasher_function_t *_rehasher) const {
   (void)_rehasher;
+  if (!value) { return 0; }
   switch (type) {
     case Character_MuLan: {
       auto ptr = reinterpret_cast<const AttackerT *>(value);
@@ -1076,6 +1077,7 @@ inline void *GadgetUnion::UnPack(const void *obj, enum Gadget type, const ::flat
 
 inline ::flatbuffers::Offset<void> GadgetUnion::Pack(::flatbuffers::FlatBufferBuilder &_fbb, const ::flatbuffers::rehasher_function_t *_rehasher) const {
   (void)_rehasher;
+  if (!value) { return 0; }
   switch (type) {
     case Gadget_FallingTub: {
       auto ptr = reinterpret_cast<const FallingTub *>(value);
