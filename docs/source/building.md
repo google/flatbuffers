@@ -80,7 +80,8 @@ For Swift support, you also need Clang and [Swift SDK](https://download.swift.or
 
 ```sh
 curl -sL --fail https://github.com/bazelbuild/bazelisk/releases/download/v1.25.0/bazelisk-linux-amd64 -o bazelisk && chmod +x bazelisk
-sudo apt install -y clang
+sudo apt install -y clang  # Debian/Ubuntu
+sudo zypper install -y clang  # SLES/openSUSE
 SWIFT_VERSION="6.0.3"
 curl -L https://download.swift.org/swift-${SWIFT_VERSION}-release/debian12/swift-${SWIFT_VERSION}-RELEASE/swift-${SWIFT_VERSION}-RELEASE-debian12.tar.gz | tar xz
 CC=clang PATH=$PATH:$(pwd)/swift-${SWIFT_VERSION}-RELEASE-debian12/usr/bin bazel build //...
