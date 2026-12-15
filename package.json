@@ -1,6 +1,6 @@
 {
   "name": "flatbuffers",
-  "version": "25.12.19",
+  "version": "26.12.11",
   "description": "Memory Efficient Serialization Library",
   "files": [
     "js/**/*.js",

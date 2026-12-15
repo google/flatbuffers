@@ -8,9 +8,9 @@
 
 // Ensure the included flatbuffers.h is the same version as when this file was
 // generated, otherwise it may not be compatible.
-static_assert(FLATBUFFERS_VERSION_MAJOR == 25 &&
+static_assert(FLATBUFFERS_VERSION_MAJOR == 26 &&
               FLATBUFFERS_VERSION_MINOR == 12 &&
-              FLATBUFFERS_VERSION_REVISION == 19,
+              FLATBUFFERS_VERSION_REVISION == 11,
              "Non-compatible flatbuffers version included");
 
 namespace NamespaceA {
@@ -104,7 +104,7 @@ struct UnionInNestedNSUnion {
     }
   }
 
-  static void *UnPack(const void *obj, UnionInNestedNS type, const ::flatbuffers::resolver_function_t *resolver);
+  static void *UnPack(const void *obj, enum UnionInNestedNS type, const ::flatbuffers::resolver_function_t *resolver);
   ::flatbuffers::Offset<void> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr) const;
 
   NamespaceA::NamespaceB::TableInNestedNST *AsTableInNestedNS() {
@@ -351,7 +351,7 @@ inline bool VerifyUnionInNestedNSVector(::flatbuffers::VerifierTemplate<B> &veri
   return true;
 }
 
-inline void *UnionInNestedNSUnion::UnPack(const void *obj, UnionInNestedNS type, const ::flatbuffers::resolver_function_t *resolver) {
+inline void *UnionInNestedNSUnion::UnPack(const void *obj, enum UnionInNestedNS type, const ::flatbuffers::resolver_function_t *resolver) {
   (void)resolver;
   switch (type) {
     case UnionInNestedNS_TableInNestedNS: {

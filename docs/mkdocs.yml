@@ -48,7 +48,7 @@ extra:
       link: https://github.com/google/flatbuffers
 
     - icon: fontawesome/brands/discord
-      link: https:///discord.gg/6qgKs3R
+      link: https://discord.gg/6qgKs3R
 
     - icon: fontawesome/brands/x-twitter
       link: https://twitter.com/dbaileychess
@@ -149,6 +149,7 @@ nav:
     - Swift: "languages/swift.md"
     - TypeScript: "languages/typescript.md"
   - Supported Configurations: "support.md"
+  - Versioning: "versioning.md"
   - White Paper: "white_paper.md"
   - Advanced:
     - FlatBuffers Internals: "internals.md"

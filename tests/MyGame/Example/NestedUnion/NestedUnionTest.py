@@ -5,6 +5,9 @@
 import flatbuffers
 from flatbuffers.compat import import_numpy
 from typing import Any
+from MyGame.Example.NestedUnion.Any import AnyCreator
+from MyGame.Example.NestedUnion.TestSimpleTableWithEnum import TestSimpleTableWithEnumT
+from MyGame.Example.NestedUnion.Vec3 import Vec3T
 from flatbuffers.table import Table
 from typing import Optional
 np = import_numpy()

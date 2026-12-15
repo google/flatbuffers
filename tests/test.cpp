@@ -1824,6 +1824,9 @@ int FlatBufferTests(const std::string& tests_data_path) {
   ValidSameNameDifferentNamespaceTest();
   ConformTest();
   ParseProtoBufAsciiTest();
+  ProtoForwardEnumTest();
+  ProtoForwardMessageTest();
+  ProtoSiblingScopeResolutionTest();
   TypeAliasesTest();
   EndianSwapTest();
   CreateSharedStringTest();

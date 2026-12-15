@@ -49,6 +49,15 @@ public class Table {
   }
 
   /**
+   * Get the position in the underlying ByteBuffer.
+   *
+   * @return Returns the Table's position in the underlying ByteBuffer.
+   */
+  public int getPosition() {
+    return bb_pos;
+  }
+
+  /**
    * Look up a field in the vtable.
    *
    * @param vtable_offset An `int` offset to the vtable in the Table's ByteBuffer.

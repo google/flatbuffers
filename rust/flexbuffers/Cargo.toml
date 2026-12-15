@@ -1,6 +1,6 @@
 [package]
 name = "flexbuffers"
-version = "25.12.19"
+version = "26.12.11"
 authors = ["Casper Neo <cneo@google.com>", "FlatBuffers Maintainers"]
 edition = "2018"
 license = "Apache-2.0"

@@ -16,8 +16,31 @@ namespace tests {
 
 using flatbuffers::FlatBufferBuilder64;
 using flatbuffers::Offset;
+using flatbuffers::SizeVerifier;
 using flatbuffers::String;
 using flatbuffers::Verifier;
+using flatbuffers::VerifierTemplate;
+
+namespace {
+
+void VerifyDefaultVectorsBuffer(const FlatBufferBuilder64& builder) {
+  Verifier verifier(builder.GetBufferPointer(), builder.GetSize());
+  TEST_ASSERT(
+      DefaultVectorsStringsTest::VerifyTableWithDefaultVectorsBuffer(verifier));
+
+  VerifierTemplate<false> no_size_verifier(builder.GetBufferPointer(),
+                                           builder.GetSize());
+  TEST_ASSERT(DefaultVectorsStringsTest::VerifyTableWithDefaultVectorsBuffer(
+      no_size_verifier));
+
+  SizeVerifier size_verifier(builder.GetBufferPointer(), builder.GetSize());
+  TEST_ASSERT(DefaultVectorsStringsTest::VerifyTableWithDefaultVectorsBuffer(
+      size_verifier));
+  TEST_ASSERT(size_verifier.GetComputedSize() > 0);
+  TEST_ASSERT(size_verifier.GetComputedSize() <= builder.GetSize());
+}
+
+}  // namespace
 
 void DefaultVectorsStringsTest_EmptyOnDefault_Const() {
   FlatBufferBuilder64 builder;
@@ -29,9 +52,7 @@ void DefaultVectorsStringsTest_EmptyOnDefault_Const() {
   auto offset = tbl_builder.Finish();
   builder.Finish(offset);
 
-  Verifier verifier(builder.GetBufferPointer(), builder.GetSize());
-  TEST_ASSERT(
-      DefaultVectorsStringsTest::VerifyTableWithDefaultVectorsBuffer(verifier));
+  VerifyDefaultVectorsBuffer(builder);
 
   const auto* table = DefaultVectorsStringsTest::GetTableWithDefaultVectors(
       builder.GetBufferPointer());
@@ -106,9 +127,7 @@ void DefaultVectorsStringsTest_EmptyOnDefault_Mutable() {
   auto offset = tbl_builder.Finish();
   builder.Finish(offset);
 
-  Verifier verifier(builder.GetBufferPointer(), builder.GetSize());
-  TEST_ASSERT(
-      DefaultVectorsStringsTest::VerifyTableWithDefaultVectorsBuffer(verifier));
+  VerifyDefaultVectorsBuffer(builder);
 
   auto* mutable_table =
       DefaultVectorsStringsTest::GetMutableTableWithDefaultVectors(
@@ -194,9 +213,7 @@ void DefaultVectorsStringsTest_WithValues() {
   auto offset = tbl_builder.Finish();
   builder.Finish(offset);
 
-  Verifier verifier(builder.GetBufferPointer(), builder.GetSize());
-  TEST_ASSERT(
-      DefaultVectorsStringsTest::VerifyTableWithDefaultVectorsBuffer(verifier));
+  VerifyDefaultVectorsBuffer(builder);
 
   const auto* table = DefaultVectorsStringsTest::GetTableWithDefaultVectors(
       builder.GetBufferPointer());
@@ -228,9 +245,7 @@ void DefaultVectorsStringsTest_BufferSize() {
   auto offset = tbl_builder.Finish();
   builder.Finish(offset);
 
-  Verifier verifier(builder.GetBufferPointer(), builder.GetSize());
-  TEST_ASSERT(
-      DefaultVectorsStringsTest::VerifyTableWithDefaultVectorsBuffer(verifier));
+  VerifyDefaultVectorsBuffer(builder);
 
   // The buffer should be small when only defaults are used.
   // This value can be adjusted if the schema changes.
