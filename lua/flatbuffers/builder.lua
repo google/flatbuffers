@@ -104,6 +104,7 @@ end
 function mt:WriteVtable()
     self:PrependSOffsetTRelative(0)
     local objectOffset = self:Offset()
+    local objectSize = objectOffset - self.objectEnd
 
     local exisitingVTable
     local i = #self.vtables
@@ -119,16 +120,16 @@ function mt:WriteVtable()
 
         local vt2Offset = self.vtables[i]
         local vt2Start = self.bytes.size - vt2Offset
-        local vt2lenstr = self.bytes:Slice(vt2Start, vt2Start+1)
-        local vt2Len = string_unpack(VOffsetT.packFmt, vt2lenstr, 1)
-
-        local metadata = VtableMetadataFields * 2
-        local vt2End = vt2Start + vt2Len
-        local vt2 = self.bytes:Slice(vt2Start+metadata,vt2End)
-
-        if vtableEqual(self.currentVTable, objectOffset, vt2) then
-            exisitingVTable = vt2Offset
-            break
+        local metadata = VtableMetadataFields * VOffsetT.bytewidth
+        local header = self.bytes:Slice(vt2Start, vt2Start + metadata)
+        local candidateSize = string_unpack(VOffsetT.packFmt, header, 1 + VOffsetT.bytewidth)
+        if candidateSize == objectSize then
+            local vt2Len = string_unpack(VOffsetT.packFmt, header, 1)
+            local vt2 = self.bytes:Slice(vt2Start + metadata, vt2Start + vt2Len)
+            if vtableEqual(self.currentVTable, objectOffset, vt2) then
+                exisitingVTable = vt2Offset
+                break
+            end
         end
 
         i = i - 1
@@ -147,7 +148,6 @@ function mt:WriteVtable()
             i = i - 1
         end
 
-        local objectSize = objectOffset - self.objectEnd
         self:PrependVOffsetT(objectSize)
 
         local vBytes = #self.currentVTable + VtableMetadataFields

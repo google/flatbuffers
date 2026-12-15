@@ -317,6 +317,41 @@ local function testAccessByteVectorAsString()
     end
 end
 
+local function testVtableObjectSizes()
+    -- Write ordinary records of the same type. Padding belongs to the object
+    -- whose construction consumed it; only identical layouts should share.
+    local b = flatbuffers.Builder(0)
+    local objects = {}
+    for i = 1, 4 do
+        local start = b:Offset()
+        b:StartObject(1)
+        b:PrependInt32Slot(0, i, 0)
+        local object = b:EndObject()
+        objects[i] = { offset = object, size = object - start }
+    end
+    local variedSize = false
+    for i = 2, #objects do
+        if objects[i].size ~= objects[1].size then
+            variedSize = true
+            break
+        end
+    end
+    assert(variedSize, "test requires objects with different sizes")
+    b:Finish(objects[#objects].offset)
+    local wire = b:Output()
+    local data = flatbuffers.binaryArray.New(wire)
+    local seen, reused = {}, false
+    for _, object in ipairs(objects) do
+        local pos = #wire - object.offset
+        local vt = pos - flatbuffers.N.SOffsetT:Unpack(data, pos)
+        assert(flatbuffers.N.VOffsetT:Unpack(data, vt + 2) == object.size,
+               "vtable size does not match the bytes written for this object")
+        if seen[vt] then reused = true end
+        seen[vt] = true
+    end
+    assert(reused, "identical layouts should still share a vtable")
+end
+
 local tests = 
 { 
     {   
@@ -343,6 +378,10 @@ local tests =
     {
         f = testAccessByteVectorAsString,
         d = "Access byte vector as string"
+    },
+    {
+        f = testVtableObjectSizes,
+        d = "Vtable reuse preserves each object's size"
     },
 }
 
