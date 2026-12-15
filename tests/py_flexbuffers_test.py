@@ -621,6 +621,7 @@ class DecoderTest(unittest.TestCase):
     self.assertEqual(root.AsString, '12345')
 
     self.assertFalse(root.MutateString('543210'))
+    self.assertEqual(root.AsString, '12345')
 
     self.assertTrue(root.MutateString('54321'))
     self.assertTrue(root.IsString)
@@ -631,6 +632,71 @@ class DecoderTest(unittest.TestCase):
     self.assertEqual(root.AsString, '543')
 
     self.assertFalse(root.MutateString('54321'))
+    self.assertEqual(root.AsString, '543')
+
+  def test_mutate_string_wrong_type(self):
+    for value in (
+        None,
+        True,
+        False,
+        123,
+        -123,
+        1.25,
+        b'12345',
+        [],
+        [1, 2],
+        {'a': 1},
+    ):
+      with self.subTest(value=value):
+        data = flexbuffers.Dumps(value)
+        before = bytes(data)
+        root = flexbuffers.GetRoot(data)
+        self.assertFalse(root.IsString)
+        self.assertFalse(root.MutateString('new'))
+        self.assertEqual(bytes(data), before)
+        self.assertEqual(flexbuffers.Loads(data), value)
+
+    fbb = flexbuffers.Builder()
+    fbb.Key('key')
+    data = fbb.Finish()
+    before = bytes(data)
+    root = flexbuffers.GetRoot(data)
+    self.assertTrue(root.IsKey)
+    self.assertEqual(root.AsString, 'key')
+    self.assertFalse(root.MutateString('new'))
+    self.assertEqual(bytes(data), before)
+    self.assertEqual(root.AsKey, 'key')
+
+    data = flexbuffers.Dumps({'name': 'first', 'payload': b'12345'})
+    before = bytes(data)
+    payload = flexbuffers.GetRoot(data).AsMap['payload']
+    self.assertFalse(payload.MutateString('new'))
+    self.assertEqual(bytes(data), before)
+    self.assertEqual(
+        flexbuffers.Loads(data), {'name': 'first', 'payload': b'12345'}
+    )
+
+  def test_mutate_string_utf8_and_empty(self):
+    for value, replacement in (
+        ('abc', '\u20ac'),
+        ('\u00e9toile', '\u00e9t\u00e9'),
+        ('abc', ''),
+        ('', ''),
+    ):
+      with self.subTest(value=value, replacement=replacement):
+        data = flexbuffers.Dumps(value)
+        root = flexbuffers.GetRoot(data)
+        self.assertTrue(root.MutateString(replacement))
+        self.assertTrue(root.IsString)
+        self.assertEqual(root.AsString, replacement)
+        self.assertEqual(flexbuffers.Loads(data), replacement)
+
+    data = flexbuffers.Dumps({'name': 'first', 'payload': b'12345'})
+    name = flexbuffers.GetRoot(data).AsMap['name']
+    self.assertTrue(name.MutateString('new'))
+    self.assertEqual(
+        flexbuffers.Loads(data), {'name': 'new', 'payload': b'12345'}
+    )
 
   def test_empty_blob(self):
     for bw in 1, 2, 4, 8:

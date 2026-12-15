@@ -787,7 +787,9 @@ class Ref:
       raise self._ConvertError(Type.STRING)
 
   def MutateString(self, value):
-    return String(self._Indirect(), self._byte_width).Mutate(value)
+    if self.IsString:
+      return String(self._Indirect(), self._byte_width).Mutate(value)
+    return False
 
   @property
   def IsBlob(self):
