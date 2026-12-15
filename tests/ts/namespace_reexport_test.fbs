@@ -1,0 +1,26 @@
+// Regression test for namespace entry-point re-exports: only a true child
+// namespace may be re-exported by its parent. A.B.C is a child of A.B, but
+// not of A.D or X.Y, even though those are one level shallower.
+namespace A.B;
+
+table Bar {
+  y: uint32;
+}
+
+namespace A.B.C;
+
+table Foo {
+  x: uint32;
+}
+
+namespace A.D;
+
+table Baz {
+  foo: A.B.C.Foo;
+}
+
+namespace X.Y;
+
+table Qux {
+  z: uint32;
+}

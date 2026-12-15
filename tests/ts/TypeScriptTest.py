@@ -207,6 +207,21 @@ flatc(
 flatc(options=["--ts"], schema="../long_namespace.fbs")
 flatc(options=["--ts"], schema="../longer_namespace.fbs")
 
+flatc(
+    options=["--ts"],
+    schema="namespace_reexport_test.fbs",
+    prefix="namespace_reexport_test",
+)
+reexport_dir = tests_path / "namespace_reexport_test"
+assert "export * as C from './b/c.js';" in (
+    reexport_dir / "a" / "b.ts"
+).read_text()
+assert "export { Foo } from './c/foo.js';" in (
+    reexport_dir / "a" / "b" / "c.ts"
+).read_text()
+assert "export * as C" not in (reexport_dir / "a" / "d.ts").read_text()
+assert "export * as C" not in (reexport_dir / "x" / "y.ts").read_text()
+
 
 flatc(
     options=[

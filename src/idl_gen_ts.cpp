@@ -302,14 +302,18 @@ class TsGenerator : public BaseGenerator {
       }
 
       // re-export child namespace(s) in parent
-      const auto child_ns_level = it.second.ns->components.size() + 1;
+      const auto& parent_components = it.second.ns->components;
       for (const auto& it2 : ns_defs_) {
-        if (it2.second.ns->components.size() != child_ns_level) continue;
+        const auto& child_components = it2.second.ns->components;
+        if (child_components.size() != parent_components.size() + 1 ||
+            !std::equal(parent_components.begin(), parent_components.end(),
+                        child_components.begin())) {
+          continue;
+        }
         code += "export * as " + it2.second.symbolic_name + " from './";
-        int count = it2.second.ns->components.size() > 1 ? 2 : 1;
+        int count = child_components.size() > 1 ? 2 : 1;
         std::vector<std::string> rel_path;
-        std::copy(it2.second.ns->components.end() - count,
-                  it2.second.ns->components.end(),
+        std::copy(child_components.end() - count, child_components.end(),
                   std::back_inserter(rel_path));
         code += namer_.Directories(
                     rel_path, SkipDir::OutputPathAndTrailingPathSeparator) +
