@@ -185,6 +185,30 @@ void FlexBuffersReuseBugTest() {
   TEST_EQ(flexbuffers::VerifyBuffer(slb.GetBuffer().data(),
                                     slb.GetBuffer().size(), &reuse_tracker),
           true);
+
+  slb.Clear();
+  slb.Vector([&]() {
+    slb.Vector([&]() { slb.Int(7); });
+    slb.ReuseValue(slb.LastValue());
+    slb.Vector([&]() { slb.Int(8); });
+  });
+  slb.Finish();
+  const auto& buffer = slb.GetBuffer();
+
+  // Reusing a verified vector does not add a nesting level. Starting another
+  // verification on the same instance also starts with fresh traversal state.
+  flexbuffers::Verifier shallow(buffer.data(), buffer.size(), nullptr, true, 1);
+  TEST_EQ(shallow.VerifyBuffer(), false);
+  flexbuffers::Verifier uncached(buffer.data(), buffer.size(), nullptr, true,
+                                 2);
+  TEST_EQ(uncached.VerifyBuffer(), true);
+  flexbuffers::Verifier cached(buffer.data(), buffer.size(), &reuse_tracker,
+                               true, 2);
+  TEST_EQ(cached.VerifyBuffer(), true);
+  TEST_EQ(cached.VerifyBuffer(), true);
+
+  const uint8_t empty_input = 0;
+  TEST_EQ(flexbuffers::VerifyBuffer(&empty_input, 0), false);
 }
 
 void FlexBuffersFloatingPointTest() {
