@@ -601,6 +601,42 @@ void CreateSharedStringTest() {
   TEST_EQ((*a[5]) < (*a[4]), false);
   TEST_EQ((*a[5]) < (*a[4]), false);
   TEST_EQ((*a[6]) < (*a[5]), true);
+
+  // Verify shared-string pool remains valid across move construction,
+  // move assignment after source destruction, and explicit Swap().
+  {
+    flatbuffers::FlatBufferBuilder src;
+    const auto s1 = src.CreateSharedString("alpha");
+    const auto s2 = src.CreateSharedString("beta");
+    flatbuffers::FlatBufferBuilder moved(std::move(src));
+    const auto s1_again = moved.CreateSharedString("alpha");
+    const auto s3 = moved.CreateSharedString("gamma");
+    TEST_EQ(s1_again.o, s1.o);
+    TEST_EQ(s3.o != s1.o && s3.o != s2.o, true);
+  }
+  {
+    flatbuffers::FlatBufferBuilder dst;
+    flatbuffers::Offset<flatbuffers::String> s1;
+    {
+      flatbuffers::FlatBufferBuilder src;
+      s1 = src.CreateSharedString("persist");
+      src.CreateSharedString("other");
+      dst = std::move(src);
+    }
+    const auto s1_dup = dst.CreateSharedString("persist");
+    const auto s_new = dst.CreateSharedString("after_move");
+    TEST_EQ(s1_dup.o, s1.o);
+    TEST_EQ(s_new.o != s1.o, true);
+  }
+  {
+    flatbuffers::FlatBufferBuilder a_fbb;
+    flatbuffers::FlatBufferBuilder b_fbb;
+    const auto a1 = a_fbb.CreateSharedString("shared_a");
+    const auto b1 = b_fbb.CreateSharedString("shared_b");
+    a_fbb.Swap(b_fbb);
+    TEST_EQ(a_fbb.CreateSharedString("shared_b").o, b1.o);
+    TEST_EQ(b_fbb.CreateSharedString("shared_a").o, a1.o);
+  }
 }
 
 #if !defined(FLATBUFFERS_USE_STD_SPAN) && !defined(FLATBUFFERS_SPAN_MINIMAL)
@@ -1719,6 +1755,7 @@ static void Offset64Tests() {
   Offset64SizePrefix();
   Offset64ManyVectors();
   Offset64ForceAlign();
+  Offset64BuilderRegionOffsets();
 #endif
 }
 
