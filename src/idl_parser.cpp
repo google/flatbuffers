@@ -625,11 +625,17 @@ CheckedError Parser::Next() {
               return Error(
                   "illegal Unicode sequence (unpaired high surrogate)");
             }
-            // reset if non-printable
-            attr_is_trivial_ascii_string_ &=
-                check_ascii_range(*cursor_, ' ', '~');
-
-            attribute_ += *cursor_++;
+            // Append the whole run of plain chars at once.
+            const char* start = cursor_;
+            do {
+              // reset if non-printable
+              attr_is_trivial_ascii_string_ &=
+                  check_ascii_range(*cursor_, ' ', '~');
+              cursor_++;
+            } while (
+                *cursor_ != c && *cursor_ != '\\' &&
+                !(*cursor_ < ' ' && static_cast<signed char>(*cursor_) >= 0));
+            attribute_.append(start, cursor_);
           }
         }
         if (unicode_high_surrogate != -1) {
