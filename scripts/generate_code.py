@@ -400,6 +400,19 @@ flatc(
 )
 
 flatc(
+    [
+        "--cpp",
+        "--gen-compare",
+        "--gen-mutable",
+        "--gen-object-api",
+        "--reflect-names",
+        "--cpp-field-case-style",
+        "lower",
+    ],
+    schema="union_vector_field_case_test.fbs",
+)
+
+flatc(
     RUST_OPTS,
     prefix="arrays_test",
     schema="arrays_test.fbs",

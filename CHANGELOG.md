@@ -132,7 +132,7 @@ necessarily listed.
 ## [23.1.4 (Jan 4 2023)](https://github.com/google/flatbuffers/releases/tag/v23.1.4)
 
 * Major release! Just kidding, we are continuing the
-  [versioning scheme](https://github.com/google/flatbuffers/wiki/Versioning) of
+  [versioning scheme](https://flatbuffers.dev/versioning/) of
   using a date to signify releases. This results in the first release of the new
   year to bump the tradition major version field.
 
@@ -162,7 +162,7 @@ necessarily listed.
 ## [22.9.24 (Sept 24 2022)](https://github.com/google/flatbuffers/releases/tag/v22.9.24)
 
 * 20 Major releases in a row? Nope, we switched to a new
-  [versioning scheme](https://github.com/google/flatbuffers/wiki/Versioning)
+  [versioning scheme](https://flatbuffers.dev/versioning/)
   that is based on date.
 
 * Python supports fixed size arrays now (#7529).

@@ -136,7 +136,7 @@ struct ABCUnion {
     }
   }
 
-  static void *UnPack(const void *obj, ABC type, const ::flatbuffers::resolver_function_t *resolver);
+  static void *UnPack(const void *obj, enum ABC type, const ::flatbuffers::resolver_function_t *resolver);
   ::flatbuffers::Offset<void> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr) const;
 
   UnionUnderlyingType::AT *AsA() {
@@ -739,7 +739,7 @@ inline bool VerifyABCVector(::flatbuffers::VerifierTemplate<B> &verifier, const 
   return true;
 }
 
-inline void *ABCUnion::UnPack(const void *obj, ABC type, const ::flatbuffers::resolver_function_t *resolver) {
+inline void *ABCUnion::UnPack(const void *obj, enum ABC type, const ::flatbuffers::resolver_function_t *resolver) {
   (void)resolver;
   switch (type) {
     case ABC::A: {

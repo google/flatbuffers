@@ -342,7 +342,9 @@ class CppGenerator : public BaseGenerator {
   std::string Name(const FieldDef& field) const {
     // the union type field suffix is immutable.
     static size_t union_suffix_len = strlen(UnionTypeFieldSuffix());
-    const bool is_union_type = field.value.type.base_type == BASE_TYPE_UTYPE;
+    const bool is_union_type = field.value.type.base_type == BASE_TYPE_UTYPE ||
+                               (IsVector(field.value.type) &&
+                                field.value.type.element == BASE_TYPE_UTYPE);
     // early return if no case transformation required
     if (opts_.cpp_object_api_field_case_style ==
         IDLOptions::CaseStyle_Unchanged)
@@ -1140,7 +1142,7 @@ class CppGenerator : public BaseGenerator {
   std::string UnionUnPackSignature(const EnumDef& enum_def, bool inclass) {
     return (inclass ? "static " : "") + std::string("void *") +
            (inclass ? "" : Name(enum_def) + "Union::") +
-           "UnPack(const void *obj, " + Name(enum_def) +
+           "UnPack(const void *obj, enum " + Name(enum_def) +
            " type, const ::flatbuffers::resolver_function_t *resolver)";
   }
 

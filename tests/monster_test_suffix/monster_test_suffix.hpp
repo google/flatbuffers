@@ -325,7 +325,7 @@ struct AnyUnion {
     }
   }
 
-  static void *UnPack(const void *obj, Any type, const ::flatbuffers::resolver_function_t *resolver);
+  static void *UnPack(const void *obj, enum Any type, const ::flatbuffers::resolver_function_t *resolver);
   ::flatbuffers::Offset<void> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr) const;
 
   MyGame::Example::MonsterT *AsMonster() {
@@ -483,7 +483,7 @@ struct AnyUniqueAliasesUnion {
     }
   }
 
-  static void *UnPack(const void *obj, AnyUniqueAliases type, const ::flatbuffers::resolver_function_t *resolver);
+  static void *UnPack(const void *obj, enum AnyUniqueAliases type, const ::flatbuffers::resolver_function_t *resolver);
   ::flatbuffers::Offset<void> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr) const;
 
   MyGame::Example::MonsterT *AsM() {
@@ -599,7 +599,7 @@ struct AnyAmbiguousAliasesUnion {
 
   void Reset();
 
-  static void *UnPack(const void *obj, AnyAmbiguousAliases type, const ::flatbuffers::resolver_function_t *resolver);
+  static void *UnPack(const void *obj, enum AnyAmbiguousAliases type, const ::flatbuffers::resolver_function_t *resolver);
   ::flatbuffers::Offset<void> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr) const;
 
   MyGame::Example::MonsterT *AsM1() {
@@ -3459,7 +3459,7 @@ inline bool VerifyAnyVector(::flatbuffers::VerifierTemplate<B> &verifier, const 
   return true;
 }
 
-inline void *AnyUnion::UnPack(const void *obj, Any type, const ::flatbuffers::resolver_function_t *resolver) {
+inline void *AnyUnion::UnPack(const void *obj, enum Any type, const ::flatbuffers::resolver_function_t *resolver) {
   (void)resolver;
   switch (type) {
     case Any_Monster: {
@@ -3574,7 +3574,7 @@ inline bool VerifyAnyUniqueAliasesVector(::flatbuffers::VerifierTemplate<B> &ver
   return true;
 }
 
-inline void *AnyUniqueAliasesUnion::UnPack(const void *obj, AnyUniqueAliases type, const ::flatbuffers::resolver_function_t *resolver) {
+inline void *AnyUniqueAliasesUnion::UnPack(const void *obj, enum AnyUniqueAliases type, const ::flatbuffers::resolver_function_t *resolver) {
   (void)resolver;
   switch (type) {
     case AnyUniqueAliases_M: {
@@ -3689,7 +3689,7 @@ inline bool VerifyAnyAmbiguousAliasesVector(::flatbuffers::VerifierTemplate<B> &
   return true;
 }
 
-inline void *AnyAmbiguousAliasesUnion::UnPack(const void *obj, AnyAmbiguousAliases type, const ::flatbuffers::resolver_function_t *resolver) {
+inline void *AnyAmbiguousAliasesUnion::UnPack(const void *obj, enum AnyAmbiguousAliases type, const ::flatbuffers::resolver_function_t *resolver) {
   (void)resolver;
   switch (type) {
     case AnyAmbiguousAliases_M1: {
