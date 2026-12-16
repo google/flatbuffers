@@ -1008,12 +1008,11 @@ class Pool:
     self._pool = []  # sorted list of (data, offset) tuples
 
   def FindOrInsert(self, data, offset):
-    do = data, offset
-    index = _BinarySearch(self._pool, do, lambda a, b: a[0] < b[0])
-    if index != -1:
-      _, offset = self._pool[index]
-      return offset
-    self._pool.insert(index, do)
+    entry = data, offset
+    index = _LowerBound(self._pool, entry, lambda a, b: a[0] < b[0])
+    if index < len(self._pool) and self._pool[index][0] == data:
+      return self._pool[index][1]
+    self._pool.insert(index, entry)
     return None
 
   def Clear(self):

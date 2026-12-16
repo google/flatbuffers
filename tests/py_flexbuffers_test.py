@@ -1559,6 +1559,23 @@ class EncoderTest(unittest.TestCase):
     self.assertEqual(len(data), 29)
     self.assertEqual(flexbuffers.Loads(data), 10 * ['test'])
 
+  def test_share_strings_in_mixed_order(self):
+    fbb = flexbuffers.Builder(share_strings=True)
+    values = ['b', 'c', 'a', 'b', 'c', 'a']
+    with fbb.Vector():
+      for value in values:
+        fbb.String(value)
+
+    self.assertEqual(flexbuffers.Loads(fbb.Finish()), values)
+    self.assertEqual(fbb.StringPool.Elements, [b'a', b'b', b'c'])
+
+  def test_share_keys_across_maps(self):
+    records = [{'first': 1, 'second': 2}, {'first': 3, 'second': 4}]
+    data = flexbuffers.Dumps(records)
+    self.assertEqual(flexbuffers.Loads(data), records)
+    self.assertEqual(data.count(b'first\x00'), 1)
+    self.assertEqual(data.count(b'second\x00'), 1)
+
   def test_share_strings(self):
 
     def encode_string_vector(value, count, share_strings):
