@@ -309,6 +309,9 @@ bool SetField(Table* table, const reflection::Field& field, T val) {
     return false;
   }
   FLATBUFFERS_ASSERT(sizeof(T) == GetTypeSize(type));
+  if (field.optional()) {
+    return table->SetField(field.offset(), val);
+  }
   T def;
   if (IsInteger(type)) {
     def = GetFieldDefaultI<T>(field);
@@ -331,8 +334,14 @@ void SetAnyValueS(reflection::BaseType type, uint8_t* data, const char* val);
 inline bool SetAnyFieldI(Table* table, const reflection::Field& field,
                          int64_t val) {
   auto field_ptr = table->GetAddressOf(field.offset());
-  if (!field_ptr) return val == GetFieldDefaultI<int64_t>(field);
-  SetAnyValueI(field.type()->base_type(), field_ptr, val);
+  auto type = field.type()->base_type();
+  if (!field_ptr) {
+    if (field.optional() || !IsScalar(type)) return false;
+    return IsFloat(type)
+               ? IsTheSameAs(static_cast<double>(val), field.default_real())
+               : val == field.default_integer();
+  }
+  SetAnyValueI(type, field_ptr, val);
   return true;
 }
 
@@ -340,8 +349,14 @@ inline bool SetAnyFieldI(Table* table, const reflection::Field& field,
 inline bool SetAnyFieldF(Table* table, const reflection::Field& field,
                          double val) {
   auto field_ptr = table->GetAddressOf(field.offset());
-  if (!field_ptr) return val == GetFieldDefaultF<double>(field);
-  SetAnyValueF(field.type()->base_type(), field_ptr, val);
+  auto type = field.type()->base_type();
+  if (!field_ptr) {
+    if (field.optional() || !IsScalar(type)) return false;
+    return IsFloat(type)
+               ? IsTheSameAs(val, field.default_real())
+               : IsTheSameAs(val, static_cast<double>(field.default_integer()));
+  }
+  SetAnyValueF(type, field_ptr, val);
   return true;
 }
 
