@@ -70,6 +70,7 @@ static bool VerifyUnion(flatbuffers::Verifier& v,
                         const uint8_t* elem,
                         const reflection::Field& union_field) {
   if (!utype) return true;  // Not present.
+  if (!elem) return false;
   auto fb_enum = schema.enums()->Get(union_field.type()->index());
   if (utype >= fb_enum->values()->size()) return false;
   auto elem_type = fb_enum->values()->Get(utype)->union_type();
@@ -153,9 +154,11 @@ static bool VerifyVector(flatbuffers::Verifier& v,
           table, vec_field);
       if (!v.VerifyVector(vec)) return false;
       if (!vec) return true;
-      auto type_vec = table.GetPointer<Vector<uint8_t>*>(vec_field.offset() -
-                                                         sizeof(voffset_t));
-      if (!v.VerifyVector(type_vec)) return false;
+      if (vec_field.offset() < sizeof(voffset_t)) return false;
+      const voffset_t utype_offset = vec_field.offset() - sizeof(voffset_t);
+      if (!table.VerifyOffset(v, utype_offset)) return false;
+      auto type_vec = table.GetPointer<Vector<uint8_t>*>(utype_offset);
+      if (!type_vec || !v.VerifyVector(type_vec)) return false;
       if (type_vec->size() != vec->size()) return false;
       for (uoffset_t j = 0; j < vec->size(); j++) {
         //  get union type from the prev field
@@ -240,6 +243,7 @@ static bool VerifyObject(flatbuffers::Verifier& v,
             return false;
           }
         } else {
+          if (!table->VerifyOffset(v, field_def->offset())) return false;
           if (!VerifyObject(v, schema, *child_obj,
                             flatbuffers::GetFieldT(*table, *field_def),
                             field_def->required())) {
@@ -250,7 +254,12 @@ static bool VerifyObject(flatbuffers::Verifier& v,
       }
       case reflection::Union: {
         //  get union type from the prev field
+        if (field_def->offset() < sizeof(voffset_t)) return false;
         voffset_t utype_offset = field_def->offset() - sizeof(voffset_t);
+        if (!table->VerifyField<uint8_t>(v, utype_offset, sizeof(uint8_t)) ||
+            !table->VerifyOffset(v, field_def->offset())) {
+          return false;
+        }
         auto utype = table->GetField<uint8_t>(utype_offset, 0);
         auto uval = reinterpret_cast<const uint8_t*>(
             flatbuffers::GetFieldT(*table, *field_def));
@@ -786,8 +795,12 @@ Offset<const Table*> CopyTable(FlatBufferBuilder& fbb,
 bool Verify(const reflection::Schema& schema, const reflection::Object& root,
             const uint8_t* const buf, const size_t length,
             const uoffset_t max_depth, const uoffset_t max_tables) {
+  if (!buf || length < FLATBUFFERS_MIN_BUFFER_SIZE) return false;
   Verifier v(buf, length, max_depth, max_tables);
-  return VerifyObject(v, schema, root, flatbuffers::GetAnyRoot(buf),
+  const auto root_offset = v.VerifyOffset<uoffset_t>(0);
+  if (!root_offset) return false;
+  return VerifyObject(v, schema, root,
+                      reinterpret_cast<const Table*>(buf + root_offset),
                       /*required=*/true);
 }
 
@@ -795,9 +808,20 @@ bool VerifySizePrefixed(const reflection::Schema& schema,
                         const reflection::Object& root,
                         const uint8_t* const buf, const size_t length,
                         const uoffset_t max_depth, const uoffset_t max_tables) {
+  if (!buf || length < sizeof(uoffset_t) + FLATBUFFERS_MIN_BUFFER_SIZE) {
+    return false;
+  }
   Verifier v(buf, length, max_depth, max_tables);
-  return VerifyObject(v, schema, root, flatbuffers::GetAnySizePrefixedRoot(buf),
-                      /*required=*/true);
+  if (!v.Verify<uoffset_t>(0U) ||
+      !v.Check(ReadScalar<uoffset_t>(buf) <= length - sizeof(uoffset_t))) {
+    return false;
+  }
+  const auto root_offset = v.VerifyOffset<uoffset_t>(sizeof(uoffset_t));
+  if (!root_offset) return false;
+  return VerifyObject(
+      v, schema, root,
+      reinterpret_cast<const Table*>(buf + sizeof(uoffset_t) + root_offset),
+      /*required=*/true);
 }
 
 }  // namespace flatbuffers
