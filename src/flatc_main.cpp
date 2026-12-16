@@ -22,6 +22,7 @@
 #include "flatbuffers/base.h"
 #include "flatbuffers/code_generator.h"
 #include "flatbuffers/flatc.h"
+#include "flatbuffers/stl_emulation.h"
 #include "flatbuffers/util.h"
 #include "idl_gen_binary.h"
 #include "idl_gen_cpp.h"
@@ -40,13 +41,17 @@
 #include "idl_gen_text.h"
 #include "idl_gen_ts.h"
 
-static const char* g_program_name = nullptr;
+static const char* g_program_name = "flatc";
+
+static const char* ProgramName() {
+  return g_program_name ? g_program_name : "flatc";
+}
 
 static void Warn(const flatbuffers::FlatCompiler* flatc,
                  const std::string& warn, bool show_exe_name) {
   (void)flatc;
   if (show_exe_name) {
-    printf("%s: ", g_program_name);
+    printf("%s: ", ProgramName());
   }
   fprintf(stderr, "\nwarning:\n  %s\n\n", warn.c_str());
 }
@@ -54,10 +59,10 @@ static void Warn(const flatbuffers::FlatCompiler* flatc,
 static void Error(const flatbuffers::FlatCompiler* flatc,
                   const std::string& err, bool usage, bool show_exe_name) {
   if (show_exe_name) {
-    printf("%s: ", g_program_name);
+    printf("%s: ", ProgramName());
   }
   if (usage && flatc) {
-    fprintf(stderr, "%s\n", flatc->GetShortUsageString(g_program_name).c_str());
+    fprintf(stderr, "%s\n", flatc->GetShortUsageString(ProgramName()).c_str());
   }
   fprintf(stderr, "\nerror:\n  %s\n\n", err.c_str());
   exit(1);
@@ -76,7 +81,13 @@ void LogCompilerError(const std::string& err) {
 int main(int argc, const char* argv[]) {
   const std::string flatbuffers_version(flatbuffers::FLATBUFFERS_VERSION());
 
-  g_program_name = argv[0];
+  if (argc > 0 && argv != nullptr) {
+    const flatbuffers::span<const char* const> args(argv,
+                                                    static_cast<size_t>(argc));
+    if (args[0] != nullptr && *args[0] != '\0') {
+      g_program_name = args[0];
+    }
+  }
 
   flatbuffers::FlatCompiler::InitParams params;
   params.warn_fn = Warn;

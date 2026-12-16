@@ -43,6 +43,7 @@
 #include "flatbuffers/reflection_generated.h"
 #include "flatbuffers/registry.h"
 #include "flatbuffers/util.h"
+#include "flatc_test.h"
 #include "fuzz_test.h"
 #include "json_test.h"
 #include "key_field_test.h"
@@ -1832,6 +1833,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
 #endif
 
   UtilConvertCase();
+  FlatCompilerSafeBuffersTest();
 
   FuzzTest1();
   FuzzTest2();

@@ -39,6 +39,8 @@ cc_test(
         "evolution_test.h",
         "evolution_test/evolution_v1_generated.h",
         "evolution_test/evolution_v2_generated.h",
+        "flatc_test.cpp",
+        "flatc_test.h",
         "flexbuffers_test.cpp",
         "flexbuffers_test.h",
         "fuzz_test.cpp",
@@ -145,6 +147,7 @@ cc_test(
         ":native_type_test_cc_fbs",
         ":union_vector_field_case_test_cc_fbs",
         "//:flatbuffers",
+        "//:flatc_library",
         "//src:generate_fbs",
     ],
 )
