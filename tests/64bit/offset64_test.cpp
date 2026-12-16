@@ -11,6 +11,8 @@
 #include "flatbuffers/buffer.h"
 #include "flatbuffers/flatbuffer_builder.h"
 #include "flatbuffers/flatbuffers.h"
+#include "flatbuffers/flexbuffers.h"
+#include "flatbuffers/idl.h"
 #include "tests/64bit/evolution/v1_generated.h"
 #include "tests/64bit/evolution/v2_generated.h"
 #include "tests/64bit/test_64bit_generated.h"
@@ -458,6 +460,121 @@ void Offset64ForceAlign() {
 
   // Finish the buffer.
   FinishRootTableBuffer(builder, root_table_offset);
+}
+
+void Offset64GenText() {
+  // Build a nested RootTable buffer to embed inside nested_root (vector64).
+  FlatBufferBuilder64 nested_builder;
+  const auto nested_far_str =
+      nested_builder.CreateString<Offset64>("inner_far");
+  const auto nested_root_off =
+      CreateRootTable(nested_builder, 0, 7, nested_far_str);
+  FinishRootTableBuffer(nested_builder, nested_root_off);
+
+  // Build outer RootTable exercising offset64 string/vector, vector64 scalars,
+  // vector64 structs, and vector64 nested_flatbuffer.
+  FlatBufferBuilder64 builder;
+  const std::vector<uint8_t> far_data{1, 2};
+  const std::vector<uint8_t> big_data{10, 20, 30};
+  const std::vector<uint8_t> nested_bytes(
+      nested_builder.GetBufferPointer(),
+      nested_builder.GetBufferPointer() + nested_builder.GetSize());
+  const std::vector<LeafStruct> big_leaves{LeafStruct(3, 4.5),
+                                           LeafStruct(6, 7.5)};
+
+  const auto far_vec_off = builder.CreateVector64<Vector>(far_data);
+  const auto far_str_off = builder.CreateString<Offset64>("outer_far");
+  const auto big_vec_off = builder.CreateVector64(big_data);
+  const auto nested_vec_off = builder.CreateVector64(nested_bytes);
+  const auto big_struct_vec_off = builder.CreateVectorOfStructs64(big_leaves);
+
+  const auto root_off =
+      CreateRootTable(builder, far_vec_off, 42, far_str_off, 0, big_vec_off, 0,
+                      nested_vec_off, 0, big_struct_vec_off);
+  FinishRootTableBuffer(builder, root_off);
+
+  const char* schema = R"(
+    struct LeafStruct { a:int; b:double; }
+    table WrapperTable { vector:[int8] (offset64); }
+    table RootTable {
+      far_vector:[ubyte] (offset64);
+      a:int;
+      far_string:string (offset64);
+      big_bool_vector:[ubyte] (vector64);
+      big_vector:[ubyte] (vector64);
+      near_string:string;
+      nested_root:[ubyte] (vector64, nested_flatbuffer: "RootTable");
+      far_struct_vector:[LeafStruct] (offset64);
+      big_struct_vector:[LeafStruct] (vector64);
+      many_vectors:[WrapperTable];
+      forced_aligned_vector:[ubyte] (vector64, force_align:32);
+    }
+    root_type RootTable;
+  )";
+
+  Parser parser;
+  parser.opts.lang_to_generate = IDLOptions::kCpp;
+  parser.opts.json_nested_flatbuffers = true;
+  TEST_EQ(parser.Parse(schema), true);
+
+  std::string json;
+  const char* err = GenText(parser, builder.GetBufferPointer(), &json);
+  TEST_NULL(err);
+  TEST_ASSERT(json.find("far_string: \"outer_far\"") != std::string::npos);
+  TEST_ASSERT(json.find("big_vector: [") != std::string::npos);
+  TEST_ASSERT(json.find("10,\n    20,\n    30") != std::string::npos);
+  TEST_ASSERT(json.find("far_string: \"inner_far\"") != std::string::npos);
+  TEST_ASSERT(json.find("a: 3,") != std::string::npos);
+  TEST_ASSERT(json.find("b: 7.5") != std::string::npos);
+
+  // Also test protobuf_ascii_alike formatting on vector64 fields (omits ':').
+  parser.opts.protobuf_ascii_alike = true;
+  std::string ascii_text;
+  err = GenText(parser, builder.GetBufferPointer(), &ascii_text);
+  TEST_NULL(err);
+  TEST_ASSERT(ascii_text.find("big_vector [") != std::string::npos);
+
+  // Also test nested_root (vector64, nested_flatbuffer) on its own, where
+  // reading a 32-bit Vector length instead of uoffset64_t shifts vec->data()
+  // by 4 bytes into the upper half of the 64-bit length.
+  FlatBufferBuilder64 nested_only_builder;
+  const auto nested_only_vec = nested_only_builder.CreateVector64(nested_bytes);
+  const auto nested_only_root =
+      CreateRootTable(nested_only_builder, 0, 0, 0, 0, 0, 0, nested_only_vec);
+  FinishRootTableBuffer(nested_only_builder, nested_only_root);
+
+  parser.opts.protobuf_ascii_alike = false;
+  std::string nested_only_json;
+  err = GenText(parser, nested_only_builder.GetBufferPointer(),
+                &nested_only_json);
+  TEST_NULL(err);
+  TEST_ASSERT(nested_only_json.find("far_string: \"inner_far\"") !=
+              std::string::npos);
+
+  // Also test an offset64 flexbuffer field with json_nested_flexbuffers = true.
+  flexbuffers::Builder flex_fbb;
+  flex_fbb.Map([&]() { flex_fbb.Int("k", 99); });
+  flex_fbb.Finish();
+
+  FlatBufferBuilder64 flex_holder_fbb;
+  const auto flex_vec =
+      flex_holder_fbb.CreateVector64<Vector>(flex_fbb.GetBuffer());
+  const auto start = flex_holder_fbb.StartTable();
+  flex_holder_fbb.AddOffset(4, flex_vec);
+  flex_holder_fbb.Finish(Offset<Table>(flex_holder_fbb.EndTable(start)));
+
+  Parser flex_parser;
+  flex_parser.opts.lang_to_generate = IDLOptions::kCpp;
+  flex_parser.opts.json_nested_flexbuffers = true;
+  TEST_EQ(flex_parser.Parse(
+              "table FlexHolder { flex:[ubyte] (offset64, flexbuffer); } "
+              "root_type FlexHolder;"),
+          true);
+
+  std::string flex_json;
+  err = GenText(flex_parser, flex_holder_fbb.GetBufferPointer(), &flex_json);
+  TEST_NULL(err);
+  TEST_ASSERT(flex_json.find("k: 99") != std::string::npos);
 }
 
 }  // namespace tests
