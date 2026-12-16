@@ -1,5 +1,6 @@
 #include "reflection_test.h"
 
+#include "flatbuffers/idl.h"
 #include "flatbuffers/minireflect.h"
 #include "flatbuffers/reflection.h"
 #include "flatbuffers/reflection_generated.h"
@@ -407,6 +408,68 @@ void MiniReflectFixedLengthArrayTest() {
       "}",
       s.c_str());
 #endif
+}
+
+void SetAnyFieldDefaultTest() {
+  const char* schema_text = R"(
+    table T {
+      mana: short = 150;
+      rate: float = 3.0;
+      opt_i32: int = null;
+      label: string;
+    }
+    root_type T;
+  )";
+
+  flatbuffers::Parser schema_parser;
+  TEST_EQ(schema_parser.Parse(schema_text), true);
+  schema_parser.Serialize();
+
+  std::vector<uint8_t> bfbs(schema_parser.builder_.GetBufferPointer(),
+                            schema_parser.builder_.GetBufferPointer() +
+                                schema_parser.builder_.GetSize());
+  auto& schema = *reflection::GetSchema(bfbs.data());
+  auto* root_def = schema.root_table();
+  TEST_NOTNULL(root_def);
+
+  // Build an empty T buffer so all fields are absent (holding defaults/null).
+  flatbuffers::Parser data_parser;
+  TEST_EQ(data_parser.Parse(schema_text), true);
+  TEST_EQ(data_parser.ParseJson("{}"), true);
+  std::vector<uint8_t> buf(
+      data_parser.builder_.GetBufferPointer(),
+      data_parser.builder_.GetBufferPointer() + data_parser.builder_.GetSize());
+  auto* root = flatbuffers::GetAnyRoot(buf.data());
+
+  auto* mana_field = root_def->fields()->LookupByKey("mana");
+  auto* rate_field = root_def->fields()->LookupByKey("rate");
+  auto* opt_field = root_def->fields()->LookupByKey("opt_i32");
+  auto* label_field = root_def->fields()->LookupByKey("label");
+  TEST_NOTNULL(mana_field);
+  TEST_NOTNULL(rate_field);
+  TEST_NOTNULL(opt_field);
+  TEST_NOTNULL(label_field);
+
+  // Absent short (2-byte) field with default 150.
+  TEST_EQ(flatbuffers::SetAnyFieldI(root, *mana_field, 150), true);
+  TEST_EQ(flatbuffers::SetAnyFieldI(root, *mana_field, 100), false);
+  TEST_EQ(flatbuffers::SetAnyFieldF(root, *mana_field, 150.0), true);
+  TEST_EQ(flatbuffers::SetAnyFieldF(root, *mana_field, 0.0), false);
+
+  // Absent float (4-byte) field with default 3.0.
+  TEST_EQ(flatbuffers::SetAnyFieldF(root, *rate_field, 3.0), true);
+  TEST_EQ(flatbuffers::SetAnyFieldF(root, *rate_field, 1.0), false);
+  TEST_EQ(flatbuffers::SetAnyFieldI(root, *rate_field, 3), true);
+  TEST_EQ(flatbuffers::SetAnyFieldI(root, *rate_field, 0), false);
+
+  // Absent optional scalar field (null, not 0) must not report mutated.
+  TEST_EQ(flatbuffers::SetField<int32_t>(root, *opt_field, 0), false);
+  TEST_EQ(flatbuffers::SetAnyFieldI(root, *opt_field, 0), false);
+  TEST_EQ(flatbuffers::SetAnyFieldF(root, *opt_field, 0.0), false);
+
+  // Absent non-scalar field must return false.
+  TEST_EQ(flatbuffers::SetAnyFieldI(root, *label_field, 0), false);
+  TEST_EQ(flatbuffers::SetAnyFieldF(root, *label_field, 0.0), false);
 }
 
 }  // namespace tests
