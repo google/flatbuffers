@@ -400,5 +400,60 @@ void ProtoSiblingScopeResolutionTest() {
   TEST_EQ_STR("SiblingMessage", f_m->value.type.struct_def->name.c_str());
 }
 
+void ProtoMapFieldTypesTest() {
+  flatbuffers::IDLOptions opts;
+  opts.proto_mode = true;
+  const char* proto =
+      "syntax = \"proto3\";\n"
+      "package test.proto.map;\n"
+      "message Val { int32 x = 1; }\n"
+      "message Holder {\n"
+      "  map<sint32, bytes> sint_bytes = 1;\n"
+      "  map<sint64, fixed32> sint64_fixed32 = 2;\n"
+      "  map<fixed64, sfixed32> fixed64_sfixed32 = 3;\n"
+      "  map<sfixed64, .test.proto.map.Val> sfixed64_val = 4;\n"
+      "}\n";
+
+  flatbuffers::Parser parser(opts);
+  const bool ok = parser.Parse(proto);
+  TEST_EQ(true, ok);
+  if (!ok) return;
+
+  const auto* e1 =
+      parser.structs_.Lookup("test.proto.map.Holder.SintBytesEntry");
+  TEST_NOTNULL(e1);
+  TEST_EQ(e1->fields.Lookup("key")->value.type.base_type, BASE_TYPE_INT);
+  TEST_EQ(e1->fields.Lookup("value")->value.type.base_type, BASE_TYPE_VECTOR);
+  TEST_EQ(e1->fields.Lookup("value")->value.type.element, BASE_TYPE_UCHAR);
+
+  const auto* e2 =
+      parser.structs_.Lookup("test.proto.map.Holder.Sint64Fixed32Entry");
+  TEST_NOTNULL(e2);
+  TEST_EQ(e2->fields.Lookup("key")->value.type.base_type, BASE_TYPE_LONG);
+  TEST_EQ(e2->fields.Lookup("value")->value.type.base_type, BASE_TYPE_UINT);
+
+  const auto* e3 =
+      parser.structs_.Lookup("test.proto.map.Holder.Fixed64Sfixed32Entry");
+  TEST_NOTNULL(e3);
+  TEST_EQ(e3->fields.Lookup("key")->value.type.base_type, BASE_TYPE_ULONG);
+  TEST_EQ(e3->fields.Lookup("value")->value.type.base_type, BASE_TYPE_INT);
+
+  const auto* e4 =
+      parser.structs_.Lookup("test.proto.map.Holder.Sfixed64ValEntry");
+  TEST_NOTNULL(e4);
+  TEST_EQ(e4->fields.Lookup("key")->value.type.base_type, BASE_TYPE_LONG);
+  TEST_EQ(e4->fields.Lookup("value")->value.type.base_type, BASE_TYPE_STRUCT);
+  TEST_EQ_STR("Val",
+              e4->fields.Lookup("value")->value.type.struct_def->name.c_str());
+
+  // Verify the generated .fbs schema parses cleanly.
+  std::unique_ptr<CodeGenerator> fbs_generator = NewFBSCodeGenerator(true);
+  std::string fbs;
+  TEST_EQ(fbs_generator->GenerateCodeString(parser, "map_test", fbs),
+          CodeGenerator::Status::OK);
+  flatbuffers::Parser fbs_parser;
+  TEST_EQ(true, fbs_parser.Parse(fbs.c_str()));
+}
+
 }  // namespace tests
 }  // namespace flatbuffers

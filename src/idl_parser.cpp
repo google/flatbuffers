@@ -3338,10 +3338,10 @@ CheckedError Parser::ParseProtoMapField(StructDef* struct_def) {
   NEXT();
   EXPECT('<');
   Type key_type;
-  ECHECK(ParseType(key_type));
+  ECHECK(ParseTypeFromProtoType(&key_type));
   EXPECT(',');
   Type value_type;
-  ECHECK(ParseType(value_type));
+  ECHECK(ParseTypeFromProtoType(&value_type));
   EXPECT('>');
   auto field_name = attribute_;
   NEXT();
