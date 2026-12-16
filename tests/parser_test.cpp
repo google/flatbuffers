@@ -56,6 +56,13 @@ void ErrorTest() {
   // In order they appear in idl_parser.cpp
   TestError("table X { Y:byte; } root_type X; { Y: 999 }", "does not fit");
   TestError("\"\0", "illegal");
+  // A control char or the end of input after plain chars in a string.
+  TestError(
+      "\"abc\x01"
+      "def\"",
+      "illegal character in string constant");
+  TestError("\"abc\tdef\"", "illegal character in string constant");
+  TestError("\"abc", "illegal character in string constant");
   TestError("\"\\q", "escape code");
   TestError("table ///", "documentation");
   TestError("@", "illegal");
