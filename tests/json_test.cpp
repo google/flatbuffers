@@ -203,5 +203,101 @@ root_type JsonUnionStructTest;
   TEST_EQ_STR(json_source, json_generated.c_str());
 }
 
+void JsonMultipleSameUnionFieldsTest() {
+  // Two single union fields of the same union type.
+  {
+    const char* schema = R"(
+      table Alpha { a: int; }
+      table Beta { b: string; }
+      union Item { Alpha, Beta }
+      table Pair { first: Item; second: Item; }
+      root_type Pair;
+    )";
+
+    Parser parser;
+    parser.opts.lang_to_generate = IDLOptions::kJson;
+    TEST_EQ(parser.Parse(schema), true);
+
+    // Case 1: second_type parsed before first_type (field_stack_ is sorted by
+    // offset, so reverse iteration sees second_type before first_type).
+    bool ok = parser.ParseJson(R"({
+      second_type: "Beta",
+      first_type: "Alpha",
+      first: { a: 7 },
+      second: { b: "ok" }
+    })");
+    TEST_EQ(ok, true);
+    if (ok) {
+      std::string json;
+      TEST_NULL(GenText(parser, parser.builder_.GetBufferPointer(), &json));
+      TEST_ASSERT(json.find("first_type: \"Alpha\"") != std::string::npos);
+      TEST_ASSERT(json.find("a: 7") != std::string::npos);
+      TEST_ASSERT(json.find("second_type: \"Beta\"") != std::string::npos);
+      TEST_ASSERT(json.find("b: \"ok\"") != std::string::npos);
+    }
+
+    // Case 2: second value precedes second_type (must look ahead for
+    // second_type instead of reusing first_type).
+    ok = parser.ParseJson(R"({
+      first_type: "Alpha",
+      first: { a: 11 },
+      second: { b: "after" },
+      second_type: "Beta"
+    })");
+    TEST_EQ(ok, true);
+    if (ok) {
+      std::string json;
+      TEST_NULL(GenText(parser, parser.builder_.GetBufferPointer(), &json));
+      TEST_ASSERT(json.find("a: 11") != std::string::npos);
+      TEST_ASSERT(json.find("b: \"after\"") != std::string::npos);
+    }
+
+    // Case 3: missing second_type must fail rather than borrowing first_type.
+    TEST_EQ(parser.ParseJson(R"({
+      first_type: "Alpha",
+      first: { a: 1 },
+      second: { a: 2 }
+    })"),
+            false);
+  }
+
+  // Two vector-of-union fields of the same union type.
+  {
+    const char* schema = R"(
+      table Alpha { a: int; }
+      table Beta { b: string; }
+      union Item { Alpha, Beta }
+      table PairVec { first: [Item]; second: [Item]; }
+      root_type PairVec;
+    )";
+
+    Parser parser;
+    parser.opts.lang_to_generate = IDLOptions::kCpp;
+    TEST_EQ(parser.Parse(schema), true);
+
+    const bool ok = parser.ParseJson(R"({
+      second_type: ["Beta"],
+      first_type: ["Alpha"],
+      first: [{ a: 42 }],
+      second: [{ b: "vec" }]
+    })");
+    TEST_EQ(ok, true);
+    if (ok) {
+      std::string json;
+      TEST_NULL(GenText(parser, parser.builder_.GetBufferPointer(), &json));
+      TEST_ASSERT(json.find("a: 42") != std::string::npos);
+      TEST_ASSERT(json.find("b: \"vec\"") != std::string::npos);
+    }
+
+    // Missing second_type vector must fail rather than borrowing first_type.
+    TEST_EQ(parser.ParseJson(R"({
+      first_type: ["Alpha"],
+      first: [{ a: 1 }],
+      second: [{ a: 2 }]
+    })"),
+            false);
+  }
+}
+
 }  // namespace tests
 }  // namespace flatbuffers
