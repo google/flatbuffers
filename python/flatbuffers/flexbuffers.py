@@ -1255,7 +1255,7 @@ class Builder:
       Offset of the encoded value in the underlying byte buffer.
     """
     if isinstance(value, (bytes, bytearray)):
-      encoded = value
+      encoded = bytes(value)
     else:
       encoded = value.encode('ascii')
 

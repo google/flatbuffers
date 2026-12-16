@@ -1539,6 +1539,20 @@ class EncoderTest(unittest.TestCase):
     self.assertTrue(root.IsTypedVector)
     self.assertEqual(root.AsTypedVector.ByteWidth, 4)
 
+  def test_share_mutable_key(self):
+    fbb = flexbuffers.Builder()
+    key = bytearray(b'old')
+    with fbb.Vector():
+      with fbb.Map():
+        fbb.Key(key)
+        fbb.Int(1)
+      key[:] = b'new'
+      with fbb.Map():
+        fbb.Key(key)
+        fbb.Int(2)
+
+    self.assertEqual(flexbuffers.Loads(fbb.Finish()), [{'old': 1}, {'new': 2}])
+
   def test_share_keys(self):
 
     def encode_key_vector(value, count, share_keys):
