@@ -47,10 +47,13 @@
 
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <clocale>
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <limits>
+#include <sstream>
 
 #include "flatbuffers/base.h"
 
@@ -59,27 +62,48 @@ namespace flatbuffers {
 namespace {
 
 static bool FileExistsRaw(const char* name) {
+  if (name == nullptr) return false;
   std::ifstream ifs(name);
   return ifs.good();
 }
 
 static bool LoadFileRaw(const char* name, bool binary, std::string* buf) {
+  if (name == nullptr || buf == nullptr) return false;
   if (DirExists(name)) return false;
   std::ifstream ifs(name, binary ? std::ifstream::binary : std::ifstream::in);
   if (!ifs.is_open()) return false;
   if (binary) {
     // The fastest way to read a file into a string.
     ifs.seekg(0, std::ios::end);
-    auto size = ifs.tellg();
-    (*buf).resize(static_cast<size_t>(size));
-    ifs.seekg(0, std::ios::beg);
-    ifs.read(&(*buf)[0], (*buf).size());
-  } else {
-    // This is slower, but works correctly on all platforms for text files.
-    std::ostringstream oss;
-    oss << ifs.rdbuf();
-    *buf = oss.str();
+    const auto size = ifs.tellg();
+    if (size >= 0) {
+      const uint64_t u64_size = static_cast<uint64_t>(size);
+      if (u64_size > (std::numeric_limits<size_t>::max)() ||
+          u64_size > static_cast<uint64_t>(
+                         (std::numeric_limits<std::streamsize>::max)())) {
+        return false;
+      }
+      const size_t byte_size = static_cast<size_t>(u64_size);
+      buf->resize(byte_size);
+      ifs.seekg(0, std::ios::beg);
+      if (byte_size > 0) {
+        ifs.read(&(*buf)[0], static_cast<std::streamsize>(byte_size));
+        if (!ifs) {
+          const auto read_count = ifs.gcount();
+          buf->resize(read_count > 0 ? static_cast<size_t>(read_count) : 0);
+        }
+      }
+      return !ifs.bad();
+    }
+    // Non-seekable streams (e.g. pipes/FIFOs) return tellg() == -1; clear the
+    // error state and fall through to stream-buffer copy.
+    ifs.clear();
   }
+  // This is slower, but works correctly on all platforms for text files and
+  // non-seekable streams.
+  std::ostringstream oss;
+  oss << ifs.rdbuf();
+  *buf = oss.str();
   return !ifs.bad();
 }
 
@@ -225,6 +249,7 @@ bool FileExists(const char* name) {
 }
 
 bool DirExists(const char* name) {
+  if (name == nullptr) return false;
   // clang-format off
 
   #ifdef _WIN32
@@ -255,10 +280,18 @@ FileExistsFunction SetFileExistsFunction(
 }
 
 bool SaveFile(const char* name, const char* buf, size_t len, bool binary) {
+  if (name == nullptr || (buf == nullptr && len > 0)) return false;
+  if (len >
+      static_cast<size_t>((std::numeric_limits<std::streamsize>::max)())) {
+    return false;
+  }
   std::ofstream ofs(name, binary ? std::ofstream::binary : std::ofstream::out);
   if (!ofs.is_open()) return false;
-  ofs.write(buf, len);
-  return !ofs.bad();
+  if (len > 0) {
+    ofs.write(buf, static_cast<std::streamsize>(len));
+  }
+  ofs.close();
+  return !ofs.fail();
 }
 
 // We internally store paths in posix format ('/'). Paths supplied
@@ -290,8 +323,8 @@ std::string StripFileName(const std::string& filepath) {
 
 std::string StripPrefix(const std::string& filepath,
                         const std::string& prefix_to_remove) {
-  if (!strncmp(filepath.c_str(), prefix_to_remove.c_str(),
-               prefix_to_remove.size())) {
+  if (filepath.size() >= prefix_to_remove.size() &&
+      filepath.compare(0, prefix_to_remove.size(), prefix_to_remove) == 0) {
     return filepath.substr(prefix_to_remove.size());
   }
   return filepath;
@@ -310,13 +343,15 @@ std::string ConCatPathFileName(const std::string& path,
   }
   filepath += filename;
   // Ignore './' at the start of filepath.
-  if (filepath[0] == '.' && filepath[1] == kPathSeparator) {
+  if (filepath.size() >= 2 && filepath[0] == '.' &&
+      filepath[1] == kPathSeparator) {
     filepath.erase(0, 2);
   }
   return filepath;
 }
 
 std::string PosixPath(const char* path) {
+  if (path == nullptr) return std::string();
   std::string p = path;
   std::replace(p.begin(), p.end(), '\\', '/');
   return p;
@@ -372,29 +407,36 @@ std::string AbsolutePath(const std::string& filepath) {
 std::string RelativeToRootPath(const std::string& project,
                                const std::string& filepath) {
   std::string absolute_project = PosixPath(AbsolutePath(project));
-  if (absolute_project.back() != '/') absolute_project += "/";
   std::string absolute_filepath = PosixPath(AbsolutePath(filepath));
+  if (absolute_project.empty()) {
+    if (!absolute_filepath.empty() && absolute_filepath.front() == '/') {
+      return "/" + absolute_filepath;
+    }
+    return "//" + absolute_filepath;
+  }
+  if (absolute_project.back() != '/') absolute_project += "/";
 
   // Find the first character where they disagree.
   // The previous directory is the lowest common ancestor;
-  const char* a = absolute_project.c_str();
-  const char* b = absolute_filepath.c_str();
   size_t common_prefix_len = 0;
-  while (*a != '\0' && *b != '\0' && *a == *b) {
-    if (*a == '/') common_prefix_len = a - absolute_project.c_str();
-    a++;
-    b++;
+  const size_t min_len =
+      std::min(absolute_project.size(), absolute_filepath.size());
+  for (size_t i = 0; i < min_len && absolute_project[i] == absolute_filepath[i];
+       ++i) {
+    if (absolute_project[i] == '/') common_prefix_len = i;
   }
   // the number of ../ to prepend to b depends on the number of remaining
   // directories in A.
-  const char* suffix = absolute_project.c_str() + common_prefix_len;
   size_t num_up = 0;
-  while (*suffix != '\0')
-    if (*suffix++ == '/') num_up++;
-  num_up--;  // last one is known to be '/'.
+  for (size_t i = common_prefix_len; i < absolute_project.size(); ++i) {
+    if (absolute_project[i] == '/') num_up++;
+  }
+  if (num_up > 0) num_up--;  // last one is known to be '/'.
   std::string result = "//";
   for (size_t i = 0; i < num_up; i++) result += "../";
-  result += absolute_filepath.substr(common_prefix_len + 1);
+  if (common_prefix_len + 1 <= absolute_filepath.size()) {
+    result += absolute_filepath.substr(common_prefix_len + 1);
+  }
 
   return result;
 }
@@ -421,8 +463,9 @@ ClassicLocale ClassicLocale::instance_;
 #endif  // !FLATBUFFERS_LOCALE_INDEPENDENT
 
 std::string RemoveStringQuotes(const std::string& s) {
-  auto ch = *s.c_str();
-  return ((s.size() >= 2) && (ch == '\"' || ch == '\'') && (ch == s.back()))
+  if (s.size() < 2) return s;
+  const char ch = s.front();
+  return ((ch == '\"' || ch == '\'') && (ch == s.back()))
              ? s.substr(1, s.length() - 2)
              : s;
 }
@@ -435,6 +478,7 @@ bool SetGlobalTestLocale(const char* locale_name, std::string* _value) {
 }
 
 bool ReadEnvironmentVariable(const char* var_name, std::string* _value) {
+  if (var_name == nullptr) return false;
 #ifdef _MSC_VER
   __pragma(warning(disable : 4996));  // _CRT_SECURE_NO_WARNINGS
 #endif

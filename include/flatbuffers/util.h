@@ -31,7 +31,10 @@
 #include <stdio.h>
 #endif  // FLATBUFFERS_PREFER_PRINTF
 
+#include <array>
 #include <cmath>
+#include <cstddef>
+#include <iterator>
 #include <limits>
 #include <string>
 
@@ -292,12 +295,19 @@ template <typename T>
 inline bool StringToIntegerImpl(T* val, const char* const str,
                                 const int base = 0,
                                 const bool check_errno = true) {
-  // T is int64_t or uint64_T
+  // T is int64_t or uint64_t
   FLATBUFFERS_ASSERT(str);
+  if (val == nullptr || str == nullptr) {
+    if (val != nullptr) *val = 0;
+    return false;
+  }
   if (base <= 0) {
-    auto s = str;
-    while (*s && !is_digit(*s)) s++;
-    if (s[0] == '0' && is_alpha_char(s[1], 'X'))
+    const size_t len = std::char_traits<char>::length(str);
+    const span<const char> s =
+        len > 0 ? span<const char>(str, len) : span<const char>();
+    size_t i = 0;
+    while (i < s.size() && !is_digit(s[i])) ++i;
+    if (i + 1 < s.size() && s[i] == '0' && is_alpha_char(s[i + 1], 'X'))
       return StringToIntegerImpl(val, str, 16, check_errno);
     // if a prefix not match, try base=10
     return StringToIntegerImpl(val, str, 10, check_errno);
@@ -319,6 +329,10 @@ template <typename T>
 inline bool StringToFloatImpl(T* val, const char* const str) {
   // Type T must be either float or double.
   FLATBUFFERS_ASSERT(str && val);
+  if (val == nullptr || str == nullptr) {
+    if (val != nullptr) *val = 0;
+    return false;
+  }
   auto end = str;
   strtoval_impl(val, str, const_cast<char**>(&end));
   auto done = (end != str) && (*end == '\0');
@@ -341,6 +355,10 @@ inline bool StringToNumber(const char* s, T* val) {
   // If it is necessary, it could be solved with flatbuffers::enable_if<B,T>.
   static_assert(sizeof(T) < sizeof(int64_t), "unexpected type T");
   FLATBUFFERS_ASSERT(s && val);
+  if (s == nullptr || val == nullptr) {
+    if (val != nullptr) *val = 0;
+    return false;
+  }
   int64_t i64;
   // The errno check isn't needed, will return MAX/MIN on overflow.
   if (StringToIntegerImpl(&i64, s, 0, false)) {
@@ -377,10 +395,12 @@ inline bool StringToNumber<uint64_t>(const char* str, uint64_t* val) {
   // in the result type, which applies unsigned integer wraparound rules.
   // Fix this behaviour (except -0).
   if (*val) {
-    auto s = str;
-    while (*s && !is_digit(*s)) s++;
-    s = (s > str) ? (s - 1) : s;  // step back to one symbol
-    if (*s == '-') {
+    const size_t len = std::char_traits<char>::length(str);
+    const span<const char> s =
+        len > 0 ? span<const char>(str, len) : span<const char>();
+    size_t i = 0;
+    while (i < s.size() && !is_digit(s[i])) ++i;
+    if (i > 0 && s[i - 1] == '-') {
       // For unsigned types return the max to distinguish from
       // "no conversion can be performed".
       *val = (flatbuffers::numeric_limits<uint64_t>::max)();
@@ -516,6 +536,9 @@ std::string RelativeToRootPath(const std::string& project,
 // to a string. Returns the number of bytes generated.
 inline int ToUTF8(uint32_t ucc, std::string* out) {
   FLATBUFFERS_ASSERT(!(ucc & 0x80000000));  // Top bit can't be set.
+  if (out == nullptr || (ucc & 0x80000000u) != 0) {
+    return -1;
+  }
   // 6 possible encodings: http://en.wikipedia.org/wiki/UTF-8
   for (int i = 0; i < 6; i++) {
     // Max bits this encoding can represent.
@@ -537,34 +560,53 @@ inline int ToUTF8(uint32_t ucc, std::string* out) {
   return -1;
 }
 
-// Converts whatever prefix of the incoming string corresponds to a valid
-// UTF-8 sequence into a unicode code. The incoming pointer will have been
-// advanced past all bytes parsed.
-// returns -1 upon corrupt UTF-8 encoding (ignore the incoming pointer in
-// this case).
-inline int FromUTF8(const char** in) {
+namespace internal {
+
+inline int CountUTF8LeadingOnes(const uint8_t first) {
   int len = 0;
-  // Count leading 1 bits.
   for (int mask = 0x80; mask >= 0x04; mask >>= 1) {
-    if (**in & mask) {
+    if (first & mask) {
       len++;
     } else {
       break;
     }
   }
-  if ((static_cast<unsigned char>(**in) << len) & 0x80)
+  return len;
+}
+
+// Bounds-checked UTF-8 decoder operating on a span. Advances `*index` only on
+// success and never reads past `input.size()`. Returns -1 on invalid or
+// truncated UTF-8.
+inline int DecodeUTF8(const span<const char> input, size_t* index) {
+  if (index == nullptr || *index >= input.size()) {
+    return -1;
+  }
+  const uint8_t first = static_cast<uint8_t>(input[*index]);
+  const int len = CountUTF8LeadingOnes(first);
+  if ((static_cast<unsigned int>(first) << len) & 0x80u) {
     return -1;  // Bit after leading 1's must be 0.
-  if (!len) return *(*in)++;
+  }
+  if (len == 0) {
+    ++(*index);
+    return static_cast<int>(first);
+  }
   // UTF-8 encoded values with a length are between 2 and 4 bytes.
   if (len < 2 || len > 4) {
     return -1;
   }
+  const size_t seq_len = static_cast<size_t>(len);
+  if (seq_len > input.size() - *index) {
+    return -1;  // Truncated UTF-8 sequence before end of buffer.
+  }
   // Grab initial bits of the code.
-  int ucc = *(*in)++ & ((1 << (7 - len)) - 1);
-  for (int i = 0; i < len - 1; i++) {
-    if ((**in & 0xC0) != 0x80) return -1;  // Upper bits must 1 0.
+  int ucc = static_cast<int>(first & ((1u << (7 - len)) - 1u));
+  for (size_t i = 1; i < seq_len; ++i) {
+    const uint8_t cont = static_cast<uint8_t>(input[*index + i]);
+    if ((cont & 0xC0u) != 0x80u) {
+      return -1;  // Upper bits must be 1 0.
+    }
     ucc <<= 6;
-    ucc |= *(*in)++ & 0x3F;  // Grab 6 more bits of the code.
+    ucc |= static_cast<int>(cont & 0x3Fu);
   }
   // UTF-8 cannot encode values between 0xD800 and 0xDFFF (reserved for
   // UTF-16 surrogate pairs).
@@ -591,6 +633,53 @@ inline int FromUTF8(const char** in) {
         return -1;
       }
       break;
+  }
+  *index += seq_len;
+  return ucc;
+}
+
+}  // namespace internal
+
+// Converts whatever prefix of the incoming string corresponds to a valid
+// UTF-8 sequence into a unicode code. The incoming pointer will have been
+// advanced past all bytes parsed.
+// returns -1 upon corrupt UTF-8 encoding (ignore the incoming pointer in
+// this case).
+inline int FromUTF8(const char** in) {
+  if (in == nullptr || *in == nullptr) {
+    return -1;
+  }
+  const uint8_t first = static_cast<uint8_t>(**in);
+  const int len = internal::CountUTF8LeadingOnes(first);
+  if ((static_cast<unsigned int>(first) << len) & 0x80u) {
+    return -1;  // Bit after leading 1's must be 0.
+  }
+  if (len == 0) {
+    std::advance(*in, 1);
+    return static_cast<int>(first);
+  }
+  // UTF-8 encoded values with a length are between 2 and 4 bytes.
+  if (len < 2 || len > 4) {
+    return -1;
+  }
+  std::array<char, 4> buf = {{0, 0, 0, 0}};
+  buf[0] = static_cast<char>(first);
+  const size_t expected_len = static_cast<size_t>(len);
+  const char* p = *in;
+  size_t avail = 1;
+  for (; avail < expected_len; ++avail) {
+    std::advance(p, 1);
+    const uint8_t next = static_cast<uint8_t>(*p);
+    if ((next & 0xC0u) != 0x80u) {
+      return -1;  // Truncated (e.g. NUL) or invalid continuation byte.
+    }
+    buf[avail] = static_cast<char>(next);
+  }
+  size_t consumed = 0;
+  const int ucc =
+      internal::DecodeUTF8(span<const char>(buf.data(), avail), &consumed);
+  if (ucc >= 0) {
+    std::advance(*in, static_cast<std::ptrdiff_t>(consumed));
   }
   return ucc;
 }
@@ -626,10 +715,15 @@ inline std::string WordWrap(const std::string in, size_t max_length,
 
 inline bool EscapeString(const char* s, size_t length, std::string* _text,
                          bool allow_non_utf8, bool natural_utf8) {
+  if (_text == nullptr || (s == nullptr && length > 0)) {
+    return false;
+  }
   std::string& text = *_text;
   text += "\"";
-  for (uoffset_t i = 0; i < length; i++) {
-    char c = s[i];
+  const span<const char> input =
+      length > 0 ? span<const char>(s, length) : span<const char>();
+  for (size_t i = 0; i < input.size(); i++) {
+    char c = input[i];
     switch (c) {
       case '\n':
         text += "\\n";
@@ -657,8 +751,8 @@ inline bool EscapeString(const char* s, size_t length, std::string* _text,
           text += c;
         } else {
           // Not printable ASCII data. Let's see if it's valid UTF-8 first:
-          const char* utf8 = s + i;
-          int ucc = FromUTF8(&utf8);
+          size_t next_index = i;
+          int ucc = internal::DecodeUTF8(input, &next_index);
           if (ucc < 0) {
             if (allow_non_utf8) {
               text += "\\x";
@@ -680,8 +774,10 @@ inline bool EscapeString(const char* s, size_t length, std::string* _text,
             }
           } else {
             if (natural_utf8) {
-              // utf8 points to past all utf-8 bytes parsed
-              text.append(s + i, static_cast<size_t>(utf8 - s - i));
+              // next_index points to past all utf-8 bytes parsed.
+              for (size_t k = i; k < next_index; ++k) {
+                text += input[k];
+              }
             } else if (ucc <= 0xFFFF) {
               // Parses as Unicode within JSON's \uXXXX range, so use that.
               text += "\\u";
@@ -689,16 +785,16 @@ inline bool EscapeString(const char* s, size_t length, std::string* _text,
             } else if (ucc <= 0x10FFFF) {
               // Encode Unicode SMP values to a surrogate pair using two \u
               // escapes.
-              uint32_t base = ucc - 0x10000;
+              uint32_t base = static_cast<uint32_t>(ucc - 0x10000);
               auto high_surrogate = (base >> 10) + 0xD800;
               auto low_surrogate = (base & 0x03FF) + 0xDC00;
               text += "\\u";
-              text += IntToStringHex(high_surrogate, 4);
+              text += IntToStringHex(static_cast<int>(high_surrogate), 4);
               text += "\\u";
-              text += IntToStringHex(low_surrogate, 4);
+              text += IntToStringHex(static_cast<int>(low_surrogate), 4);
             }
             // Skip past characters recognized.
-            i = static_cast<uoffset_t>(utf8 - s - 1);
+            i = next_index - 1;
           }
         }
         break;
@@ -714,18 +810,24 @@ inline std::string BufferToHexText(const void* buffer, size_t buffer_size,
                                    const std::string& wrapped_line_suffix) {
   std::string text = wrapped_line_prefix;
   size_t start_offset = 0;
-  const char* s = reinterpret_cast<const char*>(buffer);
-  for (size_t i = 0; s && i < buffer_size; i++) {
+  const span<const uint8_t> bytes =
+      (buffer != nullptr && buffer_size > 0)
+          ? span<const uint8_t>(static_cast<const uint8_t*>(buffer),
+                                buffer_size)
+          : span<const uint8_t>();
+  for (size_t i = 0; i < bytes.size(); i++) {
     // Last iteration or do we have more?
-    bool have_more = i + 1 < buffer_size;
+    bool have_more = i + 1 < bytes.size();
     text += "0x";
-    text += IntToStringHex(static_cast<uint8_t>(s[i]), 2);
+    text += IntToStringHex(bytes[i], 2);
     if (have_more) {
       text += ',';
     }
     // If we have more to process and we reached max_length
+    const size_t current_line_len = text.size() - start_offset;
     if (have_more &&
-        text.size() + wrapped_line_suffix.size() >= start_offset + max_length) {
+        (wrapped_line_suffix.size() >= max_length ||
+         current_line_len >= max_length - wrapped_line_suffix.size())) {
       text += wrapped_line_suffix;
       text += '\n';
       start_offset = text.size();
