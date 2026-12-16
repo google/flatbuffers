@@ -17,6 +17,8 @@
 #include "flatbuffers/flatc.h"
 
 #include <algorithm>
+#include <array>
+#include <cstring>
 #include <limits>
 #include <list>
 #include <memory>
@@ -27,9 +29,644 @@
 #include "binary_annotator.h"
 #include "flatbuffers/code_generator.h"
 #include "flatbuffers/idl.h"
+#include "flatbuffers/stl_emulation.h"
 #include "flatbuffers/util.h"
 
 namespace flatbuffers {
+
+namespace {
+
+template <typename T>
+bool ReadScalarFromSpan(flatbuffers::span<const uint8_t> bytes, size_t offset,
+                        T* out) {
+  if (offset > bytes.size() || sizeof(T) > bytes.size() - offset) {
+    return false;
+  }
+  std::array<uint8_t, sizeof(T)> raw;
+  for (size_t i = 0; i < sizeof(T); ++i) {
+    raw[i] = bytes[offset + i];
+  }
+  T value;
+  std::memcpy(&value, raw.data(), sizeof(T));
+  *out = flatbuffers::EndianScalar(value);
+  return true;
+}
+
+bool HasExpectedIdentifier(flatbuffers::span<const uint8_t> payload,
+                           const std::string& expected_identifier) {
+  if (expected_identifier.size() < flatbuffers::kFileIdentifierLength) {
+    return false;
+  }
+  if (payload.size() <
+      sizeof(flatbuffers::uoffset_t) + flatbuffers::kFileIdentifierLength) {
+    return false;
+  }
+  for (size_t i = 0; i < flatbuffers::kFileIdentifierLength; ++i) {
+    if (payload[sizeof(flatbuffers::uoffset_t) + i] !=
+        static_cast<uint8_t>(expected_identifier[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const size_t kMaxVerifyDepth = 64;
+const size_t kMaxVerifyTables = 1000000;
+
+class BinarySpanVerifier {
+ public:
+  BinarySpanVerifier(flatbuffers::span<const uint8_t> payload,
+                     const flatbuffers::IDLOptions& opts,
+                     const std::string& filename, std::string* error_out,
+                     size_t initial_depth = 0, size_t initial_tables = 0)
+      : payload_(payload),
+        opts_(opts),
+        filename_(filename),
+        error_out_(error_out),
+        depth_(initial_depth),
+        num_tables_(initial_tables) {}
+
+  size_t num_tables() const { return num_tables_; }
+
+  bool VerifyStruct(const flatbuffers::StructDef& struct_def, size_t pos) {
+    if (!CheckRange(pos, struct_def.bytesize)) {
+      return Fail("is truncated for struct \"" + struct_def.name + "\".");
+    }
+    return true;
+  }
+
+  bool VerifyTable(const flatbuffers::StructDef& struct_def, size_t table_pos) {
+    if (depth_ >= kMaxVerifyDepth) {
+      return Fail("exceeds maximum nesting depth.");
+    }
+    if (num_tables_ >= kMaxVerifyTables) {
+      return Fail("exceeds maximum table count.");
+    }
+    ++depth_;
+    ++num_tables_;
+    struct DepthGuard {
+      explicit DepthGuard(size_t* d) : depth(d) {}
+      ~DepthGuard() { --(*depth); }
+      size_t* depth;
+    } depth_guard(&depth_);
+
+    flatbuffers::soffset_t vtable_rel = 0;
+    if (!ReadScalarFromSpan(payload_, table_pos, &vtable_rel)) {
+      return Fail("is truncated at table \"" + struct_def.name + "\".");
+    }
+
+    size_t vtable_offset = 0;
+    if (vtable_rel >= 0) {
+      const size_t rel = static_cast<size_t>(vtable_rel);
+      if (rel > table_pos) {
+        return Fail("has an out-of-bounds vtable.");
+      }
+      vtable_offset = table_pos - rel;
+    } else {
+      const uint64_t rel = static_cast<uint64_t>(-(vtable_rel + 1)) + 1ULL;
+      if (rel > static_cast<uint64_t>(payload_.size() - table_pos)) {
+        return Fail("has an out-of-bounds vtable.");
+      }
+      vtable_offset = table_pos + static_cast<size_t>(rel);
+    }
+
+    if (!CheckRange(vtable_offset, 2 * sizeof(flatbuffers::voffset_t))) {
+      return Fail("has an invalid vtable header.");
+    }
+
+    flatbuffers::voffset_t vtable_size = 0;
+    flatbuffers::voffset_t table_size = 0;
+    if (!ReadScalarFromSpan(payload_, vtable_offset, &vtable_size) ||
+        !ReadScalarFromSpan(payload_,
+                            vtable_offset + sizeof(flatbuffers::voffset_t),
+                            &table_size) ||
+        vtable_size < 2 * sizeof(flatbuffers::voffset_t) ||
+        (vtable_size % sizeof(flatbuffers::voffset_t)) != 0 ||
+        !CheckRange(vtable_offset, vtable_size) ||
+        table_size < sizeof(flatbuffers::soffset_t) ||
+        !CheckRange(table_pos, table_size)) {
+      return Fail("has an invalid vtable header.");
+    }
+
+    for (size_t slot = 2 * sizeof(flatbuffers::voffset_t);
+         slot < static_cast<size_t>(vtable_size);
+         slot += sizeof(flatbuffers::voffset_t)) {
+      flatbuffers::voffset_t field_offset = 0;
+      if (!ReadScalarFromSpan(payload_, vtable_offset + slot, &field_offset)) {
+        return Fail("has an invalid vtable.");
+      }
+      if (field_offset != 0 &&
+          (field_offset < sizeof(flatbuffers::soffset_t) ||
+           field_offset >= static_cast<size_t>(table_size))) {
+        return Fail("has an out-of-bounds vtable field offset.");
+      }
+    }
+
+    bool prev_present = false;
+    size_t prev_field_pos = 0;
+    bool prev_is_utype = false;
+    bool prev_is_utype_vector = false;
+    bool prev_is_vec64 = false;
+    bool prev_is_offset64 = false;
+
+    for (const flatbuffers::FieldDef* fd : struct_def.fields.vec) {
+      if (fd == nullptr) continue;
+
+      if (fd->value.offset >= vtable_size) {
+        prev_present = false;
+        continue;
+      }
+
+      flatbuffers::voffset_t field_offset = 0;
+      if (!ReadScalarFromSpan(payload_, vtable_offset + fd->value.offset,
+                              &field_offset)) {
+        return Fail("has an invalid vtable field entry.");
+      }
+      if (field_offset == 0) {
+        prev_present = false;
+        continue;
+      }
+
+      const flatbuffers::BaseType base_type = fd->value.type.base_type;
+      const bool is_vec64 = (base_type == flatbuffers::BASE_TYPE_VECTOR64);
+      const bool is_off64 = fd->offset64 || is_vec64;
+
+      size_t field_inline_size = 0;
+      if (is_off64 && !flatbuffers::IsScalar(base_type) &&
+          !flatbuffers::IsStruct(fd->value.type)) {
+        field_inline_size = sizeof(flatbuffers::uoffset64_t);
+      } else {
+        field_inline_size = flatbuffers::InlineSize(fd->value.type);
+      }
+
+      if (field_inline_size == 0 ||
+          field_inline_size > static_cast<size_t>(table_size) - field_offset) {
+        return Fail("has field \"" + fd->name + "\" exceeding table size.");
+      }
+
+      const size_t field_pos = table_pos + static_cast<size_t>(field_offset);
+
+      if (!flatbuffers::IsScalar(base_type)) {
+        switch (base_type) {
+          case flatbuffers::BASE_TYPE_STRING: {
+            size_t str_pos = 0;
+            if (!ReadOffset(field_pos, is_off64, &str_pos) ||
+                !VerifyString(str_pos)) {
+              return false;
+            }
+            break;
+          }
+          case flatbuffers::BASE_TYPE_STRUCT: {
+            if (fd->value.type.struct_def == nullptr) {
+              return Fail("has missing struct definition for field \"" +
+                          fd->name + "\".");
+            }
+            if (fd->value.type.struct_def->fixed) {
+              if (!VerifyStruct(*fd->value.type.struct_def, field_pos)) {
+                return false;
+              }
+            } else {
+              size_t sub_pos = 0;
+              if (!ReadOffset(field_pos, is_off64, &sub_pos) ||
+                  !VerifyTable(*fd->value.type.struct_def, sub_pos)) {
+                return false;
+              }
+            }
+            break;
+          }
+          case flatbuffers::BASE_TYPE_UNION: {
+            if (!prev_present || !prev_is_utype) {
+              return Fail("has union field \"" + fd->name +
+                          "\" without a preceding union type.");
+            }
+            uint8_t union_type_byte = 0;
+            if (!ReadScalarFromSpan(payload_, prev_field_pos,
+                                    &union_type_byte)) {
+              return Fail("has an unreadable union type for field \"" +
+                          fd->name + "\".");
+            }
+            size_t member_pos = 0;
+            if (!ReadOffset(field_pos, is_off64, &member_pos) ||
+                !VerifyUnionValue(fd->value.type, union_type_byte,
+                                  member_pos)) {
+              return false;
+            }
+            break;
+          }
+          case flatbuffers::BASE_TYPE_VECTOR:
+          case flatbuffers::BASE_TYPE_VECTOR64: {
+            size_t vec_pos = 0;
+            if (!ReadOffset(field_pos, is_off64, &vec_pos)) {
+              return false;
+            }
+            if (fd->value.type.element == flatbuffers::BASE_TYPE_UNION) {
+              if (!prev_present || !prev_is_utype_vector) {
+                return Fail("has union vector field \"" + fd->name +
+                            "\" without a preceding type vector.");
+              }
+              size_t type_vec_pos = 0;
+              if (!ReadOffset(prev_field_pos, prev_is_offset64,
+                              &type_vec_pos) ||
+                  !VerifyVector(*fd, vec_pos, true, type_vec_pos,
+                                prev_is_vec64)) {
+                return false;
+              }
+            } else if (!VerifyVector(*fd, vec_pos, false, 0, false)) {
+              return false;
+            }
+            break;
+          }
+          default:
+            break;
+        }
+      }
+
+      prev_present = true;
+      prev_field_pos = field_pos;
+      prev_is_utype = (base_type == flatbuffers::BASE_TYPE_UTYPE);
+      prev_is_utype_vector =
+          flatbuffers::IsVector(base_type) &&
+          fd->value.type.element == flatbuffers::BASE_TYPE_UTYPE;
+      prev_is_vec64 = is_vec64;
+      prev_is_offset64 = is_off64;
+    }
+
+    return true;
+  }
+
+ private:
+  bool Fail(const std::string& detail) {
+    *error_out_ = "binary \"" + filename_ + "\" " + detail;
+    return false;
+  }
+
+  bool CheckRange(size_t offset, size_t size) const {
+    return offset <= payload_.size() && size <= payload_.size() - offset;
+  }
+
+  bool ReadOffset(size_t pos, bool is_offset64, size_t* target_out) {
+    uint64_t rel = 0;
+    if (is_offset64) {
+      flatbuffers::uoffset64_t off64 = 0;
+      if (!ReadScalarFromSpan(payload_, pos, &off64)) {
+        return Fail("has a truncated 64-bit offset.");
+      }
+      rel = off64;
+    } else {
+      flatbuffers::uoffset_t off32 = 0;
+      if (!ReadScalarFromSpan(payload_, pos, &off32)) {
+        return Fail("has a truncated offset.");
+      }
+      rel = off32;
+    }
+    if (rel == 0 || rel > static_cast<uint64_t>(payload_.size() - pos)) {
+      return Fail("has an out-of-bounds offset.");
+    }
+    *target_out = pos + static_cast<size_t>(rel);
+    return true;
+  }
+
+  bool VerifyString(size_t str_pos) {
+    flatbuffers::uoffset_t len = 0;
+    if (!ReadScalarFromSpan(payload_, str_pos, &len)) {
+      return Fail("has a truncated string length.");
+    }
+    const size_t data_pos = str_pos + sizeof(flatbuffers::uoffset_t);
+    const size_t remaining = payload_.size() - data_pos;
+    // Require room for `len` bytes plus the mandatory trailing NUL byte.
+    if (static_cast<uint64_t>(len) >= static_cast<uint64_t>(remaining)) {
+      return Fail("has an out-of-bounds string length.");
+    }
+    if (payload_[data_pos + static_cast<size_t>(len)] != 0) {
+      return Fail("has a non-NUL-terminated string.");
+    }
+    return true;
+  }
+
+  bool VerifyUnionValue(const flatbuffers::Type& union_type, uint8_t type_byte,
+                        size_t target_pos) {
+    if (union_type.enum_def == nullptr) {
+      return Fail("has missing union enum definition.");
+    }
+    const flatbuffers::EnumVal* ev =
+        union_type.enum_def->ReverseLookup(type_byte, true);
+    if (ev == nullptr) {
+      return Fail("has an unknown union type value.");
+    }
+    switch (ev->union_type.base_type) {
+      case flatbuffers::BASE_TYPE_STRUCT: {
+        if (ev->union_type.struct_def == nullptr) {
+          return Fail("has missing union struct definition.");
+        }
+        if (ev->union_type.struct_def->fixed) {
+          return VerifyStruct(*ev->union_type.struct_def, target_pos);
+        }
+        return VerifyTable(*ev->union_type.struct_def, target_pos);
+      }
+      case flatbuffers::BASE_TYPE_STRING:
+        return VerifyString(target_pos);
+      default:
+        return Fail("has an invalid union member type.");
+    }
+  }
+
+  bool VerifyNestedFlatBuffer(const flatbuffers::StructDef& nested_root,
+                              size_t offset, size_t size) {
+    if (size < sizeof(flatbuffers::uoffset_t) || !CheckRange(offset, size)) {
+      return Fail("has a truncated nested FlatBuffer.");
+    }
+    const flatbuffers::span<const uint8_t> nested_span(&payload_[offset], size);
+    flatbuffers::uoffset_t nested_root_offset = 0;
+    if (!ReadScalarFromSpan(nested_span, 0, &nested_root_offset) ||
+        nested_root_offset < sizeof(flatbuffers::uoffset_t) ||
+        nested_root_offset > nested_span.size()) {
+      return Fail("has an out-of-bounds nested FlatBuffer root offset.");
+    }
+    BinarySpanVerifier nested_verifier(nested_span, opts_, filename_,
+                                       error_out_, depth_, num_tables_);
+    const bool ok =
+        nested_root.fixed
+            ? nested_verifier.VerifyStruct(
+                  nested_root, static_cast<size_t>(nested_root_offset))
+            : nested_verifier.VerifyTable(
+                  nested_root, static_cast<size_t>(nested_root_offset));
+    num_tables_ = nested_verifier.num_tables();
+    return ok;
+  }
+
+  bool VerifyVector(const flatbuffers::FieldDef& fd, size_t vec_pos,
+                    bool has_type_vec, size_t type_vec_pos,
+                    bool type_vec_is_64) {
+    const bool is_vec64 =
+        (fd.value.type.base_type == flatbuffers::BASE_TYPE_VECTOR64);
+    const size_t len_size = is_vec64 ? sizeof(flatbuffers::uoffset64_t)
+                                     : sizeof(flatbuffers::uoffset_t);
+    uint64_t vec_len = 0;
+    if (is_vec64) {
+      flatbuffers::uoffset64_t len64 = 0;
+      if (!ReadScalarFromSpan(payload_, vec_pos, &len64)) {
+        return Fail("has a truncated 64-bit vector length.");
+      }
+      vec_len = len64;
+    } else {
+      flatbuffers::uoffset_t len32 = 0;
+      if (!ReadScalarFromSpan(payload_, vec_pos, &len32)) {
+        return Fail("has a truncated vector length.");
+      }
+      vec_len = len32;
+    }
+
+    const size_t data_pos = vec_pos + len_size;
+    const flatbuffers::Type elem_type = fd.value.type.VectorType();
+
+    size_t elem_size = 0;
+    if (flatbuffers::IsStruct(elem_type)) {
+      if (elem_type.struct_def == nullptr) {
+        return Fail("has missing struct definition for vector field \"" +
+                    fd.name + "\".");
+      }
+      elem_size = elem_type.struct_def->bytesize;
+    } else if (elem_type.base_type == flatbuffers::BASE_TYPE_STRING ||
+               elem_type.base_type == flatbuffers::BASE_TYPE_STRUCT ||
+               elem_type.base_type == flatbuffers::BASE_TYPE_UNION) {
+      elem_size = sizeof(flatbuffers::uoffset_t);
+    } else if (flatbuffers::IsScalar(elem_type.base_type)) {
+      elem_size = flatbuffers::SizeOf(elem_type.base_type);
+    }
+
+    if (elem_size == 0) {
+      return Fail("has an invalid vector element size.");
+    }
+    const size_t remaining = payload_.size() - data_pos;
+    if (vec_len > static_cast<uint64_t>(remaining / elem_size)) {
+      return Fail("has an out-of-bounds vector length.");
+    }
+    const size_t total_bytes = static_cast<size_t>(vec_len) * elem_size;
+
+    if (fd.flexbuffer && opts_.json_nested_flexbuffers &&
+        elem_type.base_type == flatbuffers::BASE_TYPE_UCHAR &&
+        total_bytes > 0) {
+      std::vector<uint8_t> reuse_tracker;
+      if (!flexbuffers::VerifyBuffer(&payload_[data_pos], total_bytes,
+                                     &reuse_tracker)) {
+        return Fail("has an invalid nested FlexBuffer.");
+      }
+    }
+
+    if (fd.nested_flatbuffer != nullptr && opts_.json_nested_flatbuffers &&
+        elem_type.base_type == flatbuffers::BASE_TYPE_UCHAR) {
+      if (!VerifyNestedFlatBuffer(*fd.nested_flatbuffer, data_pos,
+                                  total_bytes)) {
+        return false;
+      }
+    }
+
+    if (elem_type.base_type == flatbuffers::BASE_TYPE_STRING) {
+      for (size_t i = 0; i < static_cast<size_t>(vec_len); ++i) {
+        size_t str_pos = 0;
+        if (!ReadOffset(data_pos + i * sizeof(flatbuffers::uoffset_t), false,
+                        &str_pos) ||
+            !VerifyString(str_pos)) {
+          return false;
+        }
+      }
+    } else if (elem_type.base_type == flatbuffers::BASE_TYPE_STRUCT &&
+               !flatbuffers::IsStruct(elem_type)) {
+      if (elem_type.struct_def == nullptr) {
+        return Fail("has missing table definition for vector field \"" +
+                    fd.name + "\".");
+      }
+      for (size_t i = 0; i < static_cast<size_t>(vec_len); ++i) {
+        size_t tbl_pos = 0;
+        if (!ReadOffset(data_pos + i * sizeof(flatbuffers::uoffset_t), false,
+                        &tbl_pos) ||
+            !VerifyTable(*elem_type.struct_def, tbl_pos)) {
+          return false;
+        }
+      }
+    } else if (elem_type.base_type == flatbuffers::BASE_TYPE_UNION) {
+      if (!has_type_vec) {
+        return Fail("has union vector without type vector.");
+      }
+      const size_t type_len_size = type_vec_is_64
+                                       ? sizeof(flatbuffers::uoffset64_t)
+                                       : sizeof(flatbuffers::uoffset_t);
+      uint64_t type_vec_len = 0;
+      if (type_vec_is_64) {
+        flatbuffers::uoffset64_t tlen64 = 0;
+        if (!ReadScalarFromSpan(payload_, type_vec_pos, &tlen64)) {
+          return Fail("has a truncated union type vector length.");
+        }
+        type_vec_len = tlen64;
+      } else {
+        flatbuffers::uoffset_t tlen32 = 0;
+        if (!ReadScalarFromSpan(payload_, type_vec_pos, &tlen32)) {
+          return Fail("has a truncated union type vector length.");
+        }
+        type_vec_len = tlen32;
+      }
+      const size_t type_data_pos = type_vec_pos + type_len_size;
+      if (type_vec_len != vec_len ||
+          !CheckRange(type_data_pos, static_cast<size_t>(vec_len))) {
+        return Fail("has a mismatched or truncated union type vector.");
+      }
+      for (size_t i = 0; i < static_cast<size_t>(vec_len); ++i) {
+        const uint8_t u_type = payload_[type_data_pos + i];
+        size_t member_pos = 0;
+        if (!ReadOffset(data_pos + i * sizeof(flatbuffers::uoffset_t), false,
+                        &member_pos) ||
+            !VerifyUnionValue(elem_type, u_type, member_pos)) {
+          return false;
+        }
+      }
+    }
+
+    return true;
+  }
+
+  flatbuffers::span<const uint8_t> payload_;
+  const flatbuffers::IDLOptions& opts_;
+  const std::string& filename_;
+  std::string* error_out_;
+  size_t depth_;
+  size_t num_tables_;
+};
+
+bool ValidateBinaryFlatBuffer(flatbuffers::span<const uint8_t> binary_data,
+                              const std::string& filename,
+                              const flatbuffers::Parser& parser,
+                              bool size_prefixed, bool raw_binary,
+                              size_t* push_size_out, std::string* error_out) {
+  if (!raw_binary && parser.file_identifier_.empty()) {
+    *error_out = "current schema has no file_identifier: cannot test if \"" +
+                 filename +
+                 "\" matches the schema, use --raw-binary to read this file"
+                 " anyway.";
+    return false;
+  }
+
+  const size_t prefix_size = size_prefixed ? sizeof(flatbuffers::uoffset_t) : 0;
+  if (binary_data.size() < prefix_size + sizeof(flatbuffers::uoffset_t)) {
+    *error_out = "binary \"" + filename + "\" is too short to be a FlatBuffer.";
+    return false;
+  }
+
+  size_t payload_offset = 0;
+  size_t payload_size = binary_data.size();
+  if (size_prefixed) {
+    flatbuffers::uoffset_t prefixed_size = 0;
+    if (!ReadScalarFromSpan(binary_data, 0, &prefixed_size) ||
+        prefixed_size > binary_data.size() - prefix_size) {
+      *error_out =
+          "binary \"" + filename + "\" size prefix exceeds buffer length.";
+      return false;
+    }
+    payload_offset = prefix_size;
+    payload_size = prefixed_size;
+  }
+
+  if (payload_size < sizeof(flatbuffers::uoffset_t)) {
+    *error_out = "binary \"" + filename + "\" is too short to be a FlatBuffer.";
+    return false;
+  }
+
+  const flatbuffers::span<const uint8_t> payload(&binary_data[payload_offset],
+                                                 payload_size);
+
+  if (!raw_binary && !HasExpectedIdentifier(payload, parser.file_identifier_)) {
+    *error_out = "binary \"" + filename +
+                 "\" does not have expected file_identifier \"" +
+                 parser.file_identifier_ +
+                 "\", use --raw-binary to read this file anyway.";
+    return false;
+  }
+
+  flatbuffers::uoffset_t root_offset = 0;
+  if (!ReadScalarFromSpan(payload, 0, &root_offset) ||
+      root_offset < sizeof(flatbuffers::uoffset_t) ||
+      root_offset > payload.size()) {
+    *error_out =
+        "binary \"" + filename + "\" has an out-of-bounds root offset.";
+    return false;
+  }
+
+  if (parser.root_struct_def_ != nullptr) {
+    BinarySpanVerifier verifier(payload, parser.opts, filename, error_out);
+    const size_t root_pos = static_cast<size_t>(root_offset);
+    if (parser.root_struct_def_->fixed) {
+      if (!verifier.VerifyStruct(*parser.root_struct_def_, root_pos)) {
+        return false;
+      }
+    } else {
+      if (!verifier.VerifyTable(*parser.root_struct_def_, root_pos)) {
+        return false;
+      }
+    }
+  }
+
+  *push_size_out =
+      size_prefixed ? (prefix_size + payload_size) : binary_data.size();
+  return true;
+}
+
+bool ParseFileIntoParser(flatbuffers::Parser& parser,
+                         const std::string& filename,
+                         const std::string& contents,
+                         const std::vector<const char*>& include_directories) {
+  auto local_include_directory = flatbuffers::StripFileName(filename);
+
+  std::vector<const char*> inc_directories;
+  inc_directories.reserve(include_directories.size() + 2);
+  inc_directories.insert(inc_directories.end(), include_directories.begin(),
+                         include_directories.end());
+  inc_directories.push_back(local_include_directory.c_str());
+  inc_directories.push_back(nullptr);
+
+  return parser.Parse(contents.c_str(), inc_directories.data(),
+                      filename.c_str());
+}
+
+enum class ConformLoadStatus { OK, ERROR_WITH_USAGE, ERROR_NO_USAGE };
+
+ConformLoadStatus LoadConformSchema(const FlatCOptions& options,
+                                    flatbuffers::Parser* conform_parser,
+                                    std::string* error_out,
+                                    std::string* warn_out) {
+  conform_parser->opts.lang_to_generate = options.opts.lang_to_generate;
+  if (options.conform_to_schema.empty()) {
+    return ConformLoadStatus::OK;
+  }
+
+  std::string contents;
+  if (!flatbuffers::LoadFile(options.conform_to_schema.c_str(), true,
+                             &contents)) {
+    *error_out = "unable to load schema: " + options.conform_to_schema;
+    return ConformLoadStatus::ERROR_WITH_USAGE;
+  }
+
+  if (flatbuffers::GetExtension(options.conform_to_schema) ==
+      reflection::SchemaExtension()) {
+    if (!conform_parser->Deserialize(
+            reinterpret_cast<const uint8_t*>(contents.data()),
+            contents.size())) {
+      *error_out = "failed to load binary schema: " + options.conform_to_schema;
+      return ConformLoadStatus::ERROR_NO_USAGE;
+    }
+    return ConformLoadStatus::OK;
+  }
+
+  if (!ParseFileIntoParser(*conform_parser, options.conform_to_schema, contents,
+                           options.conform_include_directories)) {
+    *error_out = conform_parser->error_;
+    return ConformLoadStatus::ERROR_NO_USAGE;
+  }
+  if (!conform_parser->error_.empty()) {
+    *warn_out = conform_parser->error_;
+  }
+  return ConformLoadStatus::OK;
+}
+
+}  // namespace
 
 static const char* FLATC_VERSION() { return FLATBUFFERS_VERSION(); }
 
@@ -37,16 +674,9 @@ void FlatCompiler::ParseFile(
     flatbuffers::Parser& parser, const std::string& filename,
     const std::string& contents,
     const std::vector<const char*>& include_directories) const {
-  auto local_include_directory = flatbuffers::StripFileName(filename);
-
-  std::vector<const char*> inc_directories;
-  inc_directories.insert(inc_directories.end(), include_directories.begin(),
-                         include_directories.end());
-  inc_directories.push_back(local_include_directory.c_str());
-  inc_directories.push_back(nullptr);
-
-  if (!parser.Parse(contents.c_str(), &inc_directories[0], filename.c_str())) {
+  if (!ParseFileIntoParser(parser, filename, contents, include_directories)) {
     Error(parser.error_, false, false);
+    return;
   }
   if (!parser.error_.empty()) {
     Warn(parser.error_, false);
@@ -56,19 +686,23 @@ void FlatCompiler::ParseFile(
 void FlatCompiler::LoadBinarySchema(flatbuffers::Parser& parser,
                                     const std::string& filename,
                                     const std::string& contents) {
-  if (!parser.Deserialize(reinterpret_cast<const uint8_t*>(contents.c_str()),
+  if (!parser.Deserialize(reinterpret_cast<const uint8_t*>(contents.data()),
                           contents.size())) {
     Error("failed to load binary schema: " + filename, false, false);
   }
 }
 
 void FlatCompiler::Warn(const std::string& warn, bool show_exe_name) const {
-  params_.warn_fn(this, warn, show_exe_name);
+  if (params_.warn_fn) {
+    params_.warn_fn(this, warn, show_exe_name);
+  }
 }
 
 void FlatCompiler::Error(const std::string& err, bool usage,
                          bool show_exe_name) const {
-  params_.error_fn(this, err, usage, show_exe_name);
+  if (params_.error_fn) {
+    params_.error_fn(this, err, usage, show_exe_name);
+  }
 }
 
 const static FlatCOption flatc_options[] = {
@@ -287,23 +921,29 @@ const static FlatCOption flatc_options[] = {
 auto cmp = [](FlatCOption a, FlatCOption b) { return a.long_opt < b.long_opt; };
 static std::set<FlatCOption, decltype(cmp)> language_options(cmp);
 
-static void AppendTextWrappedString(std::stringstream& ss, std::string& text,
-                                    size_t max_col, size_t start_col) {
-  size_t max_line_length = max_col - start_col;
-
-  if (text.length() > max_line_length) {
-    size_t ideal_break_location = text.rfind(' ', max_line_length);
-    size_t length = std::min(max_line_length, ideal_break_location);
-    ss << text.substr(0, length) << "\n";
-    ss << std::string(start_col, ' ');
-    std::string rest_of_description = text.substr(
-        ((ideal_break_location < max_line_length || text.at(length) == ' ')
-             ? length + 1
-             : length));
-    AppendTextWrappedString(ss, rest_of_description, max_col, start_col);
-  } else {
+static void AppendTextWrappedString(std::stringstream& ss,
+                                    const std::string& text, size_t max_col,
+                                    size_t start_col) {
+  if (start_col >= max_col) {
     ss << text;
+    return;
   }
+  const size_t max_line_length = max_col - start_col;
+  size_t pos = 0;
+  while (text.length() - pos > max_line_length) {
+    const size_t search_end = pos + max_line_length;
+    const size_t found = text.rfind(' ', search_end);
+    const size_t ideal_break_location =
+        (found != std::string::npos && found >= pos) ? (found - pos)
+                                                     : std::string::npos;
+    const size_t length = std::min(max_line_length, ideal_break_location);
+    ss << text.substr(pos, length) << "\n";
+    ss << std::string(start_col, ' ');
+    const bool skip_space =
+        (ideal_break_location < max_line_length) || (text[pos + length] == ' ');
+    pos += skip_space ? (length + 1) : length;
+  }
+  ss << text.substr(pos);
 }
 
 static void AppendOption(std::stringstream& ss, const FlatCOption& option,
@@ -363,17 +1003,19 @@ std::string FlatCompiler::GetShortUsageString(
   std::stringstream ss;
   ss << "Usage: " << program_name << " [";
 
+  bool first = true;
   for (const FlatCOption& option : language_options) {
+    if (!first) ss << ", ";
+    first = false;
     AppendShortOption(ss, option);
-    ss << ", ";
   }
 
   for (const FlatCOption& option : flatc_options) {
+    if (!first) ss << ", ";
+    first = false;
     AppendShortOption(ss, option);
-    ss << ", ";
   }
 
-  ss.seekp(-2, ss.cur);
   ss << "]... FILE... [-- BINARY_FILE...]";
   std::string help = ss.str();
   std::stringstream ss_textwrap;
@@ -413,6 +1055,10 @@ void FlatCompiler::AnnotateBinaries(const uint8_t* binary_schema,
                                     const uint64_t binary_schema_size,
                                     const FlatCOptions& options) {
   const std::string& schema_filename = options.annotate_schema;
+  if (binary_schema == nullptr || binary_schema_size == 0) {
+    Error("could not parse a value binary schema from: " + schema_filename);
+    return;
+  }
 
   for (const std::string& filename : options.filenames) {
     std::string binary_contents;
@@ -421,13 +1067,13 @@ void FlatCompiler::AnnotateBinaries(const uint8_t* binary_schema,
       continue;
     }
 
-    const uint8_t* binary =
-        reinterpret_cast<const uint8_t*>(binary_contents.c_str());
-    const size_t binary_size = binary_contents.size();
+    const flatbuffers::span<const uint8_t> binary(
+        reinterpret_cast<const uint8_t*>(binary_contents.data()),
+        binary_contents.size());
     const bool is_size_prefixed = options.opts.size_prefixed;
 
     flatbuffers::BinaryAnnotator binary_annotator(
-        binary_schema, binary_schema_size, binary, binary_size,
+        binary_schema, binary_schema_size, binary.data(), binary.size(),
         is_size_prefixed);
 
     auto annotations = binary_annotator.Annotate();
@@ -441,7 +1087,7 @@ void FlatCompiler::AnnotateBinaries(const uint8_t* binary_schema,
     // could output the raw annotations instead and have third-party tools
     // use them to generate their own output.
     flatbuffers::AnnotatedBinaryTextGenerator text_generator(
-        text_gen_opts, annotations, binary, binary_size);
+        text_gen_opts, annotations, binary.data(), binary.size());
 
     text_generator.Generate(filename, schema_filename);
   }
@@ -449,49 +1095,83 @@ void FlatCompiler::AnnotateBinaries(const uint8_t* binary_schema,
 
 FlatCOptions FlatCompiler::ParseFromCommandLineArguments(int argc,
                                                          const char** argv) {
-  if (argc <= 1) {
-    Error("Need to provide at least one argument.");
-  }
-
   FlatCOptions options;
 
-  options.program_name = std::string(argv[0]);
+  if (argc <= 0 || argv == nullptr) {
+    Error("Need to provide at least one argument.");
+    return options;
+  }
+
+  const flatbuffers::span<const char* const> args(argv,
+                                                  static_cast<size_t>(argc));
+
+  if (args.size() <= 1) {
+    Error("Need to provide at least one argument.");
+    return options;
+  }
+
+  options.program_name = args[0] != nullptr ? std::string(args[0]) : "";
 
   IDLOptions& opts = options.opts;
 
-  for (int argi = 1; argi < argc; argi++) {
-    std::string arg = argv[argi];
-    if (arg[0] == '-') {
-      if (options.filenames.size() && arg[1] != '-')
+  size_t argi = 1;
+  auto next_arg = [&](const std::string& error_msg, std::string* out) -> bool {
+    if (argi + 1 >= args.size() || args[argi + 1] == nullptr) {
+      Error(error_msg, true);
+      return false;
+    }
+    ++argi;
+    *out = args[argi];
+    return true;
+  };
+
+  for (; argi < args.size(); argi++) {
+    if (args[argi] == nullptr) {
+      Error("null commandline argument", true);
+      return options;
+    }
+    std::string arg = args[argi];
+    if (!arg.empty() && arg[0] == '-') {
+      if (options.filenames.size() && (arg.size() < 2 || arg[1] != '-')) {
         Error("invalid option location: " + arg, true);
+        return options;
+      }
       if (arg == "-o") {
-        if (++argi >= argc) Error("missing path following: " + arg, true);
-        options.output_path = flatbuffers::ConCatPathFileName(
-            flatbuffers::PosixPath(argv[argi]), "");
+        std::string val;
+        if (!next_arg("missing path following: " + arg, &val)) return options;
+        options.output_path =
+            flatbuffers::ConCatPathFileName(flatbuffers::PosixPath(val), "");
       } else if (arg == "-I") {
-        if (++argi >= argc) Error("missing path following: " + arg, true);
+        std::string val;
+        if (!next_arg("missing path following: " + arg, &val)) return options;
         options.include_directories_storage.push_back(
-            flatbuffers::PosixPath(argv[argi]));
+            flatbuffers::PosixPath(val));
         options.include_directories.push_back(
             options.include_directories_storage.back().c_str());
       } else if (arg == "--bfbs-filenames") {
-        if (++argi > argc) Error("missing path following: " + arg, true);
-        opts.project_root = argv[argi];
-        if (!DirExists(opts.project_root.c_str()))
+        if (!next_arg("missing path following: " + arg, &opts.project_root)) {
+          return options;
+        }
+        if (!DirExists(opts.project_root.c_str())) {
           Error(arg + " is not a directory: " + opts.project_root);
+          return options;
+        }
       } else if (arg == "--conform") {
-        if (++argi >= argc) Error("missing path following: " + arg, true);
-        options.conform_to_schema = flatbuffers::PosixPath(argv[argi]);
+        std::string val;
+        if (!next_arg("missing path following: " + arg, &val)) return options;
+        options.conform_to_schema = flatbuffers::PosixPath(val);
       } else if (arg == "--conform-includes") {
-        if (++argi >= argc) Error("missing path following: " + arg, true);
+        std::string val;
+        if (!next_arg("missing path following: " + arg, &val)) return options;
         options.include_directories_storage.push_back(
-            flatbuffers::PosixPath(argv[argi]));
+            flatbuffers::PosixPath(val));
         options.conform_include_directories.push_back(
             options.include_directories_storage.back().c_str());
       } else if (arg == "--include-prefix") {
-        if (++argi >= argc) Error("missing path following: " + arg, true);
-        opts.include_prefix = flatbuffers::ConCatPathFileName(
-            flatbuffers::PosixPath(argv[argi]), "");
+        std::string val;
+        if (!next_arg("missing path following: " + arg, &val)) return options;
+        opts.include_prefix =
+            flatbuffers::ConCatPathFileName(flatbuffers::PosixPath(val), "");
       } else if (arg == "--keep-prefix") {
         opts.keep_prefix = true;
       } else if (arg == "--strict-json") {
@@ -501,14 +1181,18 @@ FlatCOptions FlatCompiler::ParseFromCommandLineArguments(int argc,
       } else if (arg == "--natural-utf8") {
         opts.natural_utf8 = true;
       } else if (arg == "--go-namespace") {
-        if (++argi >= argc) Error("missing golang namespace" + arg, true);
-        opts.go_namespace = argv[argi];
+        if (!next_arg("missing golang namespace" + arg, &opts.go_namespace)) {
+          return options;
+        }
       } else if (arg == "--go-import") {
-        if (++argi >= argc) Error("missing golang import" + arg, true);
-        opts.go_import = argv[argi];
+        if (!next_arg("missing golang import" + arg, &opts.go_import)) {
+          return options;
+        }
       } else if (arg == "--go-module-name") {
-        if (++argi >= argc) Error("missing golang module name" + arg, true);
-        opts.go_module_name = argv[argi];
+        if (!next_arg("missing golang module name" + arg,
+                      &opts.go_module_name)) {
+          return options;
+        }
       } else if (arg == "--defaults-json") {
         opts.output_default_scalars_in_json = true;
       } else if (arg == "--unknown-json") {
@@ -535,34 +1219,48 @@ FlatCOptions FlatCompiler::ParseFromCommandLineArguments(int argc,
       } else if (arg == "--gen-absl-hash") {
         opts.gen_absl_hash = true;
       } else if (arg == "--cpp-include") {
-        if (++argi >= argc) Error("missing include following: " + arg, true);
-        opts.cpp_includes.push_back(argv[argi]);
+        std::string val;
+        if (!next_arg("missing include following: " + arg, &val)) {
+          return options;
+        }
+        opts.cpp_includes.push_back(val);
       } else if (arg == "--cpp-ptr-type") {
-        if (++argi >= argc) Error("missing type following: " + arg, true);
-        opts.cpp_object_api_pointer_type = argv[argi];
+        if (!next_arg("missing type following: " + arg,
+                      &opts.cpp_object_api_pointer_type)) {
+          return options;
+        }
       } else if (arg == "--cpp-str-type") {
-        if (++argi >= argc) Error("missing type following: " + arg, true);
-        opts.cpp_object_api_string_type = argv[argi];
+        if (!next_arg("missing type following: " + arg,
+                      &opts.cpp_object_api_string_type)) {
+          return options;
+        }
       } else if (arg == "--cpp-str-flex-ctor") {
         opts.cpp_object_api_string_flexible_constructor = true;
       } else if (arg == "--no-cpp-direct-copy") {
         opts.cpp_direct_copy = false;
       } else if (arg == "--cpp-field-case-style") {
-        if (++argi >= argc) Error("missing case style following: " + arg, true);
-        if (!strcmp(argv[argi], "unchanged"))
+        std::string val;
+        if (!next_arg("missing case style following: " + arg, &val)) {
+          return options;
+        }
+        if (val == "unchanged")
           opts.cpp_object_api_field_case_style =
               IDLOptions::CaseStyle_Unchanged;
-        else if (!strcmp(argv[argi], "upper"))
+        else if (val == "upper")
           opts.cpp_object_api_field_case_style = IDLOptions::CaseStyle_Upper;
-        else if (!strcmp(argv[argi], "lower"))
+        else if (val == "lower")
           opts.cpp_object_api_field_case_style = IDLOptions::CaseStyle_Lower;
-        else
-          Error("unknown case style: " + std::string(argv[argi]), true);
+        else {
+          Error("unknown case style: " + val, true);
+          return options;
+        }
       } else if (arg == "--gen-nullable") {
         opts.gen_nullable = true;
       } else if (arg == "--java-package-prefix") {
-        if (++argi >= argc) Error("missing prefix following: " + arg, true);
-        opts.java_package_prefix = argv[argi];
+        if (!next_arg("missing prefix following: " + arg,
+                      &opts.java_package_prefix)) {
+          return options;
+        }
       } else if (arg == "--java-checkerframework") {
         opts.java_checkerframework = true;
       } else if (arg == "--gen-generated") {
@@ -572,11 +1270,15 @@ FlatCOptions FlatCompiler::ParseFromCommandLineArguments(int argc,
       } else if (arg == "--gen-json-emit") {
         opts.gen_json_coders = true;
       } else if (arg == "--object-prefix") {
-        if (++argi >= argc) Error("missing prefix following: " + arg, true);
-        opts.object_prefix = argv[argi];
+        if (!next_arg("missing prefix following: " + arg,
+                      &opts.object_prefix)) {
+          return options;
+        }
       } else if (arg == "--object-suffix") {
-        if (++argi >= argc) Error("missing suffix following: " + arg, true);
-        opts.object_suffix = argv[argi];
+        if (!next_arg("missing suffix following: " + arg,
+                      &opts.object_suffix)) {
+          return options;
+        }
       } else if (arg == "--gen-all") {
         opts.generate_all = true;
         opts.include_dependence_headers = false;
@@ -595,22 +1297,29 @@ FlatCOptions FlatCompiler::ParseFromCommandLineArguments(int argc,
       } else if (arg == "--") {  // Separator between text and binary inputs.
         options.binary_files_from = options.filenames.size();
       } else if (arg == "--proto-namespace-suffix") {
-        if (++argi >= argc) Error("missing namespace suffix" + arg, true);
-        opts.proto_namespace_suffix = argv[argi];
+        if (!next_arg("missing namespace suffix" + arg,
+                      &opts.proto_namespace_suffix)) {
+          return options;
+        }
       } else if (arg == "--oneof-union") {
         opts.proto_oneof_union = true;
       } else if (arg == "--keep-proto-id") {
         opts.keep_proto_id = true;
       } else if (arg == "--proto-id-gap") {
-        if (++argi >= argc) Error("missing case style following: " + arg, true);
-        if (!strcmp(argv[argi], "nop"))
+        std::string val;
+        if (!next_arg("missing case style following: " + arg, &val)) {
+          return options;
+        }
+        if (val == "nop")
           opts.proto_id_gap_action = IDLOptions::ProtoIdGapAction::NO_OP;
-        else if (!strcmp(argv[argi], "warn"))
+        else if (val == "warn")
           opts.proto_id_gap_action = IDLOptions::ProtoIdGapAction::WARNING;
-        else if (!strcmp(argv[argi], "error"))
+        else if (val == "error")
           opts.proto_id_gap_action = IDLOptions::ProtoIdGapAction::ERROR;
-        else
-          Error("unknown case style: " + std::string(argv[argi]), true);
+        else {
+          Error("unknown case style: " + val, true);
+          return options;
+        }
       } else if (arg == "--schema") {
         options.schema_binary = true;
       } else if (arg == "-M") {
@@ -642,14 +1351,19 @@ FlatCOptions FlatCompiler::ParseFromCommandLineArguments(int argc,
       } else if (arg == "--require-explicit-ids") {
         opts.require_explicit_ids = true;
       } else if (arg == "--root-type") {
-        if (++argi >= argc) Error("missing type following: " + arg, true);
-        opts.root_type = argv[argi];
+        if (!next_arg("missing type following: " + arg, &opts.root_type)) {
+          return options;
+        }
       } else if (arg == "--filename-suffix") {
-        if (++argi >= argc) Error("missing filename suffix: " + arg, true);
-        opts.filename_suffix = argv[argi];
+        if (!next_arg("missing filename suffix: " + arg,
+                      &opts.filename_suffix)) {
+          return options;
+        }
       } else if (arg == "--filename-ext") {
-        if (++argi >= argc) Error("missing filename extension: " + arg, true);
-        opts.filename_extension = argv[argi];
+        if (!next_arg("missing filename extension: " + arg,
+                      &opts.filename_extension)) {
+          return options;
+        }
       } else if (arg == "--force-defaults") {
         opts.force_defaults = true;
       } else if (arg == "--force-empty") {
@@ -670,9 +1384,10 @@ FlatCOptions FlatCompiler::ParseFromCommandLineArguments(int argc,
       } else if (arg == "--warnings-as-errors") {
         opts.warnings_as_errors = true;
       } else if (arg == "--cpp-std") {
-        if (++argi >= argc)
-          Error("missing C++ standard specification" + arg, true);
-        opts.cpp_std = argv[argi];
+        if (!next_arg("missing C++ standard specification" + arg,
+                      &opts.cpp_std)) {
+          return options;
+        }
       } else if (arg.rfind("--cpp-std=", 0) == 0) {
         opts.cpp_std = arg.substr(std::string("--cpp-std=").size());
       } else if (arg == "--cpp-static-reflection") {
@@ -701,8 +1416,10 @@ FlatCOptions FlatCompiler::ParseFromCommandLineArguments(int argc,
         opts.python_version =
             arg.substr(std::string("--python-version=").size());
       } else if (arg == "--python-version") {
-        if (++argi >= argc) Error("missing value following: " + arg, true);
-        opts.python_version = argv[argi];
+        if (!next_arg("missing value following: " + arg,
+                      &opts.python_version)) {
+          return options;
+        }
       } else if (arg == "--python-decode-obj-api-strings") {
         opts.python_decode_obj_api_strings = true;
       } else if (arg == "--python-gen-numpy" ||
@@ -718,25 +1435,33 @@ FlatCOptions FlatCompiler::ParseFromCommandLineArguments(int argc,
       } else if (arg == "--annotate-sparse-vectors") {
         options.annotate_include_vector_contents = false;
       } else if (arg == "--annotate") {
-        if (++argi >= argc) Error("missing path following: " + arg, true);
-        options.annotate_schema = flatbuffers::PosixPath(argv[argi]);
+        std::string val;
+        if (!next_arg("missing path following: " + arg, &val)) return options;
+        options.annotate_schema = flatbuffers::PosixPath(val);
       } else if (arg == "--file-names-only") {
         options.file_names_only = true;
       } else if (arg == "--grpc-filename-suffix") {
-        if (++argi >= argc) Error("missing gRPC filename suffix: " + arg, true);
-        opts.grpc_filename_suffix = argv[argi];
+        if (!next_arg("missing gRPC filename suffix: " + arg,
+                      &opts.grpc_filename_suffix)) {
+          return options;
+        }
       } else if (arg.rfind("--grpc-filename-suffix=", 0) == 0) {
         opts.grpc_filename_suffix =
             arg.substr(std::string("--grpc-filename-suffix=").size());
       } else if (arg == "--grpc-additional-header") {
-        if (++argi >= argc) Error("missing include following: " + arg, true);
-        opts.grpc_additional_headers.push_back(argv[argi]);
+        std::string val;
+        if (!next_arg("missing include following: " + arg, &val)) {
+          return options;
+        }
+        opts.grpc_additional_headers.push_back(val);
       } else if (arg.rfind("--grpc-additional-header=", 0) == 0) {
         opts.grpc_additional_headers.push_back(
             arg.substr(std::string("--grpc-additional-header=").size()));
       } else if (arg == "--grpc-search-path") {
-        if (++argi >= argc) Error("missing gRPC search path: " + arg, true);
-        opts.grpc_search_path = argv[argi];
+        if (!next_arg("missing gRPC search path: " + arg,
+                      &opts.grpc_search_path)) {
+          return options;
+        }
       } else if (arg.rfind("--grpc-search-path=", 0) == 0) {
         opts.grpc_search_path =
             arg.substr(std::string("--grpc-search-path=").size());
@@ -764,7 +1489,8 @@ FlatCOptions FlatCompiler::ParseFromCommandLineArguments(int argc,
         }
 
         auto code_generator_it = code_generators_.find(arg);
-        if (code_generator_it == code_generators_.end()) {
+        if (code_generator_it == code_generators_.end() ||
+            !code_generator_it->second) {
           Error("unknown commandline argument: " + arg, true);
           return options;
         }
@@ -783,7 +1509,7 @@ FlatCOptions FlatCompiler::ParseFromCommandLineArguments(int argc,
         options.generators.push_back(std::move(code_generator));
       }
     } else {
-      options.filenames.push_back(flatbuffers::PosixPath(argv[argi]));
+      options.filenames.push_back(flatbuffers::PosixPath(arg));
     }
   }
 
@@ -795,44 +1521,40 @@ FlatCOptions FlatCompiler::ParseFromCommandLineArguments(int argc,
 void FlatCompiler::ValidateOptions(const FlatCOptions& options) {
   const IDLOptions& opts = options.opts;
 
-  if (!options.filenames.size()) Error("missing input files", false, true);
+  if (!options.filenames.size()) {
+    Error("missing input files", false, true);
+    return;
+  }
 
   if (opts.proto_mode && options.any_generator) {
     Warn("cannot generate code directly from .proto files", true);
   } else if (!options.any_generator && options.conform_to_schema.empty() &&
              options.annotate_schema.empty()) {
     Error("no options: specify at least one generator.", true);
+    return;
   }
 
   if (opts.cs_gen_json_serializer && !opts.generate_object_based_api) {
     Error(
         "--cs-gen-json-serializer requires --gen-object-api to be set as "
         "well.");
+    return;
   }
 }
 
 flatbuffers::Parser FlatCompiler::GetConformParser(
     const FlatCOptions& options) {
   flatbuffers::Parser conform_parser;
-
-  // conform parser should check advanced options,
-  // so, it have to have knowledge about languages:
-  conform_parser.opts.lang_to_generate = options.opts.lang_to_generate;
-
-  if (!options.conform_to_schema.empty()) {
-    std::string contents;
-    if (!flatbuffers::LoadFile(options.conform_to_schema.c_str(), true,
-                               &contents)) {
-      Error("unable to load schema: " + options.conform_to_schema);
-    }
-
-    if (flatbuffers::GetExtension(options.conform_to_schema) ==
-        reflection::SchemaExtension()) {
-      LoadBinarySchema(conform_parser, options.conform_to_schema, contents);
-    } else {
-      ParseFile(conform_parser, options.conform_to_schema, contents,
-                options.conform_include_directories);
-    }
+  std::string err;
+  std::string warn;
+  const ConformLoadStatus status =
+      LoadConformSchema(options, &conform_parser, &err, &warn);
+  if (status == ConformLoadStatus::ERROR_WITH_USAGE) {
+    Error(err);
+  } else if (status == ConformLoadStatus::ERROR_NO_USAGE) {
+    Error(err, false, false);
+  } else if (!warn.empty()) {
+    Warn(warn, false);
   }
   return conform_parser;
 }
@@ -842,14 +1564,29 @@ std::unique_ptr<Parser> FlatCompiler::GenerateCode(const FlatCOptions& options,
   std::unique_ptr<Parser> parser =
       std::unique_ptr<Parser>(new Parser(options.opts));
 
+  auto parse_file = [&](flatbuffers::Parser& target_parser,
+                        const std::string& fname, const std::string& text,
+                        const std::vector<const char*>& inc_dirs) -> bool {
+    if (!ParseFileIntoParser(target_parser, fname, text, inc_dirs)) {
+      Error(target_parser.error_, false, false);
+      return false;
+    }
+    if (!target_parser.error_.empty()) {
+      Warn(target_parser.error_, false);
+    }
+    return true;
+  };
+
   for (auto file_it = options.filenames.begin();
        file_it != options.filenames.end(); ++file_it) {
     IDLOptions opts = options.opts;
 
     auto& filename = *file_it;
     std::string contents;
-    if (!flatbuffers::LoadFile(filename.c_str(), true, &contents))
+    if (!flatbuffers::LoadFile(filename.c_str(), true, &contents)) {
       Error("unable to load file: " + filename);
+      return nullptr;
+    }
 
     bool is_binary = static_cast<size_t>(file_it - options.filenames.begin()) >=
                      options.binary_files_from;
@@ -860,35 +1597,28 @@ std::unique_ptr<Parser> FlatCompiler::GenerateCode(const FlatCOptions& options,
     }
     const bool is_binary_schema = ext == reflection::SchemaExtension();
     if (is_binary) {
-      parser->builder_.Clear();
-      parser->builder_.PushFlatBuffer(
-          reinterpret_cast<const uint8_t*>(contents.c_str()),
-          contents.length());
-      if (!options.raw_binary) {
-        // Generally reading binaries that do not correspond to the schema
-        // will crash, and sadly there's no way around that when the binary
-        // does not contain a file identifier.
-        // We'd expect that typically any binary used as a file would have
-        // such an identifier, so by default we require them to match.
-        if (!parser->file_identifier_.length()) {
-          Error("current schema has no file_identifier: cannot test if \"" +
-                filename +
-                "\" matches the schema, use --raw-binary to read this file"
-                " anyway.");
-        } else if (!flatbuffers::BufferHasIdentifier(
-                       contents.c_str(), parser->file_identifier_.c_str(),
-                       opts.size_prefixed)) {
-          Error("binary \"" + filename +
-                "\" does not have expected file_identifier \"" +
-                parser->file_identifier_ +
-                "\", use --raw-binary to read this file anyway.");
-        }
+      const flatbuffers::span<const uint8_t> binary_data(
+          reinterpret_cast<const uint8_t*>(contents.data()), contents.size());
+      std::string binary_error;
+      size_t push_size = binary_data.size();
+      if (!ValidateBinaryFlatBuffer(binary_data, filename, *parser,
+                                    opts.size_prefixed, options.raw_binary,
+                                    &push_size, &binary_error)) {
+        Error(binary_error);
+        return nullptr;
       }
+      parser->builder_.Clear();
+      const size_t pad = (sizeof(flatbuffers::largest_scalar_t) -
+                          (push_size % sizeof(flatbuffers::largest_scalar_t))) %
+                         sizeof(flatbuffers::largest_scalar_t);
+      if (pad) parser->builder_.Pad(pad);
+      parser->builder_.PushFlatBuffer(binary_data.data(), push_size);
     } else {
       // Check if file contains 0 bytes.
       if (!opts.use_flexbuffers && !is_binary_schema &&
-          contents.length() != strlen(contents.c_str())) {
+          contents.find('\0') != std::string::npos) {
         Error("input file appears to be binary: " + filename, true);
+        return nullptr;
       }
       if (is_schema || is_binary_schema) {
         // If we're processing multiple schemas, make sure to start each
@@ -899,36 +1629,57 @@ std::unique_ptr<Parser> FlatCompiler::GenerateCode(const FlatCOptions& options,
       // Try to parse the file contents (binary schema/flexbuffer/textual
       // schema)
       if (is_binary_schema) {
-        LoadBinarySchema(*parser, filename, contents);
+        if (!parser->Deserialize(
+                reinterpret_cast<const uint8_t*>(contents.data()),
+                contents.size())) {
+          Error("failed to load binary schema: " + filename, false, false);
+          return nullptr;
+        }
       } else if (opts.use_flexbuffers) {
         if (opts.lang_to_generate == IDLOptions::kJson) {
-          auto data = reinterpret_cast<const uint8_t*>(contents.c_str());
-          auto size = contents.size();
+          const flatbuffers::span<const uint8_t> flex_data(
+              reinterpret_cast<const uint8_t*>(contents.data()),
+              contents.size());
           std::vector<uint8_t> reuse_tracker;
-          if (!flexbuffers::VerifyBuffer(data, size, &reuse_tracker))
+          if (!flexbuffers::VerifyBuffer(flex_data.data(), flex_data.size(),
+                                         &reuse_tracker)) {
             Error("flexbuffers file failed to verify: " + filename, false);
-          parser->flex_root_ = flexbuffers::GetRoot(data, size);
+            return nullptr;
+          }
+          parser->flex_root_ =
+              flexbuffers::GetRoot(flex_data.data(), flex_data.size());
         } else {
           parser->flex_builder_.Clear();
-          ParseFile(*parser, filename, contents, options.include_directories);
+          if (!parse_file(*parser, filename, contents,
+                          options.include_directories)) {
+            return nullptr;
+          }
         }
       } else {
-        ParseFile(*parser, filename, contents, options.include_directories);
+        if (!parse_file(*parser, filename, contents,
+                        options.include_directories)) {
+          return nullptr;
+        }
         if (!is_schema && !parser->builder_.GetSize()) {
           // If a file doesn't end in .fbs, it must be json/binary. Ensure we
           // didn't just parse a schema with a different extension.
           Error("input file is neither json nor a .fbs (schema) file: " +
                     filename,
                 true);
+          return nullptr;
         }
       }
       if ((is_schema || is_binary_schema) &&
           !options.conform_to_schema.empty()) {
         auto err = parser->ConformTo(conform_parser);
-        if (!err.empty()) Error("schemas don\'t conform: " + err, false);
+        if (!err.empty()) {
+          Error("schemas don\'t conform: " + err, false);
+          return nullptr;
+        }
       }
       if (parser->HasCircularStructDependency()) {
         Error("schema has circular struct dependencies: " + filename, false);
+        return nullptr;
       }
       if (options.schema_binary || opts.binary_schema_gen_embed) {
         parser->Serialize();
@@ -947,24 +1698,35 @@ std::unique_ptr<Parser> FlatCompiler::GenerateCode(const FlatCOptions& options,
     if (options.requires_bfbs) {
       parser->Serialize();
       bfbs_buffer = parser->builder_.GetBufferPointer();
-      bfbs_length = parser->builder_.GetSize();
+      bfbs_length = static_cast<int64_t>(parser->builder_.GetSize());
     }
 
     for (const std::shared_ptr<CodeGenerator>& code_generator :
          options.generators) {
+      if (!code_generator) {
+        Error("null code generator", false, false);
+        return nullptr;
+      }
       if (options.print_make_rules) {
         std::string make_rule;
         const CodeGenerator::Status status = code_generator->GenerateMakeRule(
             *parser, options.output_path, filename, make_rule);
         if (status == CodeGenerator::Status::OK && !make_rule.empty()) {
+#ifndef FLATBUFFERS_PREFER_PRINTF
           printf("%s\n",
                  flatbuffers::WordWrap(make_rule, 80, " ", " \\").c_str());
+#else
+          printf("%s\n", make_rule.c_str());
+#endif
         } else {
           Error("Cannot generate make rule for " +
                 code_generator->LanguageName());
+          return nullptr;
         }
       } else {
-        flatbuffers::EnsureDirExists(options.output_path);
+        if (!options.output_path.empty()) {
+          flatbuffers::EnsureDirExists(options.output_path);
+        }
 
         // Prefer bfbs generators if present.
         if (code_generator->SupportsBfbsGeneration()) {
@@ -972,12 +1734,18 @@ std::unique_ptr<Parser> FlatCompiler::GenerateCode(const FlatCOptions& options,
           code_gen_options.output_path = options.output_path;
           code_gen_options.file_saver = options.opts.file_saver;
 
+          if (bfbs_buffer == nullptr || bfbs_length <= 0) {
+            Error("Unable to generate " + code_generator->LanguageName() +
+                  " for " + filebase + " using bfbs generator.");
+            return nullptr;
+          }
           const CodeGenerator::Status status = code_generator->GenerateCode(
               bfbs_buffer, bfbs_length, code_gen_options);
           if (status != CodeGenerator::Status::OK) {
             Error("Unable to generate " + code_generator->LanguageName() +
                   " for " + filebase + code_generator->status_detail +
                   " using bfbs generator.");
+            return nullptr;
           }
         } else {
           if ((!code_generator->IsSchemaOnly() ||
@@ -987,6 +1755,7 @@ std::unique_ptr<Parser> FlatCompiler::GenerateCode(const FlatCOptions& options,
                   CodeGenerator::Status::OK) {
             Error("Unable to generate " + code_generator->LanguageName() +
                   " for " + filebase + code_generator->status_detail);
+            return nullptr;
           }
         }
       }
@@ -1001,15 +1770,19 @@ std::unique_ptr<Parser> FlatCompiler::GenerateCode(const FlatCOptions& options,
         } else if (status == CodeGenerator::Status::ERROR) {
           Error("Unable to generate GRPC interface for " +
                 code_generator->LanguageName());
+          return nullptr;
         }
       }
     }
 
     if (!opts.root_type.empty()) {
-      if (!parser->SetRootType(opts.root_type.c_str()))
+      if (!parser->SetRootType(opts.root_type.c_str())) {
         Error("unknown root type: " + opts.root_type);
-      else if (parser->root_struct_def_->fixed)
+        return nullptr;
+      } else if (parser->root_struct_def_ && parser->root_struct_def_->fixed) {
         Error("root type must be a table");
+        return nullptr;
+      }
     }
 
     // We do not want to generate code for the definitions in this file
@@ -1022,7 +1795,22 @@ std::unique_ptr<Parser> FlatCompiler::GenerateCode(const FlatCOptions& options,
 
 int FlatCompiler::Compile(const FlatCOptions& options) {
   // TODO(derekbailey): change to std::optional<Parser>
-  Parser conform_parser = GetConformParser(options);
+  Parser conform_parser;
+  {
+    std::string err;
+    std::string warn;
+    const ConformLoadStatus status =
+        LoadConformSchema(options, &conform_parser, &err, &warn);
+    if (status == ConformLoadStatus::ERROR_WITH_USAGE) {
+      Error(err);
+      return -1;
+    } else if (status == ConformLoadStatus::ERROR_NO_USAGE) {
+      Error(err, false, false);
+      return -1;
+    } else if (!warn.empty()) {
+      Warn(warn, false);
+    }
+  }
 
   // TODO(derekbailey): split to own method.
   if (!options.annotate_schema.empty()) {
@@ -1030,6 +1818,7 @@ int FlatCompiler::Compile(const FlatCOptions& options) {
     if (!(ext == reflection::SchemaExtension() || ext == "fbs")) {
       Error("Expected a `.bfbs` or `.fbs` schema, got: " +
             options.annotate_schema);
+      return -1;
     }
 
     const bool is_binary_schema = ext == reflection::SchemaExtension();
@@ -1038,6 +1827,7 @@ int FlatCompiler::Compile(const FlatCOptions& options) {
     if (!flatbuffers::LoadFile(options.annotate_schema.c_str(),
                                /*binary=*/is_binary_schema, &schema_contents)) {
       Error("unable to load schema: " + options.annotate_schema);
+      return -1;
     }
 
     const uint8_t* binary_schema = nullptr;
@@ -1048,13 +1838,19 @@ int FlatCompiler::Compile(const FlatCOptions& options) {
     Parser parser(binary_opts);
 
     if (is_binary_schema) {
-      binary_schema = reinterpret_cast<const uint8_t*>(schema_contents.c_str());
+      binary_schema = reinterpret_cast<const uint8_t*>(schema_contents.data());
       binary_schema_size = schema_contents.size();
     } else {
       // If we need to generate the .bfbs file from the provided schema file
       // (.fbs)
-      ParseFile(parser, options.annotate_schema, schema_contents,
-                options.include_directories);
+      if (!ParseFileIntoParser(parser, options.annotate_schema, schema_contents,
+                               options.include_directories)) {
+        Error(parser.error_, false, false);
+        return -1;
+      }
+      if (!parser.error_.empty()) {
+        Warn(parser.error_, false);
+      }
       parser.Serialize();
 
       binary_schema = parser.builder_.GetBufferPointer();
@@ -1064,6 +1860,7 @@ int FlatCompiler::Compile(const FlatCOptions& options) {
     if (binary_schema == nullptr || !binary_schema_size) {
       Error("could not parse a value binary schema from: " +
             options.annotate_schema);
+      return -1;
     }
 
     // Annotate the provided files with the binary_schema.
@@ -1079,9 +1876,12 @@ int FlatCompiler::Compile(const FlatCOptions& options) {
   }
 
   std::unique_ptr<Parser> parser = GenerateCode(options, conform_parser);
+  if (!parser) {
+    return -1;
+  }
 
   for (const auto& code_generator : options.generators) {
-    if (code_generator->SupportsRootFileGeneration()) {
+    if (code_generator && code_generator->SupportsRootFileGeneration()) {
       code_generator->GenerateRootFile(*parser, options.output_path);
     }
   }
@@ -1091,6 +1891,11 @@ int FlatCompiler::Compile(const FlatCOptions& options) {
 
 bool FlatCompiler::RegisterCodeGenerator(
     const FlatCOption& option, std::shared_ptr<CodeGenerator> code_generator) {
+  if (!code_generator) {
+    Error("null code generator", false, false);
+    return false;
+  }
+
   if (!option.short_opt.empty() &&
       code_generators_.find("-" + option.short_opt) != code_generators_.end()) {
     Error("multiple generators registered under: -" + option.short_opt, false,

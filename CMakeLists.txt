@@ -246,6 +246,14 @@ set(FlatBuffers_Tests_SRCS
   tests/64bit/offset64_test.cpp
   include/flatbuffers/code_generators.h
   src/code_generators.cpp
+  src/binary_annotator.h
+  src/binary_annotator.cpp
+  src/annotated_binary_text_gen.h
+  src/annotated_binary_text_gen.cpp
+  include/flatbuffers/flatc.h
+  src/flatc.cpp
+  tests/flatc_test.h
+  tests/flatc_test.cpp
 )
 
 set(FlatBuffers_Tests_CPP17_SRCS
