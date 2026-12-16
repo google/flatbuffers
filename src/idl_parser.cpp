@@ -1366,13 +1366,15 @@ CheckedError Parser::ParseAnyValue(Value& val, FieldDef* field,
   switch (val.type.base_type) {
     case BASE_TYPE_UNION: {
       FLATBUFFERS_ASSERT(field);
+      const auto type_name = field->name + UnionTypeFieldSuffix();
       std::string constant;
       Vector<uint8_t>* vector_of_union_types = nullptr;
       // Find corresponding type field we may have already parsed.
       for (auto elem = field_stack_.rbegin() + count;
            elem != field_stack_.rbegin() + parent_fieldn + count; ++elem) {
         auto& type = elem->second->value.type;
-        if (type.enum_def == val.type.enum_def) {
+        if (elem->second->name == type_name &&
+            type.enum_def == val.type.enum_def) {
           if (inside_vector) {
             if (IsVector(type) && type.element == BASE_TYPE_UTYPE) {
               // Vector of union type field.
@@ -1398,7 +1400,6 @@ CheckedError Parser::ParseAnyValue(Value& val, FieldDef* field,
         // value. So we scan past the value to find it, then come back here.
         // We currently don't do this for vectors of unions because the
         // scanning/serialization logic would get very complicated.
-        auto type_name = field->name + UnionTypeFieldSuffix();
         FLATBUFFERS_ASSERT(parent_struct_def);
         auto type_field = parent_struct_def->fields.Lookup(type_name);
         FLATBUFFERS_ASSERT(type_field);  // Guaranteed by ParseField().
