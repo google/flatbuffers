@@ -218,6 +218,12 @@ set(FlatHash_SRCS
 set(FlatBuffers_Tests_SRCS
   ${FlatBuffers_Library_SRCS}
   src/idl_gen_fbs.cpp
+  src/binary_annotator.h
+  src/binary_annotator.cpp
+  src/annotated_binary_text_gen.h
+  src/annotated_binary_text_gen.cpp
+  tests/binary_annotator_test.h
+  tests/binary_annotator_test.cpp
   tests/default_vectors_strings_test.cpp
   tests/default_vectors_strings_test.h
   tests/evolution_test.cpp

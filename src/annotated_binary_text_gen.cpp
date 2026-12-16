@@ -1,6 +1,7 @@
 #include "annotated_binary_text_gen.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <fstream>
 #include <ostream>
@@ -75,39 +76,69 @@ std::string ToString(T value) {
 }
 
 template <typename T>
-std::string ToValueString(const BinaryRegion& region, const uint8_t* binary) {
+std::string ToValueString(const BinaryRegion& region,
+                          const span<const uint8_t> binary) {
+  if (region.length == 0 || !binary_annotator_internal::IsValidRange(
+                                binary, region.offset, region.length)) {
+    return "";
+  }
+  const auto val =
+      binary_annotator_internal::ReadScalarFromSpan<T>(binary, region.offset);
+  if (!val.has_value()) {
+    return "";
+  }
   std::string s;
   s += "0x";
-  const T val = ReadScalar<T>(binary + region.offset);
-  const uint64_t start_index = region.offset + region.length - 1;
-  for (uint64_t i = 0; i < region.length; ++i) {
+  const size_t start_index =
+      static_cast<size_t>(region.offset + region.length - 1);
+  const size_t length = static_cast<size_t>(region.length);
+  for (size_t i = 0; i < length; ++i) {
     s += ToHex(binary[start_index - i]);
   }
   s += " (";
-  s += ToString(val);
+  s += ToString(val.value());
   s += ")";
   return s;
 }
 
 template <>
 std::string ToValueString<std::string>(const BinaryRegion& region,
-                                       const uint8_t* binary) {
-  return std::string(reinterpret_cast<const char*>(binary + region.offset),
-                     static_cast<size_t>(region.array_length));
+                                       const span<const uint8_t> binary) {
+  if (region.offset > binary.size()) {
+    return "";
+  }
+  const uint64_t avail = binary.size() - region.offset;
+  const size_t len = static_cast<size_t>(std::min(region.array_length, avail));
+  const size_t base = static_cast<size_t>(region.offset);
+  std::string s;
+  s.reserve(len);
+  for (size_t i = 0; i < len; ++i) {
+    s.push_back(static_cast<char>(binary[base + i]));
+  }
+  return s;
 }
 
 static std::string ToValueString(const BinaryRegion& region,
-                                 const uint8_t* binary,
+                                 const span<const uint8_t> binary,
                                  const OutputConfig& output_config) {
   std::string s;
 
   if (region.array_length) {
     if (region.type == BinaryRegionType::Uint8 ||
         region.type == BinaryRegionType::Unknown) {
-      // Interpret each value as a ASCII to aid debugging
-      for (uint64_t i = 0; i < region.array_length; ++i) {
-        const uint8_t c = *(binary + region.offset + i);
-        s += isprint(c) ? static_cast<char>(c & 0x7F) : '.';
+      // Interpret each value as ASCII to aid debugging
+      if (region.offset <= binary.size()) {
+        const uint64_t avail = binary.size() - region.offset;
+        const size_t len =
+            static_cast<size_t>(std::min(region.array_length, avail));
+        const size_t base = static_cast<size_t>(region.offset);
+        s.reserve(len);
+        for (size_t i = 0; i < len; ++i) {
+          const uint8_t c = binary[base + i];
+          s += std::isprint(static_cast<unsigned char>(c))
+                   ? static_cast<char>(c & 0x7F)
+                   : '.';
+        }
       }
       return s;
     } else if (region.type == BinaryRegionType::Char) {
@@ -318,7 +349,7 @@ static std::string GenerateComment(const BinaryRegionComment& comment,
 
 static void GenerateDocumentation(std::ostream& os, const BinaryRegion& region,
                                   const BinarySection& section,
-                                  const uint8_t* binary,
+                                  const span<const uint8_t> binary,
                                   DocContinuation& continuation,
                                   const OutputConfig& output_config) {
   // Check if there is a doc continuation that should be prioritized.
@@ -370,11 +401,18 @@ static void GenerateDocumentation(std::ostream& os, const BinaryRegion& region,
 }
 
 static void GenerateRegion(std::ostream& os, const BinaryRegion& region,
-                           const BinarySection& section, const uint8_t* binary,
+                           const BinarySection& section,
+                           const span<const uint8_t> binary,
                            const OutputConfig& output_config) {
+  if (region.offset > binary.size()) {
+    return;
+  }
+  const uint64_t region_length =
+      std::min<uint64_t>(region.length, binary.size() - region.offset);
+  const size_t base = static_cast<size_t>(region.offset);
   bool doc_generated = false;
   DocContinuation doc_continuation;
-  for (uint64_t i = 0; i < region.length; ++i) {
+  for (uint64_t i = 0; i < region_length; ++i) {
     if ((i % output_config.max_bytes_per_line) == 0) {
       // Start a new line of output
       os << std::endl;
@@ -383,12 +421,12 @@ static void GenerateRegion(std::ostream& os, const BinaryRegion& region,
     }
 
     // Add each byte
-    os << " " << ToHex(binary[region.offset + i]);
+    os << " " << ToHex(binary[base + static_cast<size_t>(i)]);
 
     // Check for end of line or end of region conditions.
     if (((i + 1) % output_config.max_bytes_per_line == 0) ||
-        i + 1 == region.length) {
-      if (i + 1 == region.length) {
+        i + 1 == region_length) {
+      if (i + 1 == region_length) {
         // We are out of bytes but haven't the kMaxBytesPerLine, so we need to
         // zero those out to align everything globally.
         for (uint64_t j = i + 1; (j % output_config.max_bytes_per_line) != 0;
@@ -413,7 +451,7 @@ static void GenerateRegion(std::ostream& os, const BinaryRegion& region,
 }
 
 static void GenerateSection(std::ostream& os, const BinarySection& section,
-                            const uint8_t* binary,
+                            const span<const uint8_t> binary,
                             const OutputConfig& output_config) {
   os << std::endl;
   os << ToString(section.type);
@@ -455,16 +493,17 @@ bool AnnotatedBinaryTextGenerator::Generate(
     const std::string& filename, const std::string& schema_filename,
     const std::string& output_filename) {
   OutputConfig output_config;
-  output_config.max_bytes_per_line = options_.max_bytes_per_line;
+  output_config.max_bytes_per_line =
+      std::max<size_t>(options_.max_bytes_per_line, 1);
   output_config.include_vector_contents = options_.include_vector_contents;
 
   // Given the length of the binary, we can calculate the maximum number of
   // characters to display in the offset hex: (i.e. 2 would lead to 0XFF being
   // the max output).
   output_config.offset_max_char =
-      binary_length_ > 0xFFFFFF
+      binary_.size() > 0xFFFFFF
           ? 8
-          : (binary_length_ > 0xFFFF ? 6 : (binary_length_ > 0xFF ? 4 : 2));
+          : (binary_.size() > 0xFFFF ? 6 : (binary_.size() > 0xFF ? 4 : 2));
 
   // Find the largest type string of all the regions in this file, so we can
   // align the output nicely.
@@ -497,6 +536,9 @@ bool AnnotatedBinaryTextGenerator::Generate(
   }
 
   std::ofstream ofs(out.c_str());
+  if (!ofs.is_open()) {
+    return false;
+  }
 
   ofs << "// Annotated Flatbuffer Binary" << std::endl;
   ofs << "//" << std::endl;
@@ -511,7 +553,7 @@ bool AnnotatedBinaryTextGenerator::Generate(
   }
 
   ofs.close();
-  return true;
+  return !ofs.fail();
 }
 
 }  // namespace flatbuffers

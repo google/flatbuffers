@@ -50,8 +50,7 @@ class AnnotatedBinaryTextGenerator {
       const Options& options, std::map<uint64_t, BinarySection> annotations,
       const uint8_t* const binary, const int64_t binary_length)
       : annotations_(std::move(annotations)),
-        binary_(binary),
-        binary_length_(binary_length),
+        binary_(binary_annotator_internal::MakeSafeSpan(binary, binary_length)),
         options_(options) {}
 
   // Generate the annotated binary for the given `filename`. Returns true if the
@@ -63,8 +62,7 @@ class AnnotatedBinaryTextGenerator {
   const std::map<uint64_t, BinarySection> annotations_;
 
   // The binary data itself.
-  const uint8_t* binary_;
-  const int64_t binary_length_;
+  const span<const uint8_t> binary_;
 
   // Output configuration
   const Options options_;
