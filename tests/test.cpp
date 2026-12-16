@@ -1870,6 +1870,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   EqualOperatorTest();
   NumericUtilsTest();
   IsAsciiUtilsTest();
+  UtilSafeBuffersTest();
   ValidFloatTest();
   InvalidFloatTest();
   FixedLengthArrayTest();
