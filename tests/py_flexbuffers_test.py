@@ -1553,6 +1553,17 @@ class EncoderTest(unittest.TestCase):
 
     self.assertEqual(flexbuffers.Loads(fbb.Finish()), [{'old': 1}, {'new': 2}])
 
+  def test_mutated_key_does_not_affect_later_dict(self):
+    fbb = flexbuffers.Builder()
+    key = bytearray(b'old')
+    with fbb.Vector():
+      with fbb.Map():
+        fbb.Add(key, 1)
+      key[:] = b'new'
+      fbb.Add({'new': 2})
+
+    self.assertEqual(flexbuffers.Loads(fbb.Finish()), [{'old': 1}, {'new': 2}])
+
   def test_share_keys(self):
 
     def encode_key_vector(value, count, share_keys):
