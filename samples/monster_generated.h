@@ -146,6 +146,7 @@ struct EquipmentUnion {
   }
 
   static void *UnPack(const void *obj, enum Equipment type, const ::flatbuffers::resolver_function_t *resolver);
+  template <typename T> static void *UnPack(const T& getter, Equipment type, const ::flatbuffers::resolver_function_t *resolver);
   ::flatbuffers::Offset<void> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr) const;
 
   MyGame::Sample::WeaponT *AsWeapon() {
@@ -721,8 +722,11 @@ inline bool VerifyEquipmentVector(::flatbuffers::VerifierTemplate<B> &verifier, 
   if (!values || !types) return !values && !types;
   if (values->size() != types->size()) return false;
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
-    if (!VerifyEquipment(
-        verifier,  values->Get(i), types->GetEnum<Equipment>(i))) {
+    const auto type = types->GetEnum<Equipment>(i);
+    const auto value = verifier.GetOffsetPointer(
+        values->Data() + static_cast<::std::size_t>(i) *
+        sizeof(::flatbuffers::uoffset_t));
+    if (!value || !VerifyEquipment(verifier, value, type)) {
       return false;
     }
   }
@@ -730,10 +734,14 @@ inline bool VerifyEquipmentVector(::flatbuffers::VerifierTemplate<B> &verifier, 
 }
 
 inline void *EquipmentUnion::UnPack(const void *obj, enum Equipment type, const ::flatbuffers::resolver_function_t *resolver) {
+  return UnPack([&]() { return obj; }, type, resolver);
+}
+
+template <typename T> inline void *EquipmentUnion::UnPack(const T& getter, Equipment type, const ::flatbuffers::resolver_function_t *resolver) {
   (void)resolver;
   switch (type) {
     case Equipment_Weapon: {
-      auto ptr = reinterpret_cast<const MyGame::Sample::Weapon *>(obj);
+      auto ptr = reinterpret_cast<const MyGame::Sample::Weapon *>(getter());
       return ptr->UnPack(resolver);
     }
     default: return nullptr;
