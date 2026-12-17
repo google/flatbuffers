@@ -254,6 +254,40 @@ void UnionVectorTest(const std::string& tests_data_path) {
                   fbb.CreateVector(types), fbb.CreateVector(characters));
   FinishMovieBuffer(fbb, movie_offset);
 
+  // Unknown union tags are tolerated for forward compatibility, but the
+  // associated vector offset still has to point inside the verified buffer.
+  std::vector<uint8_t> unknown_tag_buffer(
+      fbb.GetBufferPointer(), fbb.GetBufferPointer() + fbb.GetSize());
+  auto* unknown_tag_movie = GetMutableMovie(unknown_tag_buffer.data());
+  unknown_tag_movie->mutable_characters_type()->Mutate(0, 255);
+  flatbuffers::Verifier unknown_tag_verifier(unknown_tag_buffer.data(),
+                                               unknown_tag_buffer.size());
+  TEST_EQ(VerifyMovieBuffer(unknown_tag_verifier), true);
+
+  std::vector<uint8_t> invalid_union_offset_buffer = unknown_tag_buffer;
+  auto* invalid_union_movie = GetMutableMovie(invalid_union_offset_buffer.data());
+  auto* invalid_union_values = invalid_union_movie->mutable_characters();
+  flatbuffers::WriteScalar<flatbuffers::uoffset_t>(
+      const_cast<uint8_t*>(invalid_union_values->Data()), 0x7fffffffU);
+  flatbuffers::Verifier invalid_union_verifier(
+      invalid_union_offset_buffer.data(), invalid_union_offset_buffer.size());
+  TEST_EQ(VerifyMovieBuffer(invalid_union_verifier), false);
+
+  MovieT unpacked_invalid_union;
+  GetMovie(invalid_union_offset_buffer.data())
+      ->UnPackTo(&unpacked_invalid_union);
+  TEST_EQ(unpacked_invalid_union.characters[0].value == nullptr, true);
+
+  std::vector<uint8_t> invalid_none_offset_buffer = unknown_tag_buffer;
+  auto* invalid_none_movie = GetMutableMovie(invalid_none_offset_buffer.data());
+  invalid_none_movie->mutable_characters_type()->Mutate(0, 0);
+  auto* invalid_none_values = invalid_none_movie->mutable_characters();
+  flatbuffers::WriteScalar<flatbuffers::uoffset_t>(
+      const_cast<uint8_t*>(invalid_none_values->Data()), 0x7fffffffU);
+  flatbuffers::Verifier invalid_none_verifier(
+      invalid_none_offset_buffer.data(), invalid_none_offset_buffer.size());
+  TEST_EQ(VerifyMovieBuffer(invalid_none_verifier), false);
+
   flatbuffers::Verifier verifier(fbb.GetBufferPointer(), fbb.GetSize());
   TEST_EQ(VerifyMovieBuffer(verifier), true);
 

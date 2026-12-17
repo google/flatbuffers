@@ -290,6 +290,22 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
     return VerifyOffset<OffsetT>(static_cast<size_t>(base - buf_) + start);
   }
 
+  // Validate an optional offset before forming a pointer from it.
+  template <typename OffsetT = uoffset_t, typename SOffsetT = soffset_t>
+  const uint8_t* GetOffsetPointer(const uint8_t* const base) const {
+    const auto start = static_cast<size_t>(base - buf_);
+    if (!Verify<OffsetT>(start)) return nullptr;
+    const auto o = ReadScalar<OffsetT>(std::next(buf_, start));
+    if (o == 0) return base;
+    if (!Check(static_cast<SOffsetT>(o) >= 0)) return nullptr;
+    if (!Check(o < size_ - start)) return nullptr;
+    const auto target = start + static_cast<size_t>(o);
+    if (TrackVerifierBufferSize && upper_bound_ < target + 1) {
+      upper_bound_ = target + 1;
+    }
+    return std::next(buf_, target);
+  }
+
   // Called at the start of a table to increase counters measuring data
   // structure depth and amount, and possibly bails out with false if limits set
   // by the constructor have been hit. Needs to be balanced with EndTable().
