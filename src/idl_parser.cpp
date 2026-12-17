@@ -3633,16 +3633,23 @@ CheckedError Parser::ParseRoot(const char* source, const char** include_paths,
     auto& struct_def = **it;
     if (struct_def.predecl) {
       if (opts.proto_mode) {
-        // Protos allow enums to be used before declaration, so check if that
-        // is the case here.
+        // Protos allow enums and messages to be used before declaration or in
+        // enclosing namespaces, so check if that is the case here.
         EnumDef* enum_def = nullptr;
+        StructDef* actual_struct = nullptr;
         for (size_t components =
                  struct_def.defined_namespace->components.size() + 1;
-             components && !enum_def; components--) {
+             components && !enum_def && !actual_struct; components--) {
           auto qualified_name =
               struct_def.defined_namespace->GetFullyQualifiedName(
                   struct_def.name, components - 1);
-          enum_def = LookupEnum(qualified_name);
+          enum_def = enums_.Lookup(qualified_name);
+          if (!enum_def) {
+            auto sd = structs_.Lookup(qualified_name);
+            if (sd && !sd->predecl) {
+              actual_struct = sd;
+            }
+          }
         }
         if (enum_def) {
           // This is pretty slow, but a simple solution for now.
@@ -3671,6 +3678,31 @@ CheckedError Parser::ParseRoot(const char* source, const char** include_paths,
                          NumToString(initial_count) +
                          " use(s) of pre-declaration enum not accounted for: " +
                          enum_def->name);
+          structs_.dict.erase(structs_.dict.find(struct_def.name));
+          it = structs_.vec.erase(it);
+          delete &struct_def;
+          continue;  // Skip error.
+        } else if (actual_struct) {
+          auto initial_count = struct_def.refcount;
+          for (auto struct_it = structs_.vec.begin();
+               struct_it != structs_.vec.end(); ++struct_it) {
+            auto& sd = **struct_it;
+            for (auto field_it = sd.fields.vec.begin();
+                 field_it != sd.fields.vec.end(); ++field_it) {
+              auto& field = **field_it;
+              if (field.value.type.struct_def == &struct_def) {
+                field.value.type.struct_def = actual_struct;
+                actual_struct->refcount++;
+                struct_def.refcount--;
+              }
+            }
+          }
+          if (struct_def.refcount)
+            return Error(
+                "internal: " + NumToString(struct_def.refcount) + "/" +
+                NumToString(initial_count) +
+                " use(s) of pre-declaration struct not accounted for: " +
+                actual_struct->name);
           structs_.dict.erase(structs_.dict.find(struct_def.name));
           it = structs_.vec.erase(it);
           delete &struct_def;

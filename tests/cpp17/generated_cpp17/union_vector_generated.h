@@ -105,7 +105,7 @@ struct CharacterUnion {
 
   void Reset();
 
-  static void *UnPack(const void *obj, Character type, const ::flatbuffers::resolver_function_t *resolver);
+  static void *UnPack(const void *obj, enum Character type, const ::flatbuffers::resolver_function_t *resolver);
   ::flatbuffers::Offset<void> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr) const;
 
   AttackerT *AsMuLan() {
@@ -247,7 +247,7 @@ struct GadgetUnion {
     }
   }
 
-  static void *UnPack(const void *obj, Gadget type, const ::flatbuffers::resolver_function_t *resolver);
+  static void *UnPack(const void *obj, enum Gadget type, const ::flatbuffers::resolver_function_t *resolver);
   ::flatbuffers::Offset<void> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr) const;
 
   FallingTub *AsFallingTub() {
@@ -860,7 +860,7 @@ inline bool VerifyCharacterVector(::flatbuffers::VerifierTemplate<B> &verifier, 
   return true;
 }
 
-inline void *CharacterUnion::UnPack(const void *obj, Character type, const ::flatbuffers::resolver_function_t *resolver) {
+inline void *CharacterUnion::UnPack(const void *obj, enum Character type, const ::flatbuffers::resolver_function_t *resolver) {
   (void)resolver;
   switch (type) {
     case Character::MuLan: {
@@ -1021,7 +1021,7 @@ inline bool VerifyGadgetVector(::flatbuffers::VerifierTemplate<B> &verifier, con
   return true;
 }
 
-inline void *GadgetUnion::UnPack(const void *obj, Gadget type, const ::flatbuffers::resolver_function_t *resolver) {
+inline void *GadgetUnion::UnPack(const void *obj, enum Gadget type, const ::flatbuffers::resolver_function_t *resolver) {
   (void)resolver;
   switch (type) {
     case Gadget::FallingTub: {

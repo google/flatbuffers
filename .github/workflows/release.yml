@@ -1,6 +1,9 @@
 name: Release
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  group: '${{ github.workflow }}-${{ github.ref }}'
+  cancel-in-progress: false
 
 on:
   # For manual tests.
@@ -14,11 +17,13 @@ jobs:
     # Temporarily disabled pending NPM_TOKEN refresh (see #8906).
     if: false
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '20.x'
           registry-url: 'https://registry.npmjs.org'
@@ -31,6 +36,9 @@ jobs:
   publish-pypi:
     name: Publish PyPi
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     defaults:
       run:
         working-directory: ./python
@@ -42,27 +50,117 @@ jobs:
         with:
           python-version: '3.10'
 
-      - name: Install Dependencies
+      - name: Install Dependencies and Build BEFORE GCP Auth
+        shell: bash
         run: |
-          python3 -m pip install --upgrade pip
-          python3 -m pip install build twine
+          set -euo pipefail
+          umask 077
+          python3 -m venv "${RUNNER_TEMP}/release-venv"
+          "${RUNNER_TEMP}/release-venv/bin/python" -m pip install --upgrade pip build twine
+          "${RUNNER_TEMP}/release-venv/bin/python" -m build .
 
-      - name: Build
-        run: |
-          python3 -m build .
+      - name: Authenticate to OSS Exit Gate via WIF
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: 'projects/305452601764/locations/global/workloadIdentityPools/builders/providers/github'
 
-      - name: Upload to PyPi
-        run: |
-          python3 -m twine upload dist/*
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Stage distributions to Artifact Registry and trigger OSS Exit Gate
+        shell: bash
         env:
-          TWINE_USERNAME: __token__
-          TWINE_PASSWORD: ${{ secrets.TWINE_TOKEN }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          AR_PROJECT: oss-exit-gate-prod
+          AR_LOCATION: us
+          AR_REPO: flatbuffers--pypi
+          MANIFEST_BUCKET: gs://oss-exit-gate-prod-projects-bucket/flatbuffers/pypi/manifests
+        run: |
+          set -euo pipefail
+          umask 077
+          manifest_path="${RUNNER_TEMP}/manifest-${RUN_ID}-${RUN_ATTEMPT}.json"
+          trap 'rm -f "${manifest_path}"' EXIT
+
+          "${RUNNER_TEMP}/release-venv/bin/python" - "${manifest_path}" <<'PY'
+          import email, glob, json, os, re, subprocess, sys, tarfile, zipfile
+
+          out_path = sys.argv[1]
+          ar_project = os.environ["AR_PROJECT"]
+          ar_location = os.environ["AR_LOCATION"]
+          ar_repo = os.environ["AR_REPO"]
+
+          seen = []
+          for f in sorted(glob.glob("dist/**/*.whl", recursive=True) + glob.glob("dist/**/*.tar.gz", recursive=True)):
+              if f.endswith(".whl"):
+                  with zipfile.ZipFile(f) as zf:
+                      meta = [n for n in zf.namelist() if n.endswith(".dist-info/METADATA")][0]
+                      msg = email.message_from_bytes(zf.read(meta))
+              else:
+                  with tarfile.open(f) as tf:
+                      info = [m for m in tf.getmembers() if m.name.endswith("/PKG-INFO") or m.name == "PKG-INFO"][0]
+                      msg = email.message_from_bytes(tf.extractfile(info).read())
+              pkg = re.sub(r"[-_.]+", "-", msg["Name"].strip()).lower()
+              ver = msg["Version"].strip()
+              if (pkg, ver) not in seen:
+                  seen.append((pkg, ver))
+
+          if not seen:
+              raise SystemExit("ERROR: no built distributions found in dist/")
+
+          for pkg, ver in seen:
+              if subprocess.run([
+                  "gcloud", "artifacts", "versions", "describe", ver,
+                  f"--package={pkg}", f"--project={ar_project}",
+                  f"--location={ar_location}", f"--repository={ar_repo}"
+              ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                  subprocess.run([
+                      "gcloud", "artifacts", "versions", "delete", ver,
+                      f"--package={pkg}", f"--project={ar_project}",
+                      f"--location={ar_location}", f"--repository={ar_repo}", "--quiet"
+                  ], check=True)
+
+          manifest = {
+              "publish_all": False,
+              "publishing_groups": [
+                  {
+                      "packages": [
+                          {"name": pkg, "version": ver}
+                          for pkg, ver in seen
+                      ]
+                  }
+              ],
+          }
+          with open(out_path, "w") as fp:
+              json.dump(manifest, fp, indent=2)
+              fp.write("\n")
+          PY
+
+          ACCESS_TOKEN="$(gcloud auth print-access-token)"
+          if [ -z "${ACCESS_TOKEN}" ]; then
+            echo "ERROR: failed to obtain OAuth access token" >&2
+            exit 1
+          fi
+          echo "::add-mask::${ACCESS_TOKEN}"
+
+          TWINE_USERNAME="oauth2accesstoken" \
+          TWINE_PASSWORD="${ACCESS_TOKEN}" \
+          "${RUNNER_TEMP}/release-venv/bin/python" -m twine upload \
+            --non-interactive \
+            --repository-url "https://us-python.pkg.dev/${AR_PROJECT}/${AR_REPO}/" \
+            dist/*
+
+          manifest_dest="${MANIFEST_BUCKET}/manifest-${RUN_ID}-${RUN_ATTEMPT}.json"
+          gcloud storage cp --if-generation-match=0 "${manifest_path}" "${manifest_dest}"
+          echo "Uploaded OSS Exit Gate release manifest to ${manifest_dest}."
 
   publish-nuget:
     name: Publish NuGet
     # Temporarily disabled pending NUGET_API_KEY refresh (see #8906).
     if: false
     runs-on: windows-latest
+    permissions:
+      contents: read
     defaults:
       run:
         working-directory: ./net/flatbuffers
@@ -70,7 +168,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '8.0.x'
       - name: Build
@@ -90,6 +188,8 @@ jobs:
     # Temporarily disabled pending OSSRH -> Maven Central Portal migration (see #8906).
     if: false
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     defaults:
       run:
         working-directory: ./java
@@ -99,7 +199,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Maven Central Repository
-        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           java-version: '11'
           distribution: 'adopt'
@@ -115,12 +215,14 @@ jobs:
           OSSRH_USERNAME: ${{ secrets.OSSRH_USER_V2 }}
           OSSRH_PASSWORD: ${{ secrets.OSSRH_TOKEN_V2 }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
-          
+
   publish-maven-kotlin:
     name: Publish Maven - Kotlin
     # Temporarily disabled pending Maven Central Portal migration, GPG wiring, and versioning (see #8906).
     if: false
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     defaults:
       run:
         working-directory: ./kotlin
@@ -128,8 +230,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up Maven Central Repository
-        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           java-version: '11'
           distribution: 'adopt'
@@ -146,10 +247,11 @@ jobs:
           OSSRH_PASSWORD: ${{ secrets.OSSRH_TOKEN_V2 }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
 
-
   publish-crates:
     name: Publish crates.io
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,13 +259,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Publish Flatbuffers
-        uses: katyo/publish-crates@02cc2f1ad653fb25c7d1ff9eb590a8a50d06186b # v2
-        with:
-          path: ./rust/flatbuffers
-          registry-token: ${{ secrets.CARGO_TOKEN }}
+        working-directory: ./rust/flatbuffers
+        run: cargo publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_TOKEN }}
 
       - name: Publish Flexbuffers
-        uses: katyo/publish-crates@02cc2f1ad653fb25c7d1ff9eb590a8a50d06186b # v2
-        with:
-          path: ./rust/flexbuffers
-          registry-token: ${{ secrets.CARGO_TOKEN }}
+        working-directory: ./rust/flexbuffers
+        run: cargo publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_TOKEN }}

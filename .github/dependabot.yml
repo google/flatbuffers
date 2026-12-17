@@ -7,6 +7,12 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 3
+    ignore:
+      # gradle/actions v6 extracts caching into a closed-source library under
+      # commercial Terms of Use; v5.0.2 is already Node 24 and Apache-2.0.
+      - dependency-name: "gradle/actions*"
+        update-types:
+          - "version-update:semver-major"
     groups:
       github-actions:
         patterns:
