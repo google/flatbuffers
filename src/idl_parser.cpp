@@ -238,6 +238,14 @@ static bool CompareSerializedScalars(const uint8_t* a, const uint8_t* b,
   }
 }
 
+// The sort indexes are size_t, but values->size() is uoffset_t. The sort
+// range is initialized from that vector size and remains within it.
+static const Table* GetSortedTable(const Vector<Offset<Table>>* values,
+                                   size_t index) {
+  FLATBUFFERS_ASSERT(index < values->size());
+  return values->Get(static_cast<uoffset_t>(index));
+}
+
 // See below for why we need our own sort :(
 template <typename CTYPE>
 class ScalarTableKeySortComparator {
@@ -249,14 +257,14 @@ class ScalarTableKeySortComparator {
   // The pivot remains in place until its partition is complete.
   void SetPivot(size_t index) {
     pivot_index_ = index;
-    const auto* table = values_->Get(index);
+    const auto* table = GetSortedTable(values_, index);
     pivot_scalar_ = table->GetAddressOf(key_->value.offset);
   }
 
   bool operator()(size_t a, size_t b) const {
     FLATBUFFERS_ASSERT(a == pivot_index_);
     (void)a;
-    const auto* table = values_->Get(b);
+    const auto* table = GetSortedTable(values_, b);
     return CompareSerializedScalarsTyped<CTYPE>(
         pivot_scalar_, table->GetAddressOf(key_->value.offset), *key_);
   }
@@ -276,14 +284,14 @@ class StringTableKeySortComparator {
 
   void SetPivot(size_t index) {
     pivot_index_ = index;
-    const auto* table = values_->Get(index);
+    const auto* table = GetSortedTable(values_, index);
     pivot_string_ = table->GetPointer<const String*>(key_->value.offset);
   }
 
   bool operator()(size_t a, size_t b) const {
     FLATBUFFERS_ASSERT(a == pivot_index_);
     (void)a;  // The partition invariant is only checked in assertion builds.
-    const auto* table = values_->Get(b);
+    const auto* table = GetSortedTable(values_, b);
     const auto string = table->GetPointer<const String*>(key_->value.offset);
     if (pivot_string_ && string) return *pivot_string_ < *string;
     return pivot_string_ != nullptr;

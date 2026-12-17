@@ -2061,7 +2061,7 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
 
 #undef FLEX_CHECK_VERIFIED
 
-  bool VerifyTerminator(size_t offset, size_t byte_width) {
+  bool VerifyTerminator(size_t offset, uint8_t byte_width) {
     if (!VerifyBefore(offset, byte_width)) return false;
     const flatbuffers::span<const uint8_t> bytes(buf_, size_);
     const auto string_size =

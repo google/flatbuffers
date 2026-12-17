@@ -255,7 +255,7 @@ void ReflectionTest(const std::string& tests_data_path, uint8_t* flatbuf,
   const auto typed_inventory = GetMonster(flatbuf)->inventory();
   TEST_NOTNULL(inventory);
   TEST_EQ(inventory->size(), typed_inventory->size());
-  for (size_t i = 0; i < inventory->size(); ++i) {
+  for (flatbuffers::uoffset_t i = 0; i < inventory->size(); ++i) {
     TEST_EQ(flatbuffers::GetAnyVectorElemI(
                 inventory, any_inventory_field->type()->element(), i),
             typed_inventory->Get(i));
@@ -285,7 +285,7 @@ void ReflectionTest(const std::string& tests_data_path, uint8_t* flatbuf,
   const auto any_strings = flatbuffers::GetFieldAnyV(root, *any_strings_field);
   const auto typed_strings = GetMonster(flatbuf)->testarrayofstring();
   TEST_EQ(any_strings->size(), typed_strings->size());
-  for (size_t i = 0; i < any_strings->size(); ++i) {
+  for (flatbuffers::uoffset_t i = 0; i < any_strings->size(); ++i) {
     const auto string_element =
         flatbuffers::GetAnyVectorElemPointer<flatbuffers::String>(any_strings,
                                                                   i);
