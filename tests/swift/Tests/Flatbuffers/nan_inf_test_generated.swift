@@ -10,7 +10,7 @@ import FlatBuffers
 
 public struct Swift_Tests_NanInfTable: FlatBufferVerifiableTable, FlatbuffersVectorInitializable {
 
-  static func validateVersion() { FlatBuffersVersion_25_12_19() }
+  static func validateVersion() { FlatBuffersVersion_26_12_11() }
   public var __buffer: ByteBuffer! { return _accessor.bb }
   private var _accessor: Table
 

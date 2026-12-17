@@ -1,0 +1,65 @@
+name: Bug Report
+description: Report a bug in flatc, a language runtime, build, or release
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Language / Component
+      description: Select all that apply.
+      multiple: true
+      options:
+        - All / Multiple languages
+        - flatc (compiler / codegen)
+        - C++
+        - Rust
+        - Swift
+        - Python
+        - Java
+        - Kotlin
+        - TypeScript / JavaScript
+        - C#
+        - Go
+        - Dart
+        - Lua / PHP / Nim / Lobster
+        - CMake / Bazel / Build
+        - Packaging / Releases / CI
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: FlatBuffers version & environment
+      placeholder: "e.g. v26.12.11 (or commit SHA), OS, compiler/runtime"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Describe the issue, expected vs. actual behavior, error output, or relevant context.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproducer (optional)
+      description: If applicable, include the smallest `.fbs` schema, `flatc` command, or snippet that reproduces the issue.
+      placeholder: |
+        // schema.fbs
+        table Foo { x: int; }
+        root_type Foo;
+
+        // command:
+        flatc --cpp schema.fbs
+
+  - type: checkboxes
+    id: security_check
+    attributes:
+      label: Before submitting
+      options:
+        - label: This is NOT a security vulnerability (report security bugs privately at https://g.co/vulnz).
+          required: true

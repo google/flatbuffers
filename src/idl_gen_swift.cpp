@@ -658,10 +658,20 @@ class SwiftGenerator : public BaseGenerator {
                "_ fbb: inout FlatBufferBuilder) -> Offset {";
       Indent();
       code_ += spacing + "var off = offsets";
-      code_ += spacing +
-               "off.sort { Table.compare(Table.offset(Int32($1.o), vOffset: "
-               "{{VOFFSET}}, fbb: &fbb), Table.offset(Int32($0.o), vOffset: "
-               "{{VOFFSET}}, fbb: &fbb), fbb: &fbb) < 0 } ";
+      if (IsString(key_field->value.type)) {
+        code_ += spacing +
+                 "off.sort { Table.compare(Table.offset(Int32($1.o), vOffset: "
+                 "{{VOFFSET}}, fbb: &fbb), Table.offset(Int32($0.o), vOffset: "
+                 "{{VOFFSET}}, fbb: &fbb), fbb: &fbb) < 0 } ";
+      } else {
+        code_.SetValue("KEYTYPE", GenType(key_field->value.type));
+        code_ += spacing +
+                 "off.sort { fbb.read(def: {{KEYTYPE}}.self, position: "
+                 "Int(Table.offset(Int32($0.o), vOffset: {{VOFFSET}}, fbb: "
+                 "&fbb))) < fbb.read(def: {{KEYTYPE}}.self, position: "
+                 "Int(Table.offset(Int32($1.o), vOffset: {{VOFFSET}}, fbb: "
+                 "&fbb))) } ";
+      }
       code_ += spacing + "return fbb.createVector(ofOffsets: off)";
       Outdent();
       code_ += "}";
@@ -787,7 +797,6 @@ class SwiftGenerator : public BaseGenerator {
   }
 
   void GenTableReaderFields(const FieldDef& field) {
-    const auto offset = NumToString(field.value.offset);
     const auto field_field = namer_.Field(field);
     const auto type = GenType(field.value.type);
     code_.SetValue("FIELDVAR", namer_.Variable(field));
@@ -1142,7 +1151,6 @@ class SwiftGenerator : public BaseGenerator {
          it != struct_def.fields.vec.end(); ++it) {
       const auto& field = **it;
       if (field.deprecated) continue;
-      const auto offset = NumToString(field.value.offset);
 
       code_.SetValue("FIELDVAR", namer_.Variable(field));
       code_.SetValue("VALUETYPE", GenerateVerifierType(field));
@@ -1382,7 +1390,6 @@ class SwiftGenerator : public BaseGenerator {
       const auto& field = **it;
       if (field.deprecated) continue;
 
-      const auto type = GenType(field.value.type);
       code_.SetValue("FIELDVAR", namer_.Variable(field));
       if (IsArray(field.value.type)) {
         code_.SetValue(
@@ -1871,8 +1878,22 @@ class SwiftGenerator : public BaseGenerator {
     if (IsString(key_field.value.type)) {
       code_ += "let comp = Table.compare(" + offset_reader + ", key, fbb: fbb)";
     } else {
-      code_ += "let comp = fbb.read(def: {{TYPE}}.self, position: Int(" +
+      code_ += "let comp: Int32";
+      code_ += "let value = fbb.read(def: {{TYPE}}.self, position: Int(" +
                offset_reader + "))";
+      code_ += "if value > key {";
+      Indent();
+      code_ += "comp = 1";
+      Outdent();
+      code_ += "} else if value < key {";
+      Indent();
+      code_ += "comp = -1";
+      Outdent();
+      code_ += "} else {";
+      Indent();
+      code_ += "comp = 0";
+      Outdent();
+      code_ += "}";
     }
 
     code_ += "if comp > 0 {";
@@ -1991,7 +2012,7 @@ class SwiftGenerator : public BaseGenerator {
   }
 
   std::string ValidateFunc() {
-    return "static func validateVersion() { FlatBuffersVersion_25_12_19() }";
+    return "static func validateVersion() { FlatBuffersVersion_26_12_11() }";
   }
 
   std::string GenType(const Type& type,

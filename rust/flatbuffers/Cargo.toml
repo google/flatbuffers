@@ -1,6 +1,6 @@
 [package]
 name = "flatbuffers"
-version = "25.12.19"
+version = "26.12.11"
 edition = "2018"
 authors = ["Robert Winslow <hello@rwinslow.com>", "FlatBuffers Maintainers"]
 license = "Apache-2.0"

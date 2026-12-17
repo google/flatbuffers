@@ -331,5 +331,74 @@ void ParseProtoBufAsciiTest() {
               "{\n  A [\n    1\n    2\n  ]\n  C {\n    B: 2\n  }\n}\n");
 }
 
+void ProtoForwardEnumTest() {
+  flatbuffers::IDLOptions opts;
+  opts.proto_mode = true;
+  const char* proto =
+      "syntax = \"proto3\";\n"
+      "package test.forward.enum;\n"
+      "message TestMessage {\n"
+      "  MyEnum field = 1;\n"
+      "  enum MyEnum { A = 0; B = 1; }\n"
+      "}\n";
+  flatbuffers::Parser parser(opts);
+  TEST_EQ(true, parser.Parse(proto));
+  const auto* msg = parser.structs_.Lookup("test.forward.enum.TestMessage");
+  TEST_ASSERT(msg != nullptr);
+  const auto* f = msg->fields.Lookup("field");
+  TEST_ASSERT(f != nullptr && f->value.type.enum_def != nullptr);
+  TEST_EQ_STR("MyEnum", f->value.type.enum_def->name.c_str());
+}
+
+void ProtoForwardMessageTest() {
+  flatbuffers::IDLOptions opts;
+  opts.proto_mode = true;
+  const char* proto =
+      "syntax = \"proto3\";\n"
+      "package test.forward.msg;\n"
+      "message TestMessage {\n"
+      "  NestedMsg field = 1;\n"
+      "  repeated NestedMsg items = 2;\n"
+      "  message NestedMsg { int32 x = 1; }\n"
+      "}\n";
+  flatbuffers::Parser parser(opts);
+  TEST_EQ(true, parser.Parse(proto));
+  const auto* msg = parser.structs_.Lookup("test.forward.msg.TestMessage");
+  TEST_ASSERT(msg != nullptr);
+  const auto* f = msg->fields.Lookup("field");
+  TEST_ASSERT(f != nullptr && f->value.type.struct_def != nullptr);
+  TEST_EQ_STR("NestedMsg", f->value.type.struct_def->name.c_str());
+  const auto* items = msg->fields.Lookup("items");
+  TEST_ASSERT(items != nullptr && items->value.type.struct_def != nullptr);
+  TEST_EQ_STR("NestedMsg", items->value.type.struct_def->name.c_str());
+}
+
+void ProtoSiblingScopeResolutionTest() {
+  flatbuffers::IDLOptions opts;
+  opts.proto_mode = true;
+  const char* proto =
+      "syntax = \"proto3\";\n"
+      "package test.sibling.scope;\n"
+      "message Outer {\n"
+      "  enum SiblingEnum { A = 0; }\n"
+      "  message SiblingMessage { int32 x = 1; }\n"
+      "  message Consumer {\n"
+      "    SiblingEnum e = 1;\n"
+      "    SiblingMessage m = 2;\n"
+      "  }\n"
+      "}\n";
+  flatbuffers::Parser parser(opts);
+  TEST_EQ(true, parser.Parse(proto));
+  const auto* consumer =
+      parser.structs_.Lookup("test.sibling.scope.Outer.Consumer");
+  TEST_ASSERT(consumer != nullptr);
+  const auto* f_e = consumer->fields.Lookup("e");
+  TEST_ASSERT(f_e != nullptr && f_e->value.type.enum_def != nullptr);
+  TEST_EQ_STR("SiblingEnum", f_e->value.type.enum_def->name.c_str());
+  const auto* f_m = consumer->fields.Lookup("m");
+  TEST_ASSERT(f_m != nullptr && f_m->value.type.struct_def != nullptr);
+  TEST_EQ_STR("SiblingMessage", f_m->value.type.struct_def->name.c_str());
+}
+
 }  // namespace tests
 }  // namespace flatbuffers
