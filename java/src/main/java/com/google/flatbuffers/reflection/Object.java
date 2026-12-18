@@ -56,6 +56,12 @@ public final class Object extends com.google.flatbuffers.Table {
   public String declarationFile() { int o = __offset(18); return o != 0 ? __string(o + bb_pos) : null; }
   public ByteBuffer declarationFileAsByteBuffer() { return __vector_as_bytebuffer(18, 1); }
   public ByteBuffer declarationFileInByteBuffer(ByteBuffer _bb) { return __vector_in_bytebuffer(_bb, 18, 1); }
+  /**
+   * Rust module that this Object is generated in.
+   */
+  public String rustModule() { int o = __offset(20); return o != 0 ? __string(o + bb_pos) : null; }
+  public ByteBuffer rustModuleAsByteBuffer() { return __vector_as_bytebuffer(20, 1); }
+  public ByteBuffer rustModuleInByteBuffer(ByteBuffer _bb) { return __vector_in_bytebuffer(_bb, 20, 1); }
 
   public static int createObject(FlatBufferBuilder builder,
       int nameOffset,
@@ -65,8 +71,10 @@ public final class Object extends com.google.flatbuffers.Table {
       int bytesize,
       int attributesOffset,
       int documentationOffset,
-      int declarationFileOffset) {
-    builder.startTable(8);
+      int declarationFileOffset,
+      int rustModuleOffset) {
+    builder.startTable(9);
+    Object.addRustModule(builder, rustModuleOffset);
     Object.addDeclarationFile(builder, declarationFileOffset);
     Object.addDocumentation(builder, documentationOffset);
     Object.addAttributes(builder, attributesOffset);
@@ -78,7 +86,7 @@ public final class Object extends com.google.flatbuffers.Table {
     return Object.endObject(builder);
   }
 
-  public static void startObject(FlatBufferBuilder builder) { builder.startTable(8); }
+  public static void startObject(FlatBufferBuilder builder) { builder.startTable(9); }
   public static void addName(FlatBufferBuilder builder, int nameOffset) { builder.addOffset(nameOffset); builder.slot(0); }
   public static void addFields(FlatBufferBuilder builder, int fieldsOffset) { builder.addOffset(1, fieldsOffset, 0); }
   public static int createFieldsVector(FlatBufferBuilder builder, int[] data) { builder.startVector(4, data.length, 4); for (int i = data.length - 1; i >= 0; i--) builder.addOffset(data[i]); return builder.endVector(); }
@@ -93,6 +101,7 @@ public final class Object extends com.google.flatbuffers.Table {
   public static int createDocumentationVector(FlatBufferBuilder builder, int[] data) { builder.startVector(4, data.length, 4); for (int i = data.length - 1; i >= 0; i--) builder.addOffset(data[i]); return builder.endVector(); }
   public static void startDocumentationVector(FlatBufferBuilder builder, int numElems) { builder.startVector(4, numElems, 4); }
   public static void addDeclarationFile(FlatBufferBuilder builder, int declarationFileOffset) { builder.addOffset(7, declarationFileOffset, 0); }
+  public static void addRustModule(FlatBufferBuilder builder, int rustModuleOffset) { builder.addOffset(8, rustModuleOffset, 0); }
   public static int endObject(FlatBufferBuilder builder) {
     int o = builder.endTable();
     builder.required(o, 4);  // name

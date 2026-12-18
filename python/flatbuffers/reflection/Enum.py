@@ -131,8 +131,16 @@ class Enum(object):
             return self._tab.String(o + self._tab.Pos)
         return None
 
+    # Rust module that this Enum is generated in.
+    # Enum
+    def RustModule(self):
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(18))
+        if o != 0:
+            return self._tab.String(o + self._tab.Pos)
+        return None
+
 def EnumStart(builder):
-    builder.StartObject(7)
+    builder.StartObject(8)
 
 def Start(builder):
     EnumStart(builder)
@@ -214,6 +222,12 @@ def EnumAddDeclarationFile(builder, declarationFile):
 
 def AddDeclarationFile(builder, declarationFile):
     EnumAddDeclarationFile(builder, declarationFile)
+
+def EnumAddRustModule(builder, rustModule):
+    builder.PrependUOffsetTRelativeSlot(7, flatbuffers.number_types.UOffsetTFlags.py_type(rustModule), 0)
+
+def AddRustModule(builder, rustModule):
+    EnumAddRustModule(builder, rustModule)
 
 def EnumEnd(builder):
     return builder.EndObject()

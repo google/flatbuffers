@@ -2718,6 +2718,7 @@ CheckedError Parser::StartStruct(const std::string& name, StructDef** dest) {
   struct_def.predecl = false;
   struct_def.name = name;
   struct_def.file = file_being_parsed_;
+  struct_def.rust_module = current_rust_module_;
   // Move this struct to the back of the vector just in case it was predeclared,
   // to preserve declaration order.
   *std::remove(structs_.vec.begin(), structs_.vec.end(), &struct_def) =
@@ -3049,6 +3050,28 @@ CheckedError Parser::ParseNamespace() {
   return NoError();
 }
 
+CheckedError Parser::ParseOption() {
+  NEXT();
+
+  auto key = attribute_;
+  EXPECT(kTokenIdentifier);
+
+  EXPECT('=');
+
+  auto value = attribute_;
+  EXPECT(kTokenStringConstant);
+
+  EXPECT(';');
+
+  if (key == "rust_module") {
+    current_rust_module_ = value;
+  } else {
+    return Error("unknown option: " + key);
+  }
+
+  return NoError();
+}
+
 // Best effort parsing of .proto declarations, with the aim to turn them
 // in the closest corresponding FlatBuffer equivalent.
 // We parse everything as identifiers instead of keywords, since we don't
@@ -3125,6 +3148,7 @@ CheckedError Parser::StartEnum(const std::string& name, bool is_union,
   enum_def.doc_comment = doc_comment_;
   enum_def.is_union = is_union;
   enum_def.defined_namespace = current_namespace_;
+  enum_def.rust_module = current_rust_module_;
   const auto qualified_name = current_namespace_->GetFullyQualifiedName(name);
   if (enums_.Add(qualified_name, &enum_def))
     return Error("enum already exists: " + qualified_name);
@@ -3833,6 +3857,7 @@ CheckedError Parser::DoParse(const char* source, const char** include_paths,
   builder_.Clear();
   // Start with a blank namespace just in case this file doesn't have one.
   current_namespace_ = empty_namespace_;
+  current_rust_module_.clear();
 
   ECHECK(StartParseFile(source, source_filename));
 
@@ -3913,6 +3938,8 @@ CheckedError Parser::DoParse(const char* source, const char** include_paths,
       ECHECK(ParseProtoDecl());
     } else if (IsIdent("namespace")) {
       ECHECK(ParseNamespace());
+    } else if (IsIdent("option")) {
+      ECHECK(ParseOption());
     } else if (token_ == '{') {
       return NoError();
     } else if (IsIdent("enum")) {
@@ -4151,15 +4178,18 @@ Offset<reflection::Object> StructDef::Serialize(FlatBufferBuilder* builder,
                           : 0;
   std::string decl_file_in_project = declaration_file ? *declaration_file : "";
   const auto file__ = builder->CreateSharedString(decl_file_in_project);
+  const auto rust_module__ =
+      rust_module.empty() ? 0 : builder->CreateSharedString(rust_module);
   return reflection::CreateObject(
       *builder, name__, flds__, fixed, static_cast<int>(minalign),
-      static_cast<int>(bytesize), attr__, docs__, file__);
+      static_cast<int>(bytesize), attr__, docs__, file__, rust_module__);
 }
 
 bool StructDef::Deserialize(Parser& parser, const reflection::Object* object) {
   if (!DeserializeAttributes(parser, object->attributes())) return false;
   DeserializeDoc(doc_comment, object->documentation());
   name = parser.UnqualifiedName(object->name()->str());
+  rust_module = object->rust_module() ? object->rust_module()->str() : "";
   predecl = false;
   sortbysize = attributes.Lookup("original_order") == nullptr && !fixed;
   const auto& of = *(object->fields());
@@ -4339,12 +4369,15 @@ Offset<reflection::Enum> EnumDef::Serialize(FlatBufferBuilder* builder,
                           : 0;
   std::string decl_file_in_project = declaration_file ? *declaration_file : "";
   const auto file__ = builder->CreateSharedString(decl_file_in_project);
+  const auto rust_module__ =
+      rust_module.empty() ? 0 : builder->CreateSharedString(rust_module);
   return reflection::CreateEnum(*builder, name__, vals__, is_union, type__,
-                                attr__, docs__, file__);
+                                attr__, docs__, file__, rust_module__);
 }
 
 bool EnumDef::Deserialize(Parser& parser, const reflection::Enum* _enum) {
   name = parser.UnqualifiedName(_enum->name()->str());
+  rust_module = _enum->rust_module() ? _enum->rust_module()->str() : "";
   for (uoffset_t i = 0; i < _enum->values()->size(); ++i) {
     auto val = new EnumVal();
     if (!val->Deserialize(parser, _enum->values()->Get(i)) ||

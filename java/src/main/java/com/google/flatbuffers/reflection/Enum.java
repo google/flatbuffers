@@ -56,6 +56,12 @@ public final class Enum extends com.google.flatbuffers.Table {
   public String declarationFile() { int o = __offset(16); return o != 0 ? __string(o + bb_pos) : null; }
   public ByteBuffer declarationFileAsByteBuffer() { return __vector_as_bytebuffer(16, 1); }
   public ByteBuffer declarationFileInByteBuffer(ByteBuffer _bb) { return __vector_in_bytebuffer(_bb, 16, 1); }
+  /**
+   * Rust module that this Enum is generated in.
+   */
+  public String rustModule() { int o = __offset(18); return o != 0 ? __string(o + bb_pos) : null; }
+  public ByteBuffer rustModuleAsByteBuffer() { return __vector_as_bytebuffer(18, 1); }
+  public ByteBuffer rustModuleInByteBuffer(ByteBuffer _bb) { return __vector_in_bytebuffer(_bb, 18, 1); }
 
   public static int createEnum(FlatBufferBuilder builder,
       int nameOffset,
@@ -64,8 +70,10 @@ public final class Enum extends com.google.flatbuffers.Table {
       int underlyingTypeOffset,
       int attributesOffset,
       int documentationOffset,
-      int declarationFileOffset) {
-    builder.startTable(7);
+      int declarationFileOffset,
+      int rustModuleOffset) {
+    builder.startTable(8);
+    Enum.addRustModule(builder, rustModuleOffset);
     Enum.addDeclarationFile(builder, declarationFileOffset);
     Enum.addDocumentation(builder, documentationOffset);
     Enum.addAttributes(builder, attributesOffset);
@@ -76,7 +84,7 @@ public final class Enum extends com.google.flatbuffers.Table {
     return Enum.endEnum(builder);
   }
 
-  public static void startEnum(FlatBufferBuilder builder) { builder.startTable(7); }
+  public static void startEnum(FlatBufferBuilder builder) { builder.startTable(8); }
   public static void addName(FlatBufferBuilder builder, int nameOffset) { builder.addOffset(nameOffset); builder.slot(0); }
   public static void addValues(FlatBufferBuilder builder, int valuesOffset) { builder.addOffset(1, valuesOffset, 0); }
   public static int createValuesVector(FlatBufferBuilder builder, int[] data) { builder.startVector(4, data.length, 4); for (int i = data.length - 1; i >= 0; i--) builder.addOffset(data[i]); return builder.endVector(); }
@@ -90,6 +98,7 @@ public final class Enum extends com.google.flatbuffers.Table {
   public static int createDocumentationVector(FlatBufferBuilder builder, int[] data) { builder.startVector(4, data.length, 4); for (int i = data.length - 1; i >= 0; i--) builder.addOffset(data[i]); return builder.endVector(); }
   public static void startDocumentationVector(FlatBufferBuilder builder, int numElems) { builder.startVector(4, numElems, 4); }
   public static void addDeclarationFile(FlatBufferBuilder builder, int declarationFileOffset) { builder.addOffset(6, declarationFileOffset, 0); }
+  public static void addRustModule(FlatBufferBuilder builder, int rustModuleOffset) { builder.addOffset(7, rustModuleOffset, 0); }
   public static int endEnum(FlatBufferBuilder builder) {
     int o = builder.endTable();
     builder.required(o, 4);  // name
