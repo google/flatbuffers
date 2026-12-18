@@ -3631,6 +3631,9 @@ class CppGenerator : public BaseGenerator {
             code += "for (::flatbuffers::uoffset_t _i = 0;";
           }
           code += " _i < _e->size(); _i++) { ";
+          if (field.value.type.element == BASE_TYPE_UTYPE) {
+            code += "_o->" + name + "[_i].Reset(); ";
+          }
           auto cpp_type = field.attributes.Lookup("cpp_type");
           if (cpp_type) {
             // Generate code that resolves the cpp pointer type, of the form:
@@ -3687,6 +3690,7 @@ class CppGenerator : public BaseGenerator {
                            BASE_TYPE_UNION);
         // Generate code that sets the union type, of the form:
         //   _o->field.type = _e;
+        code += "_o->" + Name(*union_field) + ".Reset(); ";
         code += "_o->" + Name(*union_field) + ".type = _e;";
         break;
       }

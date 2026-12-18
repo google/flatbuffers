@@ -349,6 +349,25 @@ void UnionVectorTest(const std::string& tests_data_path) {
 
   TestMovie(repacked_movie);
 
+  // Reusing native output objects must release their previous union values.
+  {
+    MovieT reused;
+    repacked_movie->UnPackTo(&reused);
+    repacked_movie->UnPackTo(&reused);
+    TEST_EQ(reused.main_character.type, Character_Rapunzel);
+    TEST_NOTNULL(reused.main_character.AsRapunzel());
+    TEST_EQ(reused.characters.size(), 5);
+    TEST_EQ(reused.characters[0].AsBelle()->books_read(), 7);
+
+    flatbuffers::FlatBufferBuilder none_fbb;
+    const auto none_movie_offset =
+        CreateMovie(none_fbb, Character_NONE, 0, 0, 0);
+    FinishMovieBuffer(none_fbb, none_movie_offset);
+    GetMovie(none_fbb.GetBufferPointer())->UnPackTo(&reused);
+    TEST_EQ(reused.main_character.type, Character_NONE);
+    TEST_NULL(reused.main_character.value);
+    TEST_EQ(reused.characters.size(), 0);
+  }
   // Generate text using mini-reflection.
   auto s =
       flatbuffers::FlatBufferToString(fbb.GetBufferPointer(), MovieTypeTable());
