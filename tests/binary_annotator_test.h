@@ -5,6 +5,7 @@ namespace flatbuffers {
 namespace tests {
 
 void BinaryAnnotatorHandlesMissingUnionTypeTest();
+void BinaryAnnotatorRejectsInvalidTypeIndexTest();
 
 }  // namespace tests
 }  // namespace flatbuffers

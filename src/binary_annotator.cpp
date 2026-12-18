@@ -130,6 +130,7 @@ std::map<uint64_t, BinarySection> BinaryAnnotator::Annotate() {
       return {};
     }
   }
+  invalid_schema_reference_ = false;
 
   // The binary is too short to read as a flatbuffers.
   if (binary_length_ < FLATBUFFERS_MIN_BUFFER_SIZE) {
@@ -146,7 +147,10 @@ std::map<uint64_t, BinarySection> BinaryAnnotator::Annotate() {
 
   if (IsValidOffset(root_table_offset)) {
     // Build the root table, and all else will be referenced from it.
-    BuildTable(root_table_offset, BinarySectionType::RootTable, RootTable());
+    const auto* root_table = RootTable();
+    if (!root_table) return {};
+    BuildTable(root_table_offset, BinarySectionType::RootTable, root_table);
+    if (invalid_schema_reference_) return {};
   }
 
   // Now that all the sections are built, make sure the binary sections are
@@ -592,6 +596,7 @@ void BinaryAnnotator::BuildTable(const uint64_t table_offset,
 
   // Iterate over all the fields by order of their offset.
   for (size_t i = 0; i < fields.size(); ++i) {
+    if (invalid_schema_reference_) return;
     const reflection::Field* field = fields[i].field;
     const uint16_t offset_from_table = fields[i].offset_from_table;
 
@@ -724,7 +729,10 @@ void BinaryAnnotator::BuildTable(const uint64_t table_offset,
     offset_field_comment.name = field->name()->c_str();
 
     // Validate any field that isn't inline (i.e., non-structs).
-    if (!IsInlineField(field)) {
+    const bool is_inline_field = IsInlineField(field);
+    if (invalid_schema_reference_) return;
+
+    if (!is_inline_field) {
       if (offset == 0) {
         const uint64_t remaining = RemainingBytes(field_offset);
 
@@ -752,7 +760,8 @@ void BinaryAnnotator::BuildTable(const uint64_t table_offset,
     switch (field->type()->base_type()) {
       case reflection::BaseType::Obj: {
         const reflection::Object* next_object =
-            schema_->objects()->Get(field->type()->index());
+            GetObjectByIndex(field->type()->index());
+        if (!next_object) return;
 
         if (next_object->is_struct()) {
           // Structs are stored inline.
@@ -876,6 +885,7 @@ uint64_t BinaryAnnotator::BuildStruct(const uint64_t struct_offset,
 
   // Loop over all the fields in increasing order
   ForAllFields(object, /*reverse=*/false, [&](const reflection::Field* field) {
+    if (invalid_schema_reference_) return;
     if (IsScalar(field->type()->base_type())) {
       // Structure Field value
       const uint64_t type_size = GetTypeSize(field->type()->base_type());
@@ -909,9 +919,11 @@ uint64_t BinaryAnnotator::BuildStruct(const uint64_t struct_offset,
       offset += type_size;
     } else if (field->type()->base_type() == reflection::BaseType::Obj) {
       // Structs are stored inline, even when nested.
+      const auto* nested_object = GetObjectByIndex(field->type()->index());
+      if (!nested_object) return;
       offset = BuildStruct(offset, regions,
                            referring_field_name + "." + field->name()->str(),
-                           schema_->objects()->Get(field->type()->index()));
+                           nested_object);
     } else if (field->type()->base_type() == reflection::BaseType::Array) {
       const bool is_scalar = IsScalar(field->type()->element());
       const uint64_t type_size = GetTypeSize(field->type()->element());
@@ -959,10 +971,11 @@ uint64_t BinaryAnnotator::BuildStruct(const uint64_t struct_offset,
           // TODO(dbaileychess): This works, but the comments on the fields lose
           // some context. Need to figure a way how to plumb the nested arrays
           // comments together that isn't too confusing.
-          offset =
-              BuildStruct(offset, regions,
-                          referring_field_name + "." + field->name()->str(),
-                          schema_->objects()->Get(field->type()->index()));
+          const auto* nested_object = GetObjectByIndex(field->type()->index());
+          if (!nested_object) return;
+          offset = BuildStruct(
+              offset, regions,
+              referring_field_name + "." + field->name()->str(), nested_object);
         }
       }
     }
@@ -1103,9 +1116,10 @@ void BinaryAnnotator::BuildVector(
 
   // Validate there are enough bytes left in the binary to process all the
   // items.
-  const uint64_t last_item_offset =
-      vector_offset + vector_length_size_type +
-      vector_length.value() * GetElementSize(field);
+  const uint64_t element_size = GetElementSize(field);
+  if (invalid_schema_reference_) return;
+  const uint64_t last_item_offset = vector_offset + vector_length_size_type +
+                                    vector_length.value() * element_size;
 
   if (!IsValidOffset(last_item_offset - 1)) {
     SetError(vector_length_comment, BinaryRegionStatus::ERROR_LENGTH_TOO_LONG);
@@ -1130,7 +1144,8 @@ void BinaryAnnotator::BuildVector(
   switch (field->type()->element()) {
     case reflection::BaseType::Obj: {
       const reflection::Object* object =
-          schema_->objects()->Get(field->type()->index());
+          GetObjectByIndex(field->type()->index());
+      if (!object) return;
 
       if (object->is_struct()) {
         // Vector of structs
@@ -1406,10 +1421,14 @@ void BinaryAnnotator::BuildVector(
 std::string BinaryAnnotator::BuildUnion(const uint64_t union_offset,
                                         const uint8_t realized_type,
                                         const reflection::Field* const field) {
-  const reflection::Enum* next_enum =
-      schema_->enums()->Get(field->type()->index());
+  const reflection::Enum* next_enum = GetEnumByIndex(field->type()->index());
+  if (!next_enum || !next_enum->values()) return {};
 
   const reflection::EnumVal* enum_val = next_enum->values()->Get(realized_type);
+  if (!enum_val) {
+    invalid_schema_reference_ = true;
+    return {};
+  }
 
   if (ContainsSection(union_offset)) {
     return enum_val->name()->c_str();
@@ -1419,8 +1438,8 @@ std::string BinaryAnnotator::BuildUnion(const uint64_t union_offset,
   if (!union_type) return enum_val->name()->c_str();
 
   if (union_type->base_type() == reflection::BaseType::Obj) {
-    const reflection::Object* object =
-        schema_->objects()->Get(union_type->index());
+    const reflection::Object* object = GetObjectByIndex(union_type->index());
+    if (!object) return enum_val->name()->c_str();
 
     if (object->is_struct()) {
       // Union of vectors point to a new Binary section

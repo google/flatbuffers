@@ -1999,6 +1999,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   NestedVerifierTest();
   SizeVerifierTest();
   BinaryAnnotatorHandlesMissingUnionTypeTest();
+  BinaryAnnotatorRejectsInvalidTypeIndexTest();
   PrivateAnnotationsLeaks();
   JsonUnsortedArrayTest();
   VectorSpanTest();
