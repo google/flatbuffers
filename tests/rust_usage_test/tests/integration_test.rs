@@ -2493,6 +2493,19 @@ mod vtable_deduplication {
         ]);
     }
 
+    #[test]
+    fn reuse_different_vtable_lengths_after_growth() {
+        let mut b = flatbuffers::FlatBufferBuilder::with_capacity(8);
+        // Slots 1 and 129 give 8- and 264-byte vtables with the same low length byte.
+        for &slot in &[1, 129, 1, 129] {
+            let start = b.start_table();
+            b.push_slot::<u32>(fi2fo(slot), 42, 0);
+            let table = b.end_table(start);
+            b.required(table, fi2fo(slot), "value");
+        }
+        assert_eq!(b.num_written_vtables(), 2);
+    }
+
     #[cfg(not(miri))]  // slow.
     #[test]
     fn many_identical_tables_use_few_vtables() {
