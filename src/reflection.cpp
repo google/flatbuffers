@@ -35,6 +35,22 @@ static const T* GetSchemaDefinitionByIndex(
   return definitions->Get(static_cast<uoffset_t>(index));
 }
 
+static int8_t GetRawReflectionTypeValue(const reflection::Type& type,
+                                        voffset_t field_offset) {
+  const auto* table = reinterpret_cast<const uint8_t*>(&type);
+  const auto vtable_distance = ReadScalar<soffset_t>(table);
+  const auto* vtable = table - vtable_distance;
+  const auto vtable_size = ReadScalar<voffset_t>(vtable);
+  if (vtable_size < field_offset + sizeof(voffset_t)) return 0;
+  const auto value_offset = ReadScalar<voffset_t>(vtable + field_offset);
+  return value_offset ? ReadScalar<int8_t>(table + value_offset) : 0;
+}
+
+static bool IsValidReflectionBaseType(int8_t base_type) {
+  return base_type > static_cast<int8_t>(reflection::None) &&
+         base_type < static_cast<int8_t>(reflection::MaxBaseType);
+}
+
 static void CopyInline(FlatBufferBuilder& fbb,
                        const reflection::Field& fielddef, const Table& table,
                        size_t align, size_t size) {
@@ -679,6 +695,46 @@ Offset<const Table*> CopyTable(FlatBufferBuilder& fbb,
   // subobjects, and collect their offsets.
   std::vector<uoffset_t> offsets;
   auto fielddefs = objectdef.fields();
+
+  // Validate reflection types and indexes before touching the builder. A
+  // structurally valid BFBS can still contain out-of-range enum values or
+  // schema indexes.
+  for (auto it = fielddefs->begin(); it != fielddefs->end(); ++it) {
+    const auto& fielddef = **it;
+    const auto* type = fielddef.type();
+    const auto base_type =
+        GetRawReflectionTypeValue(*type, reflection::Type::VT_BASE_TYPE);
+    if (!IsValidReflectionBaseType(base_type)) {
+      return Offset<const Table*>();
+    }
+
+    if (base_type == static_cast<int8_t>(reflection::Vector) &&
+        !IsValidReflectionBaseType(
+            GetRawReflectionTypeValue(*type, reflection::Type::VT_ELEMENT))) {
+      return Offset<const Table*>();
+    }
+
+    if (base_type == static_cast<int8_t>(reflection::Obj) &&
+        !GetSchemaDefinitionByIndex(schema.objects(), type->index())) {
+      return Offset<const Table*>();
+    }
+
+    const auto element_type =
+        GetRawReflectionTypeValue(*type, reflection::Type::VT_ELEMENT);
+    if ((base_type == static_cast<int8_t>(reflection::Union) ||
+         (base_type == static_cast<int8_t>(reflection::Vector) &&
+          element_type == static_cast<int8_t>(reflection::Union))) &&
+        !GetSchemaDefinitionByIndex(schema.enums(), type->index())) {
+      return Offset<const Table*>();
+    }
+
+    if (base_type == static_cast<int8_t>(reflection::Vector) &&
+        element_type == static_cast<int8_t>(reflection::Obj) &&
+        !GetSchemaDefinitionByIndex(schema.objects(), type->index())) {
+      return Offset<const Table*>();
+    }
+  }
+
   for (auto it = fielddefs->begin(); it != fielddefs->end(); ++it) {
     auto& fielddef = **it;
     // Skip if field is not present in the source.

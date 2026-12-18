@@ -125,8 +125,11 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
   // Verify a pointer (may be NULL) of any vector type.
   template <int&..., typename T, typename LenT>
   bool VerifyVector(const Vector<T, LenT>* const vec) const {
-    return !vec || VerifyVectorOrString<LenT>(
-                       reinterpret_cast<const uint8_t*>(vec), sizeof(T));
+    if (!vec) return true;
+    const auto* const data = reinterpret_cast<const uint8_t*>(vec);
+    if (!VerifyVectorOrString<LenT>(data, sizeof(T))) return false;
+    const auto vec_offset = static_cast<size_t>(data - buf_);
+    return VerifyAlignment(vec_offset + sizeof(LenT), AlignOf<T>());
   }
 
   // Verify a pointer (may be NULL) of a vector to struct.

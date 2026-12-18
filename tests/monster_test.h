@@ -22,6 +22,8 @@ void CheckMonsterObject(MyGame::Example::MonsterT* monster2);
 
 void SizePrefixedTest();
 
+void MisalignedVectorVerifierTest();
+
 void TestMonsterExtraFloats(const std::string& tests_data_path);
 
 void EnumNamesTest();

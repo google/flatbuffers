@@ -76,6 +76,73 @@ static void ReflectionMalformedIndexTest(const std::string& bfbsfile,
                 "(unknown object)");
   }
 
+  // CopyTable must reject invalid encoded BaseType values before dispatching
+  // on the enum or using the value as a type-size index.
+  {
+    std::string malformed = bfbsfile;
+    auto* schema = GetMutableRoot<reflection::Schema>(&malformed[0]);
+    auto field = schema->root_table()->fields()->LookupByKey("hp");
+    TEST_NOTNULL(field);
+    TEST_ASSERT(MutateReflectionScalar<int8_t>(
+        field->type(), reflection::Type::VT_BASE_TYPE, 127));
+
+    Verifier schema_verifier(reinterpret_cast<const uint8_t*>(malformed.data()),
+                             malformed.size());
+    TEST_ASSERT(reflection::VerifySchemaBuffer(schema_verifier));
+    auto* malformed_schema = GetRoot<reflection::Schema>(malformed.data());
+    FlatBufferBuilder builder;
+    auto copied =
+        CopyTable(builder, *malformed_schema, *malformed_schema->root_table(),
+                  *GetAnyRoot(flatbuf), false);
+    TEST_EQ(copied.o, 0U);
+    TEST_EQ(builder.GetSize(), 0U);
+  }
+
+  // CopyTable must also reject invalid vector element types before
+  // interpreting them as reflection enums.
+  {
+    std::string malformed = bfbsfile;
+    auto* schema = GetMutableRoot<reflection::Schema>(&malformed[0]);
+    auto field =
+        schema->root_table()->fields()->LookupByKey("testarrayoftables");
+    TEST_NOTNULL(field);
+    TEST_ASSERT(MutateReflectionScalar<int8_t>(
+        field->type(), reflection::Type::VT_ELEMENT, 127));
+
+    Verifier schema_verifier(reinterpret_cast<const uint8_t*>(malformed.data()),
+                             malformed.size());
+    TEST_ASSERT(reflection::VerifySchemaBuffer(schema_verifier));
+    auto* malformed_schema = GetRoot<reflection::Schema>(malformed.data());
+    FlatBufferBuilder builder;
+    auto copied =
+        CopyTable(builder, *malformed_schema, *malformed_schema->root_table(),
+                  *GetAnyRoot(flatbuf), false);
+    TEST_EQ(copied.o, 0U);
+    TEST_EQ(builder.GetSize(), 0U);
+  }
+
+  // CopyTable must reject an invalid schema object index before any lookup.
+  {
+    std::string malformed = bfbsfile;
+    auto* schema = GetMutableRoot<reflection::Schema>(&malformed[0]);
+    auto field = schema->root_table()->fields()->LookupByKey("pos");
+    TEST_NOTNULL(field);
+    TEST_ASSERT(MutateReflectionScalar<int32_t>(
+        field->type(), reflection::Type::VT_INDEX,
+        (std::numeric_limits<int32_t>::max)()));
+
+    Verifier schema_verifier(reinterpret_cast<const uint8_t*>(malformed.data()),
+                             malformed.size());
+    TEST_ASSERT(reflection::VerifySchemaBuffer(schema_verifier));
+    auto* malformed_schema = GetRoot<reflection::Schema>(malformed.data());
+    FlatBufferBuilder builder;
+    auto copied =
+        CopyTable(builder, *malformed_schema, *malformed_schema->root_table(),
+                  *GetAnyRoot(flatbuf), false);
+    TEST_EQ(copied.o, 0U);
+    TEST_EQ(builder.GetSize(), 0U);
+  }
+
   // The union verifier must reject an invalid enum index before lookup.
   {
     std::string malformed = bfbsfile;
@@ -462,11 +529,10 @@ void ForAllFieldsReverseTest(const std::string& tests_data_path) {
   // Test forward iteration: fields should come in ascending ID order (0,1,2).
   {
     std::vector<uint16_t> forward_ids;
-    flatbuffers::ForAllFields(
-        stat_object, /*reverse=*/false,
-        [&forward_ids](const reflection::Field* field) {
-          forward_ids.push_back(field->id());
-        });
+    flatbuffers::ForAllFields(stat_object, /*reverse=*/false,
+                              [&forward_ids](const reflection::Field* field) {
+                                forward_ids.push_back(field->id());
+                              });
     TEST_EQ(forward_ids.size(), 3u);
     TEST_EQ(forward_ids[0], 0);  // id
     TEST_EQ(forward_ids[1], 1);  // val
@@ -478,11 +544,10 @@ void ForAllFieldsReverseTest(const std::string& tests_data_path) {
   // index 3 - 0 + 1 = 4, which is out of bounds for a size-3 vector.
   {
     std::vector<uint16_t> reverse_ids;
-    flatbuffers::ForAllFields(
-        stat_object, /*reverse=*/true,
-        [&reverse_ids](const reflection::Field* field) {
-          reverse_ids.push_back(field->id());
-        });
+    flatbuffers::ForAllFields(stat_object, /*reverse=*/true,
+                              [&reverse_ids](const reflection::Field* field) {
+                                reverse_ids.push_back(field->id());
+                              });
     TEST_EQ(reverse_ids.size(), 3u);
     TEST_EQ(reverse_ids[0], 2);  // count (highest ID first)
     TEST_EQ(reverse_ids[1], 1);  // val
@@ -496,11 +561,10 @@ void ForAllFieldsReverseTest(const std::string& tests_data_path) {
   TEST_NOTNULL(root_table);
   {
     std::vector<uint16_t> forward_ids;
-    flatbuffers::ForAllFields(
-        root_table, /*reverse=*/false,
-        [&forward_ids](const reflection::Field* field) {
-          forward_ids.push_back(field->id());
-        });
+    flatbuffers::ForAllFields(root_table, /*reverse=*/false,
+                              [&forward_ids](const reflection::Field* field) {
+                                forward_ids.push_back(field->id());
+                              });
     // Verify ascending order.
     for (size_t i = 1; i < forward_ids.size(); ++i) {
       TEST_ASSERT(forward_ids[i - 1] < forward_ids[i]);
@@ -508,11 +572,10 @@ void ForAllFieldsReverseTest(const std::string& tests_data_path) {
   }
   {
     std::vector<uint16_t> reverse_ids;
-    flatbuffers::ForAllFields(
-        root_table, /*reverse=*/true,
-        [&reverse_ids](const reflection::Field* field) {
-          reverse_ids.push_back(field->id());
-        });
+    flatbuffers::ForAllFields(root_table, /*reverse=*/true,
+                              [&reverse_ids](const reflection::Field* field) {
+                                reverse_ids.push_back(field->id());
+                              });
     // Verify descending order.
     for (size_t i = 1; i < reverse_ids.size(); ++i) {
       TEST_ASSERT(reverse_ids[i - 1] > reverse_ids[i]);

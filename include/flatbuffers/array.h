@@ -104,6 +104,9 @@ class Array {
   // Copy data from a span with endian conversion.
   // If this Array and the span overlap, the behavior is undefined.
   void CopyFromSpan(flatbuffers::span<const T, length> src) {
+    // Fixed-extent span emulation can represent a mismatched extent as empty.
+    // Reject it before copying or indexing its data.
+    if (src.size() != length) return;
     const auto p1 = reinterpret_cast<const uint8_t*>(src.data());
     const auto p2 = Data();
     FLATBUFFERS_ASSERT(!(p1 >= p2 && p1 < (p2 + length)) &&

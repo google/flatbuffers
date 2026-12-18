@@ -752,6 +752,17 @@ void FlatbuffersSpanTest() {}
 // VS10 does not support typed enums, exclude from tests
 #if !defined(_MSC_VER) || _MSC_VER >= 1700
 void FixedLengthArrayTest() {
+  // A fixed-extent span emulation can become empty if constructed with a
+  // mismatched count. CopyFromSpan must leave the destination untouched.
+  uint8_t short_copy_destination[3] = {1, 2, 3};
+  const uint8_t short_copy_source[1] = {9};
+  flatbuffers::span<const uint8_t, 3> short_copy_span(short_copy_source, 1);
+  flatbuffers::CastToArray(short_copy_destination)
+      .CopyFromSpan(short_copy_span);
+  TEST_EQ(short_copy_destination[0], 1);
+  TEST_EQ(short_copy_destination[1], 2);
+  TEST_EQ(short_copy_destination[2], 3);
+
   // Generate an ArrayTable containing one ArrayStruct.
   flatbuffers::FlatBufferBuilder fbb;
   MyGame::Example::NestedStruct nStruct0(MyGame::Example::TestEnum::B);
@@ -1897,6 +1908,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
 
   SizePrefixedTest();
 
+  MisalignedVectorVerifierTest();
   AlignmentTest();
 
 #ifndef FLATBUFFERS_NO_FILE_TESTS
