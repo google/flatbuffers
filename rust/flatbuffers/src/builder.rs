@@ -33,7 +33,7 @@ use crate::push::{Push, PushAlignment};
 use crate::read_scalar;
 use crate::table::Table;
 use crate::vector::Vector;
-use crate::vtable::{field_index_to_field_offset, VTable};
+use crate::vtable::field_index_to_field_offset;
 use crate::vtable_writer::VTableWriter;
 
 /// Trait to implement custom allocation strategies for [`FlatBufferBuilder`].
@@ -915,10 +915,10 @@ impl<'fbb, A: Allocator> FlatBufferBuilder<'fbb, A> {
             .written_vtable_revpos
             .binary_search_by(|old_vtable_revpos: &UOffsetT| {
                 let old_vtable_pos = self.allocator.len() - *old_vtable_revpos as usize;
-                // Safety:
-                // Already written vtables are valid by construction
-                let old_vtable = unsafe { VTable::init(&self.allocator, old_vtable_pos) };
-                new_vt_bytes.cmp(old_vtable.as_bytes())
+                // Compare only the cached vtable, including its two-byte length prefix.
+                let old = &self.allocator[old_vtable_pos..];
+                let len = VOffsetT::from_le_bytes([old[0], old[1]]) as usize;
+                new_vt_bytes.cmp(&old[..len])
             });
         let final_vtable_revpos = match found {
             Ok(i) => {
