@@ -313,6 +313,110 @@ void UnionVectorTest(const std::string& tests_data_path) {
 
   TestMovie(repacked_movie);
 
+  // Reusing a MovieT with UnPackTo must reset existing single-union and
+  // union-vector elements instead of leaking or leaving stale pointers behind.
+  {
+    MovieT reused;
+    repacked_movie->UnPackTo(&reused);
+    TEST_EQ(reused.main_character.type, Character_Rapunzel);
+    TEST_NOTNULL(reused.main_character.value);
+    TEST_EQ(reused.characters.size(), 5);
+
+    flatbuffers::FlatBufferBuilder fbb2;
+    std::vector<uint8_t> replacement_types = {
+        static_cast<uint8_t>(Character_Other),
+        static_cast<uint8_t>(Character_MuLan),
+    };
+    std::vector<flatbuffers::Offset<void>> replacement_chars = {
+        fbb2.CreateString("Replaced").Union(),
+        CreateAttacker(fbb2, 12).Union(),
+    };
+    const auto movie2_offset = CreateMovie(
+        fbb2, Character_NONE, 0, fbb2.CreateVector(replacement_types),
+        fbb2.CreateVector(replacement_chars));
+    FinishMovieBuffer(fbb2, movie2_offset);
+
+    flatbuffers::Verifier v2(fbb2.GetBufferPointer(), fbb2.GetSize());
+    TEST_EQ(VerifyMovieBuffer(v2), true);
+
+    GetMovie(fbb2.GetBufferPointer())->UnPackTo(&reused);
+    TEST_EQ(reused.main_character.type, Character_NONE);
+    TEST_NULL(reused.main_character.value);
+    TEST_EQ(reused.characters.size(), 2);
+    TEST_EQ(reused.characters[0].type, Character_Other);
+    TEST_NOTNULL(reused.characters[0].AsOther());
+    TEST_EQ_STR(reused.characters[0].AsOther()->c_str(), "Replaced");
+    TEST_EQ(reused.characters[1].type, Character_MuLan);
+    TEST_NOTNULL(reused.characters[1].AsMuLan());
+    TEST_EQ(reused.characters[1].AsMuLan()->sword_attack_damage, 12);
+
+    // Unpack back into the same object to also exercise overwriting non-empty
+    // union-vector elements and growing the vector.
+    repacked_movie->UnPackTo(&reused);
+    TEST_EQ(reused.main_character.type, Character_Rapunzel);
+    TEST_NOTNULL(reused.main_character.AsRapunzel());
+    TEST_EQ(reused.main_character.AsRapunzel()->hair_length(), 6);
+    TEST_EQ(reused.characters.size(), 5);
+    TEST_EQ(reused.characters[0].AsBelle()->books_read(), 7);
+    TEST_EQ(reused.characters[1].AsMuLan()->sword_attack_damage, 5);
+    TEST_EQ(reused.characters[2].AsBookFan()->books_read(), 2);
+    TEST_EQ_STR(reused.characters[3].AsOther()->c_str(), "Other");
+    TEST_EQ_STR(reused.characters[4].AsUnused()->c_str(), "Unused");
+
+    // Non-NONE -> different non-NONE (Rapunzel -> MuLan), plus empty union
+    // vector (size() == 0) unpacking into non-empty MovieT::characters.
+    flatbuffers::FlatBufferBuilder fbb3;
+    std::vector<uint8_t> empty_types;
+    std::vector<flatbuffers::Offset<void>> empty_chars;
+    const auto movie3_offset = CreateMovie(
+        fbb3, Character_MuLan, CreateAttacker(fbb3, 33).Union(),
+        fbb3.CreateVector(empty_types), fbb3.CreateVector(empty_chars));
+    FinishMovieBuffer(fbb3, movie3_offset);
+    flatbuffers::Verifier v3(fbb3.GetBufferPointer(), fbb3.GetSize());
+    TEST_EQ(VerifyMovieBuffer(v3), true);
+
+    GetMovie(fbb3.GetBufferPointer())->UnPackTo(&reused);
+    TEST_EQ(reused.main_character.type, Character_MuLan);
+    TEST_NOTNULL(reused.main_character.AsMuLan());
+    TEST_EQ(reused.main_character.AsMuLan()->sword_attack_damage, 33);
+    TEST_EQ(reused.characters.size(), 0);
+
+    // Same -> same single-union transition (MuLan -> MuLan) with non-empty
+    // union vector, followed by omitted union vector (0, 0) and different
+    // non-NONE transition (MuLan -> Rapunzel).
+    flatbuffers::FlatBufferBuilder fbb4;
+    std::vector<uint8_t> single_type = {static_cast<uint8_t>(Character_Other)};
+    std::vector<flatbuffers::Offset<void>> single_char = {
+        fbb4.CreateString("Solo").Union()};
+    const auto movie4_offset = CreateMovie(
+        fbb4, Character_MuLan, CreateAttacker(fbb4, 77).Union(),
+        fbb4.CreateVector(single_type), fbb4.CreateVector(single_char));
+    FinishMovieBuffer(fbb4, movie4_offset);
+    flatbuffers::Verifier v4(fbb4.GetBufferPointer(), fbb4.GetSize());
+    TEST_EQ(VerifyMovieBuffer(v4), true);
+
+    GetMovie(fbb4.GetBufferPointer())->UnPackTo(&reused);
+    TEST_EQ(reused.main_character.type, Character_MuLan);
+    TEST_NOTNULL(reused.main_character.AsMuLan());
+    TEST_EQ(reused.main_character.AsMuLan()->sword_attack_damage, 77);
+    TEST_EQ(reused.characters.size(), 1);
+    TEST_EQ_STR(reused.characters[0].AsOther()->c_str(), "Solo");
+
+    flatbuffers::FlatBufferBuilder fbb5;
+    const auto movie5_offset =
+        CreateMovie(fbb5, Character_Rapunzel,
+                    fbb5.CreateStruct(Rapunzel(19)).Union(), 0, 0);
+    FinishMovieBuffer(fbb5, movie5_offset);
+    flatbuffers::Verifier v5(fbb5.GetBufferPointer(), fbb5.GetSize());
+    TEST_EQ(VerifyMovieBuffer(v5), true);
+
+    GetMovie(fbb5.GetBufferPointer())->UnPackTo(&reused);
+    TEST_EQ(reused.main_character.type, Character_Rapunzel);
+    TEST_NOTNULL(reused.main_character.AsRapunzel());
+    TEST_EQ(reused.main_character.AsRapunzel()->hair_length(), 19);
+    TEST_EQ(reused.characters.size(), 0);
+  }
+
   // Generate text using mini-reflection.
   auto s =
       flatbuffers::FlatBufferToString(fbb.GetBufferPointer(), MovieTypeTable());

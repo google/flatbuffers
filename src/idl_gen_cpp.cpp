@@ -3576,7 +3576,11 @@ class CppGenerator : public BaseGenerator {
           name = StripUnionType(Name(field));
         }
         const std::string vector_field = "_o->" + name;
-        code += "{ " + vector_field + ".resize(_e->size()); ";
+        code += "{ ";
+        if (field.value.type.element == BASE_TYPE_UTYPE) {
+          code += vector_field + ".clear(); ";
+        }
+        code += vector_field + ".resize(_e->size()); ";
         if (!field.value.type.enum_def && !IsBool(field.value.type.element) &&
             IsOneByte(field.value.type.element)) {
           // For vectors of bytes, std::copy is used to improve performance.
@@ -3660,9 +3664,12 @@ class CppGenerator : public BaseGenerator {
       case BASE_TYPE_UTYPE: {
         FLATBUFFERS_ASSERT(union_field->value.type.base_type ==
                            BASE_TYPE_UNION);
-        // Generate code that sets the union type, of the form:
-        //   _o->field.type = _e;
-        code += "_o->" + Name(*union_field) + ".type = _e;";
+        // Generate code that resets any existing union value and sets its type,
+        // of the form:
+        //   _o->field.Reset(); _o->field.type = _e;
+        const std::string union_name = Name(*union_field);
+        code +=
+            "_o->" + union_name + ".Reset(); _o->" + union_name + ".type = _e;";
         break;
       }
       case BASE_TYPE_UNION: {
