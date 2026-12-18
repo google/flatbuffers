@@ -4,6 +4,11 @@
 #include "idl_gen_fbs.h"
 #include "test_assert.h"
 
+#if !defined(_WIN32)
+#include <pthread.h>
+#endif
+#include <cstring>
+
 namespace flatbuffers {
 namespace tests {
 
@@ -398,6 +403,168 @@ void ProtoSiblingScopeResolutionTest() {
   const auto* f_m = consumer->fields.Lookup("m");
   TEST_ASSERT(f_m != nullptr && f_m->value.type.struct_def != nullptr);
   TEST_EQ_STR("SiblingMessage", f_m->value.type.struct_def->name.c_str());
+}
+
+namespace {
+struct NestedProtoArgs {
+  bool ok;
+  std::string error;
+  bool verified;
+};
+
+void RunOnSmallStack(void (*fn)(void*), void* arg) {
+#if !defined(_WIN32)
+  pthread_attr_t attr;
+  TEST_EQ(pthread_attr_init(&attr), 0);
+  TEST_EQ(pthread_attr_setstacksize(&attr, 256 * 1024), 0);
+  pthread_t thread;
+  struct Thunk {
+    void (*fn)(void*);
+    void* arg;
+  } thunk{fn, arg};
+  TEST_EQ(pthread_create(
+              &thread, &attr,
+              [](void* p) -> void* {
+                auto* t = static_cast<Thunk*>(p);
+                t->fn(t->arg);
+                return nullptr;
+              },
+              &thunk),
+          0);
+  TEST_EQ(pthread_join(thread, nullptr), 0);
+  TEST_EQ(pthread_attr_destroy(&attr), 0);
+#else
+  fn(arg);
+#endif
+}
+
+void NestedProtoRun(NestedProtoArgs* args, size_t depth) {
+  std::string proto;
+  proto.reserve(depth * 24);
+  for (size_t i = 0; i < depth; i++) {
+    proto += "message M";
+    proto += flatbuffers::NumToString(i);
+    proto += " { int32 f = 1;";
+  }
+  for (size_t i = 0; i < depth; i++) proto += "}";
+  flatbuffers::IDLOptions opts;
+  opts.proto_mode = true;
+  flatbuffers::Parser parser(opts);
+  args->ok = parser.Parse(proto.c_str(), nullptr, nullptr);
+  args->error = parser.error_;
+  args->verified = args->ok;
+}
+
+void NestedProtoGroupRun(NestedProtoArgs* args, size_t depth) {
+  std::string proto = "message Root { ";
+  proto.reserve(proto.size() + depth * 40 + 4);
+  for (size_t i = 0; i < depth; i++) {
+    proto += "optional group G";
+    proto += flatbuffers::NumToString(i);
+    proto += " = 1 { int32 f = 2; ";
+  }
+  for (size_t i = 0; i < depth; i++) proto += "}";
+  proto += "}";
+  flatbuffers::IDLOptions opts;
+  opts.proto_mode = true;
+  flatbuffers::Parser parser(opts);
+  args->ok = parser.Parse(proto.c_str(), nullptr, nullptr);
+  args->error = parser.error_;
+  args->verified = false;
+  if (args->ok) {
+    const auto* root = parser.structs_.Lookup("Root");
+    const auto* g0 = root ? root->fields.Lookup("G0") : nullptr;
+    args->verified = (g0 != nullptr && g0->value.type.struct_def != nullptr);
+  }
+}
+
+void NestedProtoOneofGroupRun(NestedProtoArgs* args, size_t pairs,
+                              bool oneof_union) {
+  std::string proto = "message Root { ";
+  proto.reserve(proto.size() + pairs * 48 + 16);
+  for (size_t i = 0; i < pairs; i++) {
+    proto += "oneof u";
+    proto += flatbuffers::NumToString(i);
+    proto += " { group G";
+    proto += flatbuffers::NumToString(i);
+    proto += " = 1 { ";
+  }
+  proto += "int32 f = 2; ";
+  for (size_t i = 0; i < pairs; i++) proto += "}}";
+  proto += "}";
+  flatbuffers::IDLOptions opts;
+  opts.proto_mode = true;
+  opts.proto_oneof_union = oneof_union;
+  flatbuffers::Parser parser(opts);
+  args->ok = parser.Parse(proto.c_str(), nullptr, nullptr);
+  args->error = parser.error_;
+  args->verified = args->ok;
+}
+}  // namespace
+
+void ProtoNestedMessageStackTest() {
+  // Shallow nesting keeps parsing fine.
+  NestedProtoArgs shallow;
+  NestedProtoRun(&shallow, 8);
+  TEST_EQ(shallow.ok, true);
+
+  // Deep nesting: without ParseDepthGuard in ParseProtoDecl, alternating
+  // ParseProtoDecl/ParseProtoFields frames overflow a small stack; with
+  // ParseDepthGuard this fails gracefully with "maximum parsing depth".
+  NestedProtoArgs deep;
+  RunOnSmallStack(
+      [](void* p) { NestedProtoRun(static_cast<NestedProtoArgs*>(p), 10000); },
+      &deep);
+  TEST_EQ(deep.ok, false);
+  TEST_NOTNULL(strstr(deep.error.c_str(), "maximum parsing depth"));
+}
+
+void ProtoNestedGroupStackTest() {
+  // Shallow nested groups and oneof/group chains keep parsing fine.
+  NestedProtoArgs shallow_group;
+  NestedProtoGroupRun(&shallow_group, 8);
+  TEST_EQ(shallow_group.ok, true);
+  TEST_EQ(shallow_group.verified, true);
+
+  NestedProtoArgs shallow_oneof_struct;
+  NestedProtoOneofGroupRun(&shallow_oneof_struct, 4, false);
+  TEST_EQ(shallow_oneof_struct.ok, true);
+
+  NestedProtoArgs shallow_oneof_union;
+  NestedProtoOneofGroupRun(&shallow_oneof_union, 4, true);
+  TEST_EQ(shallow_oneof_union.ok, true);
+
+  // Deep nested groups recurse directly inside ParseProtoFields without
+  // re-entering ParseProtoDecl. With ParseDepthGuard on ParseProtoFields's
+  // recursive group/oneof calls, deep chains fail gracefully instead of
+  // overflowing the stack.
+  NestedProtoArgs deep_group;
+  RunOnSmallStack(
+      [](void* p) {
+        NestedProtoGroupRun(static_cast<NestedProtoArgs*>(p), 10000);
+      },
+      &deep_group);
+  TEST_EQ(deep_group.ok, false);
+  TEST_NOTNULL(strstr(deep_group.error.c_str(), "maximum parsing depth"));
+
+  NestedProtoArgs deep_oneof_struct;
+  RunOnSmallStack(
+      [](void* p) {
+        NestedProtoOneofGroupRun(static_cast<NestedProtoArgs*>(p), 5000, false);
+      },
+      &deep_oneof_struct);
+  TEST_EQ(deep_oneof_struct.ok, false);
+  TEST_NOTNULL(
+      strstr(deep_oneof_struct.error.c_str(), "maximum parsing depth"));
+
+  NestedProtoArgs deep_oneof_union;
+  RunOnSmallStack(
+      [](void* p) {
+        NestedProtoOneofGroupRun(static_cast<NestedProtoArgs*>(p), 5000, true);
+      },
+      &deep_oneof_union);
+  TEST_EQ(deep_oneof_union.ok, false);
+  TEST_NOTNULL(strstr(deep_oneof_union.error.c_str(), "maximum parsing depth"));
 }
 
 }  // namespace tests

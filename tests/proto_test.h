@@ -42,6 +42,8 @@ void ParseProtoBufAsciiTest();
 void ProtoForwardEnumTest();
 void ProtoForwardMessageTest();
 void ProtoSiblingScopeResolutionTest();
+void ProtoNestedMessageStackTest();
+void ProtoNestedGroupStackTest();
 
 }  // namespace tests
 }  // namespace flatbuffers
