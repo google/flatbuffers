@@ -14,9 +14,6 @@
  * limitations under the License.
  */
 
-use core::ptr::write_bytes;
-
-use crate::endian_scalar::emplace_scalar;
 use crate::primitives::*;
 
 /// VTableWriter compartmentalizes actions needed to create a vtable.
@@ -41,11 +38,7 @@ impl<'a> VTableWriter<'a> {
     #[inline(always)]
     pub fn write_vtable_byte_length(&mut self, n: VOffsetT) {
         let buf = &mut self.buf[..SIZE_VOFFSET];
-        // Safety:
-        // Validated range above
-        unsafe {
-            emplace_scalar::<VOffsetT>(buf, n);
-        }
+        buf.copy_from_slice(&n.to_le_bytes());
         debug_assert_eq!(n as usize, self.buf.len());
     }
 
@@ -53,11 +46,7 @@ impl<'a> VTableWriter<'a> {
     #[inline(always)]
     pub fn write_object_inline_size(&mut self, n: VOffsetT) {
         let buf = &mut self.buf[SIZE_VOFFSET..2 * SIZE_VOFFSET];
-        // Safety:
-        // Validated range above
-        unsafe {
-            emplace_scalar::<VOffsetT>(buf, n);
-        }
+        buf.copy_from_slice(&n.to_le_bytes());
     }
 
     /// Writes an object field offset into the vtable.
@@ -68,25 +57,26 @@ impl<'a> VTableWriter<'a> {
     pub fn write_field_offset(&mut self, vtable_offset: VOffsetT, object_data_offset: VOffsetT) {
         let idx = vtable_offset as usize;
         let buf = &mut self.buf[idx..idx + SIZE_VOFFSET];
-        // Safety:
-        // Validated range above
-        unsafe {
-            emplace_scalar::<VOffsetT>(buf, object_data_offset);
-        }
+        buf.copy_from_slice(&object_data_offset.to_le_bytes());
     }
 
     /// Clears all data in this VTableWriter. Used to cleanly undo a
     /// vtable write.
     #[inline(always)]
     pub fn clear(&mut self) {
-        // This is the closest thing to memset in Rust right now.
-        let len = self.buf.len();
-        let p = self.buf.as_mut_ptr() as *mut u8;
-
-        // Safety:
-        // p is byte aligned and of length `len`
-        unsafe {
-            write_bytes(p, 0, len);
-        }
+        self.buf.fill(0);
     }
+}
+
+#[test]
+fn write_and_clear_vtable() {
+    let mut bytes = [0xff; 8];
+    let mut writer = VTableWriter::init(&mut bytes[1..7]);
+    writer.write_vtable_byte_length(6);
+    writer.write_object_inline_size(0x1234);
+    writer.write_field_offset(4, 0x0102);
+    assert_eq!(writer.buf, &[6, 0, 0x34, 0x12, 2, 1]);
+
+    writer.clear();
+    assert_eq!(bytes, [0xff, 0, 0, 0, 0, 0, 0, 0xff]);
 }
