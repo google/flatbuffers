@@ -269,6 +269,40 @@ void FlexBuffersDeprecatedTest() {
   // Short strings work as before:
   TEST_EQ_STR(vec[1].AsKey(), "hello");
   TEST_EQ_STR(vec[1].AsString().c_str(), "hello");
+
+  // Verify FBT_STRING rejects a non-null trailing terminator byte.
+  {
+    flexbuffers::Builder sfb;
+    sfb.String("ABCD");
+    sfb.Finish();
+    std::vector<uint8_t> sbuf = sfb.GetBuffer();
+    TEST_EQ(flexbuffers::VerifyBuffer(sbuf.data(), sbuf.size()), true);
+    for (size_t i = 0; i + 4 < sbuf.size(); ++i) {
+      if (std::memcmp(sbuf.data() + i, "ABCD", 4) == 0 && sbuf[i + 4] == '\0') {
+        sbuf[i + 4] = 'X';
+        break;
+      }
+    }
+    TEST_EQ(flexbuffers::VerifyBuffer(sbuf.data(), sbuf.size()), false);
+  }
+
+  // Verify FBT_MAP rejects mismatched key and value vector lengths.
+  {
+    flexbuffers::Builder mfb;
+    mfb.Map([&]() {
+      mfb.Int("a", 1);
+      mfb.Int("b", 2);
+    });
+    mfb.Finish();
+    std::vector<uint8_t> mbuf = mfb.GetBuffer();
+    TEST_EQ(flexbuffers::VerifyBuffer(mbuf.data(), mbuf.size()), true);
+    const size_t end = mbuf.size();
+    const uint8_t bw = mbuf[end - 1];
+    const uint8_t root_off = mbuf[end - 2 - bw];
+    const size_t map_pos = (end - 2 - bw) - root_off;
+    mbuf[map_pos - bw] = 0;  // values.size() = 0 while keys.size() = 2
+    TEST_EQ(flexbuffers::VerifyBuffer(mbuf.data(), mbuf.size()), false);
+  }
   // So, while existing code and data mostly "just work" with the fixes applied
   // to AsTypedVector and AsString, what do you do going forward?
   // Code accessing existing data doesn't necessarily need to change, though
