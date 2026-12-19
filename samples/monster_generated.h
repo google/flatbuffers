@@ -745,7 +745,7 @@ inline ::flatbuffers::Offset<void> EquipmentUnion::Pack(::flatbuffers::FlatBuffe
   switch (type) {
     case Equipment_Weapon: {
       auto ptr = reinterpret_cast<const MyGame::Sample::WeaponT *>(value);
-      return CreateWeapon(_fbb, ptr, _rehasher).Union();
+      return MyGame::Sample::CreateWeapon(_fbb, ptr, _rehasher).Union();
     }
     default: return 0;
   }

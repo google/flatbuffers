@@ -10,9 +10,14 @@ table TableWithNative {
 
 namespace foo;
 
+union CrossNamespaceUnion {
+  native.TableWithNative,
+}
+
 table Consumer {
   c1: native.TableWithNative;
   c2: [native.TableWithNative];
+  c3: CrossNamespaceUnion;
 }
 
 root_type Consumer;
