@@ -1,6 +1,7 @@
 // Run this using JavaScriptTest.sh
 import assert from 'assert'
 import * as flexbuffers from 'flatbuffers/js/flexbuffers.js'
+import {Reference} from 'flatbuffers/js/flexbuffers/reference.js'
 import fs from 'fs'
 
 function main() {
@@ -15,6 +16,7 @@ function main() {
   testDeduplicationOff();
   testBugWhereOffestWereStoredAsIntInsteadOfUInt();
   testRootVector();
+  testReaderHardening();
 
   console.log('FlexBuffers test: completed successfully');
 }
@@ -440,6 +442,160 @@ function testBugWhereOffestWereStoredAsIntInsteadOfUInt() {
   assert.strictEqual(ref.length(), 8);
   assert.strictEqual(ref.get('channels_in').numericValue(), 64);
   assert.strictEqual(ref.get('padding').isNumber(), true);
+}
+
+function testReaderHardening() {
+  // Valid large containers, empty containers, and 64-bit indirect offsets.
+  const largeMap = {k: 'a'.repeat(300)};
+  assert.deepStrictEqual(
+      flexbuffers.toObject(flexbuffers.encode(largeMap).buffer), largeMap);
+
+  const largeString = 'x'.repeat(70000);
+  assert.strictEqual(
+      flexbuffers.toObject(flexbuffers.encode(largeString).buffer),
+      largeString);
+
+  const largeStringVec = ['a'.repeat(300), 'b'.repeat(300)];
+  assert.deepStrictEqual(
+      flexbuffers.toObject(flexbuffers.encode(largeStringVec).buffer),
+      largeStringVec);
+
+  assert.deepStrictEqual(
+      flexbuffers.toObject(flexbuffers.encode([]).buffer), []);
+  assert.deepStrictEqual(
+      flexbuffers.toObject(flexbuffers.encode({}).buffer), {});
+  assert.deepStrictEqual(
+      flexbuffers.toObject(flexbuffers.encode(new Uint8Array(0)).buffer),
+      new Uint8Array(0));
+  assert.strictEqual(flexbuffers.toObject(flexbuffers.encode('').buffer), '');
+
+  // Valid 64-bit indirect integer (value=42 at offset 0, root offset=8 at 8..16).
+  const indirectInt64 = new Uint8Array(
+      [42, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 27, 8]);
+  assert.strictEqual(flexbuffers.toObject(indirectInt64.buffer), 42n);
+
+  // Empty KEY must return '' instead of skipping byte 0 into adjacent bytes.
+  const emptyKeyBuf = new Uint8Array([0, 65, 66, 0, 4, 16, 1]);
+  assert.strictEqual(flexbuffers.toObject(emptyKeyBuf.buffer), '');
+
+  // Sub-view DataView with non-zero byteOffset must stay within its slice.
+  const pooled = new Uint8Array(
+      [83, 69, 67, 82, 69, 84, 5, 104, 101, 108, 108, 111, 0, 6, 20, 1]);
+  const stringSubView = new DataView(pooled.buffer, 6, 10);
+  const subStringRef = new Reference(stringSubView, 7, 0, 20, '/');
+  assert.strictEqual(subStringRef.stringValue(), 'hello');
+
+  const blobPooled = new Uint8Array([99, 98, 97, 3, 1, 2, 3, 3, 100, 1]);
+  const blobSubView = new DataView(blobPooled.buffer, 3, 7);
+  const subBlobRef = new Reference(blobSubView, 4, 0, 100, '/');
+  assert.deepStrictEqual(subBlobRef.blobValue(), new Uint8Array([1, 2, 3]));
+
+  // Invalid root byte widths and out-of-bounds root offsets must fail closed.
+  assert.throws(
+      () => flexbuffers.toReference(new Uint8Array([0, 0, 0]).buffer),
+      /Bad byte width/);
+  assert.throws(
+      () => flexbuffers.toReference(new Uint8Array([1, 2, 3, 4, 3]).buffer),
+      /Bad byte width/);
+  assert.throws(
+      () => flexbuffers.toReference(new Uint8Array([1, 2, 3, 4, 8]).buffer),
+      /too small/);
+
+  // Invalid packed value type (e.g. 30 << 2 = 120) must fail closed.
+  assert.throws(
+      () => flexbuffers.toReference(new Uint8Array([0, 120, 1]).buffer),
+      /Invalid FlexBuffers value type/);
+
+  // Truncated vector claiming 200 elements must fail closed instead of
+  // falling back to a fabricated packed type.
+  const truncatedVec = new Uint8Array([200, 0, 0, 2, 40, 1]);
+  assert.throws(
+      () => flexbuffers.toReference(truncatedVec.buffer).get(0),
+      /exceeds buffer bounds/);
+
+  // Truncated fixed typed vector (VECTOR_INT4 | W16 needs 8 bytes, only 4 available).
+  const truncatedFixed = new Uint8Array([1, 1, 89, 1]);
+  assert.throws(
+      () => flexbuffers.toObject(truncatedFixed.buffer),
+      /Out of bounds/);
+
+  // Truncated blob and unterminated string/key must fail closed.
+  assert.throws(
+      () => flexbuffers.toObject(new Uint8Array([200, 65, 66, 2, 100, 1]).buffer),
+      /Out of bounds/);
+  assert.throws(
+      () => flexbuffers.toObject(new Uint8Array([3, 65, 66, 67, 3, 20, 1]).buffer),
+      /Invalid or unterminated string/);
+  assert.throws(
+      () => flexbuffers.toObject(new Uint8Array([65, 66, 67, 3, 16, 1]).buffer),
+      /Unterminated key/);
+
+  // String lookup on a non-map must fail closed instead of reading map prefixes.
+  assert.throws(
+      () => flexbuffers.toReference(flexbuffers.encode([1, 2, 3]).buffer).get('a'),
+      /not applicable/);
+
+  // Map with mismatched keys/values length or invalid key width must fail closed.
+  const badMapKeyWidth = new Uint8Array([97, 0, 1, 3, 1, 3, 1, 12, 4, 2, 36, 1]);
+  assert.throws(() => flexbuffers.toObject(badMapKeyWidth.buffer), /Bad byte width/);
+  const badMapKeyCount = new Uint8Array([97, 0, 2, 3, 1, 1, 1, 12, 4, 2, 36, 1]);
+  assert.throws(
+      () => flexbuffers.toObject(badMapKeyCount.buffer),
+      /does not match values length/);
+
+  // Self-referencing cyclic vector must fail closed instead of overflowing stack.
+  const cyclicVec = new Uint8Array([1, 0, 40, 2, 40, 1]);
+  assert.throws(
+      () => flexbuffers.toObject(cyclicVec.buffer),
+      /Cyclic FlexBuffers reference/);
+
+  // Excessive nesting depth (> 64) must fail closed, while depth 64 succeeds.
+  let nested64 = 1;
+  for (let i = 0; i < 64; i++) {
+    nested64 = [nested64];
+  }
+  assert.deepStrictEqual(
+      flexbuffers.toObject(flexbuffers.encode(nested64).buffer), nested64);
+  const nested65 = [nested64];
+  assert.throws(
+      () => flexbuffers.toObject(flexbuffers.encode(nested65).buffer),
+      /nesting depth/);
+
+  // Exponentially shared DAG ("billion laughs") must fail closed quickly.
+  const dag = [2, 0, 0, 0, 0];
+  let prevStart = 1;
+  for (let lvl = 1; lvl <= 20; lvl++) {
+    const start = dag.length + 1;
+    dag.push(2, start - prevStart, start + 1 - prevStart, 40, 40);
+    prevStart = start;
+  }
+  dag.push(dag.length - prevStart, 40, 1);
+  assert.throws(
+      () => flexbuffers.toObject(new Uint8Array(dag).buffer),
+      /expansion limit/);
+
+  // Wide 2-level shared vector (quadratic expansion) must also fail closed.
+  const wide = [];
+  // Inner typed int8 vector of 100 elements at offset 1 (length prefix at 0).
+  wide.push(100);
+  const innerStart = wide.length;
+  for (let i = 0; i < 100; i++) wide.push(i);
+  // Outer vector of 100 references all pointing to innerStart (16-bit width).
+  if (wide.length % 2 !== 0) wide.push(0);
+  wide.push(100, 0); // uint16 length = 100
+  const outerStart = wide.length;
+  for (let i = 0; i < 100; i++) {
+    const rel = (outerStart + i * 2) - innerStart;
+    wide.push(rel & 0xff, (rel >> 8) & 0xff);
+  }
+  for (let i = 0; i < 100; i++) wide.push(44); // VECTOR_INT | W8
+  // Root pointing to outerStart (uint16 LE) with MAP/VECTOR | W16 = 41.
+  const rootPos = wide.length;
+  const rootRel = rootPos - outerStart;
+  wide.push(rootRel & 0xff, (rootRel >> 8) & 0xff, 41, 2);
+  assert.throws(
+      () => flexbuffers.toObject(new Uint8Array(wide).buffer),
+      /expansion limit/);
 }
 
 main();

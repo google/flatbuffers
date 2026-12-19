@@ -1,13 +1,18 @@
-import {fromByteWidth} from './bit-width-util.js';
+import {fromByteWidth, toByteWidth} from './bit-width-util.js';
 import {BitWidth} from './bit-width.js';
 import {fromUTF8Array} from './flexbuffers-util.js';
 import {
   indirect,
-  keyForIndex,
+  keyForIndexFromKeys,
   keyIndex,
   readFloat,
   readInt,
+  readSafeUInt,
   readUInt,
+  resolveMapKeys,
+  validateBitWidth,
+  validateByteWidth,
+  validateRange,
 } from './reference-util.js';
 import {
   fixedTypedVectorElementSize,
@@ -22,6 +27,22 @@ import {
 } from './value-type-util.js';
 import {ValueType} from './value-type.js';
 
+const MAX_DEPTH = 64;
+
+interface ToObjectState {
+  depth: number;
+  nodesVisited: number;
+  maxNodes: number;
+  activeOffsets: Set<number>;
+}
+
+function isValidValueType(valueType: number): boolean {
+  return (
+    (valueType >= ValueType.NULL && valueType <= ValueType.BOOL) ||
+    valueType === ValueType.VECTOR_BOOL
+  );
+}
+
 export function toReference(buffer: ArrayBuffer): Reference {
   const len = buffer.byteLength;
 
@@ -33,21 +54,12 @@ export function toReference(buffer: ArrayBuffer): Reference {
   const rootByteWidth = dataView.getUint8(len - 1);
   const packedType = dataView.getUint8(len - 2);
 
-  let parentWidth = fromByteWidth(rootByteWidth);
-  let offset = len - rootByteWidth - 2;
-
-  const rootValueType = packedType >> 2;
-  if (
-    rootValueType === ValueType.VECTOR ||
-    rootValueType === ValueType.MAP ||
-    rootValueType === ValueType.BLOB ||
-    rootValueType === ValueType.STRING
-  ) {
-    // Ensure parent width is wide enough to address the buffer
-    let w = 1;
-    while ((1 << (w * 8)) <= len && w < 8) w <<= 1;
-    parentWidth = fromByteWidth(w);
-    offset = len - w - 2; // no extra hacks
+  const parentWidth = validateByteWidth(rootByteWidth);
+  const offset = len - rootByteWidth - 2;
+  if (offset < 0) {
+    throw new Error(
+      `Buffer of length ${len} is too small for root byte width ${rootByteWidth}`,
+    );
   }
 
   return new Reference(dataView, offset, parentWidth, packedType, '/');
@@ -63,13 +75,20 @@ function valueForIndexWithKey(
   length: number,
   path: string,
 ): Reference {
+  if (!Number.isSafeInteger(index) || index < 0 || index >= length) {
+    throw new Error(`Map value index ${index} out of bounds for length ${length}`);
+  }
+  const bitWidth = validateByteWidth(byteWidth);
   const _indirect = indirect(dataView, offset, parentWidth);
   const elementOffset = _indirect + index * byteWidth;
-  const packedType = dataView.getUint8(_indirect + length * byteWidth + index);
+  const typeOffset = _indirect + length * byteWidth + index;
+  validateRange(dataView, elementOffset, byteWidth);
+  validateRange(dataView, typeOffset, 1);
+  const packedType = dataView.getUint8(typeOffset);
   return new Reference(
     dataView,
     elementOffset,
-    fromByteWidth(byteWidth),
+    bitWidth,
     packedType,
     `${path}/${key}`,
   );
@@ -85,9 +104,18 @@ export class Reference {
     private parentWidth: number,
     private packedType: ValueType,
     private path: string,
+    private fromDeprecatedStringVector = false,
   ) {
+    const validatedParentWidth = validateBitWidth(parentWidth);
+    validateRange(dataView, offset, toByteWidth(validatedParentWidth));
+    if (!Number.isInteger(packedType) || packedType < 0 || packedType > 0xff) {
+      throw new Error(`Invalid packed type: ${packedType}`);
+    }
     this.byteWidth = 1 << (packedType & 3);
     this.valueType = packedType >> 2;
+    if (!isValidValueType(this.valueType)) {
+      throw new Error(`Invalid FlexBuffers value type: ${this.valueType}`);
+    }
   }
 
   isNull(): boolean {
@@ -178,8 +206,14 @@ export class Reference {
       this.valueType === ValueType.KEY
     ) {
       const begin = indirect(this.dataView, this.offset, this.parentWidth);
+      const length = this.length();
+      validateRange(this.dataView, begin, length);
       return fromUTF8Array(
-        new Uint8Array(this.dataView.buffer, begin, this.length()),
+        new Uint8Array(
+          this.dataView.buffer,
+          this.dataView.byteOffset + begin,
+          length,
+        ),
       );
     }
     return null;
@@ -188,7 +222,13 @@ export class Reference {
   blobValue(): Uint8Array | null {
     if (this.isBlob()) {
       const begin = indirect(this.dataView, this.offset, this.parentWidth);
-      return new Uint8Array(this.dataView.buffer, begin, this.length());
+      const length = this.length();
+      validateRange(this.dataView, begin, length);
+      return new Uint8Array(
+        this.dataView.buffer,
+        this.dataView.byteOffset + begin,
+        length,
+      );
     }
     return null;
   }
@@ -197,29 +237,27 @@ export class Reference {
     const length = this.length();
     if (Number.isInteger(key) && isAVector(this.valueType)) {
       if (key >= length || key < 0) {
-        throw new Error(`Key: [${key}] is not applicable on ${this.path} of ${this.valueType} length: ${length}`);
+        throw new Error(
+          `Key: [${key}] is not applicable on ${this.path} of ${this.valueType} length: ${length}`,
+        );
       }
       const _indirect = indirect(this.dataView, this.offset, this.parentWidth);
       const elementOffset = _indirect + key * this.byteWidth;
+      validateRange(this.dataView, elementOffset, this.byteWidth);
 
       let _packedType: ValueType;
 
       if (isTypedVector(this.valueType)) {
-      // Root typed vector: derive type instead of reading from buffer
-      const _valueType = typedVectorElementType(this.valueType);
-      _packedType = packedType(_valueType, BitWidth.WIDTH8);
-    } else if (isFixedTypedVector(this.valueType)) {
-      const _valueType = fixedTypedVectorElementType(this.valueType);
-      _packedType = packedType(_valueType, BitWidth.WIDTH8);
-    } else {
-      // Only read packed type from buffer if it exists
-      const typeOffset = _indirect + length * this.byteWidth + key;
-      if (typeOffset < this.dataView.byteLength) {
-        _packedType = this.dataView.getUint8(typeOffset);
+        // Typed vector elements omit the trailing type table.
+        const _valueType = typedVectorElementType(this.valueType);
+        _packedType = packedType(_valueType, BitWidth.WIDTH8);
+      } else if (isFixedTypedVector(this.valueType)) {
+        const _valueType = fixedTypedVectorElementType(this.valueType);
+        _packedType = packedType(_valueType, BitWidth.WIDTH8);
       } else {
-        // fallback for edge cases (e.g., root vectors)
-        _packedType = this.packedType;
-      }
+        const typeOffset = _indirect + length * this.byteWidth + key;
+        validateRange(this.dataView, typeOffset, 1);
+        _packedType = this.dataView.getUint8(typeOffset);
       }
 
       return new Reference(
@@ -228,10 +266,11 @@ export class Reference {
         fromByteWidth(this.byteWidth),
         _packedType,
         `${this.path}[${key}]`,
+        this.valueType === ValueType.VECTOR_STRING_DEPRECATED,
       );
     }
 
-    if (typeof key === 'string') {
+    if (typeof key === 'string' && this.isMap()) {
       const index = keyIndex(
         key,
         this.dataView,
@@ -254,50 +293,102 @@ export class Reference {
       }
     }
 
-    throw new Error(`Key [${key}] is not applicable on ${this.path} of ${this.valueType}`);
+    throw new Error(
+      `Key [${key}] is not applicable on ${this.path} of ${this.valueType}`,
+    );
   }
 
   length(): number {
-    let size;
     if (this._length > -1) {
       return this._length;
     }
     if (isFixedTypedVector(this.valueType)) {
-      this._length = fixedTypedVectorElementSize(this.valueType);
+      const _indirect = indirect(this.dataView, this.offset, this.parentWidth);
+      const size = fixedTypedVectorElementSize(this.valueType);
+      validateRange(this.dataView, _indirect, size * this.byteWidth);
+      this._length = size;
+    } else if (this.valueType === ValueType.BLOB) {
+      const _indirect = indirect(this.dataView, this.offset, this.parentWidth);
+      if (_indirect < this.byteWidth) {
+        throw new Error(`Invalid blob length prefix at offset ${_indirect}`);
+      }
+      const len = readSafeUInt(
+        this.dataView,
+        _indirect - this.byteWidth,
+        validateByteWidth(this.byteWidth),
+      );
+      validateRange(this.dataView, _indirect, len);
+      this._length = len;
     } else if (
-      this.valueType === ValueType.BLOB ||
       this.valueType === ValueType.MAP ||
       isAVector(this.valueType)
     ) {
-      this._length = readUInt(
+      const _indirect = indirect(this.dataView, this.offset, this.parentWidth);
+      if (_indirect < this.byteWidth) {
+        throw new Error(`Invalid vector length prefix at offset ${_indirect}`);
+      }
+      const len = readSafeUInt(
         this.dataView,
-        indirect(this.dataView, this.offset, this.parentWidth) - this.byteWidth,
-        fromByteWidth(this.byteWidth),
-      ) as number;
+        _indirect - this.byteWidth,
+        validateByteWidth(this.byteWidth),
+      );
+      const elemStride =
+        this.valueType === ValueType.VECTOR || this.valueType === ValueType.MAP
+          ? this.byteWidth + 1
+          : this.byteWidth;
+      const maxElems = Math.floor(
+        (this.dataView.byteLength - _indirect) / elemStride,
+      );
+      if (len > maxElems) {
+        throw new Error(
+          `Vector length (${len}) exceeds buffer bounds at offset ${_indirect}`,
+        );
+      }
+      this._length = len;
     } else if (this.valueType === ValueType.NULL) {
       this._length = 0;
     } else if (this.valueType === ValueType.STRING) {
       const _indirect = indirect(this.dataView, this.offset, this.parentWidth);
       let sizeByteWidth = this.byteWidth;
-      size = readUInt(
-        this.dataView,
-        _indirect - sizeByteWidth,
-        fromByteWidth(this.byteWidth),
-      );
-      while (this.dataView.getInt8(_indirect + (size as number)) !== 0) {
-        sizeByteWidth <<= 1;
-        size = readUInt(
+      const maxSizeByteWidth = this.fromDeprecatedStringVector
+        ? 8
+        : this.byteWidth;
+      let resolvedSize = -1;
+      while (sizeByteWidth <= maxSizeByteWidth) {
+        if (_indirect < sizeByteWidth) {
+          break;
+        }
+        const candidateSize = readSafeUInt(
           this.dataView,
           _indirect - sizeByteWidth,
-          fromByteWidth(this.byteWidth),
+          validateByteWidth(sizeByteWidth),
+        );
+        if (
+          candidateSize < this.dataView.byteLength - _indirect &&
+          this.dataView.getUint8(_indirect + candidateSize) === 0
+        ) {
+          resolvedSize = candidateSize;
+          break;
+        }
+        sizeByteWidth *= 2;
+      }
+      if (resolvedSize < 0) {
+        throw new Error(
+          `Invalid or unterminated string at offset ${_indirect}`,
         );
       }
-      this._length = size as number;
+      this._length = resolvedSize;
     } else if (this.valueType === ValueType.KEY) {
       const _indirect = indirect(this.dataView, this.offset, this.parentWidth);
-      size = 1;
-      while (this.dataView.getInt8(_indirect + size) !== 0) {
+      let size = 0;
+      while (
+        _indirect + size < this.dataView.byteLength &&
+        this.dataView.getUint8(_indirect + size) !== 0
+      ) {
         size++;
+      }
+      if (_indirect + size >= this.dataView.byteLength) {
+        throw new Error(`Unterminated key at offset ${_indirect}`);
       }
       this._length = size;
     } else {
@@ -307,36 +398,89 @@ export class Reference {
   }
 
   toObject(): unknown {
+    return this.toObjectInternal({
+      depth: 0,
+      nodesVisited: 0,
+      maxNodes: Math.max(4096, this.dataView.byteLength * 4),
+      activeOffsets: new Set<number>(),
+    });
+  }
+
+  private enterContainer(state: ToObjectState, containerOffset: number): void {
+    if (state.activeOffsets.has(containerOffset)) {
+      throw new Error(
+        `Cyclic FlexBuffers reference detected at offset ${containerOffset}`,
+      );
+    }
+    if (state.depth >= MAX_DEPTH) {
+      throw new Error(
+        `Maximum FlexBuffers nesting depth (${MAX_DEPTH}) exceeded`,
+      );
+    }
+    state.activeOffsets.add(containerOffset);
+    state.depth++;
+  }
+
+  private toObjectInternal(state: ToObjectState): unknown {
+    state.nodesVisited++;
+    if (state.nodesVisited > state.maxNodes) {
+      throw new Error(
+        `Maximum FlexBuffers expansion limit (${state.maxNodes}) exceeded`,
+      );
+    }
     const length = this.length();
     if (this.isVector()) {
-      const result = [];
-      for (let i = 0; i < length; i++) {
-        result.push(this.get(i).toObject());
+      const containerOffset = indirect(
+        this.dataView,
+        this.offset,
+        this.parentWidth,
+      );
+      this.enterContainer(state, containerOffset);
+      try {
+        const result = [];
+        for (let i = 0; i < length; i++) {
+          result.push(this.get(i).toObjectInternal(state));
+        }
+        return result;
+      } finally {
+        state.depth--;
+        state.activeOffsets.delete(containerOffset);
       }
-      return result;
     }
     if (this.isMap()) {
-      const result: Record<string, unknown> = {};
-      for (let i = 0; i < length; i++) {
-        const key = keyForIndex(
-          i,
-          this.dataView,
-          this.offset,
-          this.parentWidth,
-          this.byteWidth,
-        );
-        result[key] = valueForIndexWithKey(
-          i,
-          key,
-          this.dataView,
-          this.offset,
-          this.parentWidth,
-          this.byteWidth,
-          length,
-          this.path,
-        ).toObject();
+      const containerOffset = indirect(
+        this.dataView,
+        this.offset,
+        this.parentWidth,
+      );
+      const keys = resolveMapKeys(
+        this.dataView,
+        this.offset,
+        this.parentWidth,
+        this.byteWidth,
+        length,
+      );
+      this.enterContainer(state, containerOffset);
+      try {
+        const result: Record<string, unknown> = {};
+        for (let i = 0; i < length; i++) {
+          const key = keyForIndexFromKeys(i, this.dataView, keys);
+          result[key] = valueForIndexWithKey(
+            i,
+            key,
+            this.dataView,
+            this.offset,
+            this.parentWidth,
+            this.byteWidth,
+            length,
+            this.path,
+          ).toObjectInternal(state);
+        }
+        return result;
+      } finally {
+        state.depth--;
+        state.activeOffsets.delete(containerOffset);
       }
-      return result;
     }
     if (this.isNull()) {
       return null;
