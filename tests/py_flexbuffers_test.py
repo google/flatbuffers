@@ -1595,5 +1595,104 @@ class EncoderTest(unittest.TestCase):
     fbb.Finish()
 
 
+class ReaderHardeningTest(unittest.TestCase):
+  """Tests verifying fail-closed bounds and DoS guards in FlexBuffers reader."""
+
+  def test_invalid_root_byte_width(self):
+    for bad_buf in (
+        bytes([0, 0, 0]),
+        bytes([1, 2, 3, 4, 3]),
+        bytes([1, 2, 3, 4, 99]),
+        bytes([1, 2, 3, 4, 8]),
+    ):
+      with self.assertRaises(ValueError):
+        flexbuffers.GetRoot(bad_buf)
+
+  def test_negative_indirect_offset_does_not_wrap(self):
+    # Root KEY at offset 3 with indirect offset 5 would land at -2.
+    with self.assertRaises(ValueError):
+      flexbuffers.Loads(bytes([65, 66, 67, 5, packed_type(Type.KEY, 1), 1]))
+
+  def test_truncated_blob_and_strings(self):
+    # Blob claiming 200 bytes in a 6-byte buffer must fail instead of returning
+    # trailing metadata bytes.
+    with self.assertRaises(ValueError):
+      flexbuffers.Loads(bytes([200, 65, 66, 2, packed_type(Type.BLOB, 1), 1]))
+
+    # String missing its trailing NUL terminator must fail closed.
+    with self.assertRaises(ValueError):
+      flexbuffers.Loads(
+          bytes([3, 65, 66, 67, 3, packed_type(Type.STRING, 1), 1])
+      )
+
+    # Unterminated key must raise ValueError rather than returning length -1.
+    with self.assertRaises(ValueError):
+      _ = flexbuffers.GetRoot(
+          bytes([65, 66, 67, 3, packed_type(Type.KEY, 1), 1])
+      ).AsKey
+
+  def test_truncated_vectors_and_invalid_widths(self):
+    # Untyped vector claiming 200 elements in a 6-byte buffer.
+    with self.assertRaises(ValueError):
+      flexbuffers.Loads(bytes([200, 0, 0, 2, packed_type(Type.VECTOR, 1), 1]))
+
+    # Fixed typed vector (VECTOR_INT4 | W16) needing 8 bytes in a 4-byte buffer.
+    with self.assertRaises(ValueError):
+      flexbuffers.Loads(bytes([1, 1, packed_type(Type.VECTOR_INT4, 2), 1]))
+
+    # Invalid float width (1 byte) raises ValueError instead of KeyError.
+    with self.assertRaises(ValueError):
+      flexbuffers.Loads(bytes([0, packed_type(Type.FLOAT, 1), 1]))
+
+    # Map with invalid keys byte width (3) must fail closed.
+    bad_map = bytes([97, 0, 1, 3, 1, 3, 1, 12, 4, 2, packed_type(Type.MAP, 1), 1])
+    with self.assertRaises(ValueError):
+      flexbuffers.Loads(bad_map)
+
+  def test_cyclic_vector_rejected(self):
+    # 6-byte self-referencing vector must raise ValueError, not RecursionError.
+    cyclic = bytes([1, 0, packed_type(Type.VECTOR, 1), 2, packed_type(Type.VECTOR, 1), 1])
+    with self.assertRaisesRegex(ValueError, 'cyclic'):
+      flexbuffers.Loads(cyclic)
+
+  def test_nesting_depth_limit(self):
+    nested_64 = 1
+    for _ in range(64):
+      nested_64 = [nested_64]
+    self.assertEqual(flexbuffers.Loads(flexbuffers.Dumps(nested_64)), nested_64)
+
+    nested_65 = [nested_64]
+    with self.assertRaisesRegex(ValueError, 'nesting depth'):
+      flexbuffers.Loads(flexbuffers.Dumps(nested_65))
+
+  def test_exponential_dag_rejected(self):
+    dag = bytearray([2, 0, 0, 0, 0])
+    prev = 1
+    for _ in range(20):
+      start = len(dag) + 1
+      dag.extend([2, start - prev, start + 1 - prev, 40, 40])
+      prev = start
+    dag.extend([len(dag) - prev, 40, 1])
+    with self.assertRaisesRegex(ValueError, 'expansion limit'):
+      flexbuffers.Loads(bytes(dag))
+
+  def test_quadratic_shared_typed_vector_rejected(self):
+    wide = bytearray([100])
+    inner_start = len(wide)
+    wide.extend(range(100))
+    if len(wide) % 2 != 0:
+      wide.append(0)
+    wide.extend([100, 0])
+    outer_start = len(wide)
+    for i in range(100):
+      rel = (outer_start + i * 2) - inner_start
+      wide.extend([rel & 0xFF, (rel >> 8) & 0xFF])
+    wide.extend([packed_type(Type.VECTOR_INT, 1)] * 100)
+    root_rel = len(wide) - outer_start
+    wide.extend([root_rel & 0xFF, (root_rel >> 8) & 0xFF, packed_type(Type.VECTOR, 2), 2])
+    with self.assertRaisesRegex(ValueError, 'expansion limit'):
+      flexbuffers.Loads(bytes(wide))
+
+
 if __name__ == '__main__':
   unittest.main()

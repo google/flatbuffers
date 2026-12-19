@@ -91,13 +91,28 @@ I = {1: 'b', 2: 'h', 4: 'i', 8: 'q'}  # Integer formats
 U = {1: 'B', 2: 'H', 4: 'I', 8: 'Q'}  # Unsigned integer formats
 F = {4: 'f', 8: 'd'}  # Floating point formats
 
+_VALID_BYTE_WIDTHS = (1, 2, 4, 8)
+_MAX_DEPTH = 64
+
+
+def _ValidateByteWidth(byte_width):
+  if byte_width not in _VALID_BYTE_WIDTHS:
+    raise ValueError('invalid byte width: %s' % byte_width)
+  return byte_width
+
 
 def _Unpack(fmt, buf):
+  if len(buf) not in fmt:
+    raise ValueError('invalid byte width for unpack: %d' % len(buf))
   return struct.unpack('<%s' % fmt[len(buf)], buf)[0]
 
 
 def _UnpackVector(fmt, buf, length):
+  if length <= 0 or len(buf) % length != 0:
+    raise ValueError('invalid vector buffer size %d for length %d' % (len(buf), length))
   byte_width = len(buf) // length
+  if byte_width not in fmt:
+    raise ValueError('invalid byte width for vector unpack: %d' % byte_width)
   return struct.unpack('<%d%s' % (length, fmt[byte_width]), buf)
 
 
@@ -278,19 +293,78 @@ class Type(enum.IntEnum):
       raise ValueError('unsupported fixed_len: %s' % fixed_len)
 
 
+class _DecodeState:
+  """Tracks recursion depth, active container offsets, and node budget."""
+
+  __slots__ = 'depth', 'nodes_visited', 'max_nodes', 'active_offsets'
+
+  def __init__(self, buf_len):
+    self.depth = 0
+    self.nodes_visited = 0
+    self.max_nodes = max(4096, buf_len * 4)
+    self.active_offsets = set()
+
+  def visit_nodes(self, count=1):
+    self.nodes_visited += count
+    if self.nodes_visited > self.max_nodes:
+      raise ValueError(
+          'maximum FlexBuffers expansion limit (%d) exceeded' % self.max_nodes
+      )
+
+  @contextlib.contextmanager
+  def enter_container(self, offset):
+    if offset in self.active_offsets:
+      raise ValueError(
+          'cyclic FlexBuffers reference detected at offset %d' % offset
+      )
+    if self.depth >= _MAX_DEPTH:
+      raise ValueError(
+          'maximum FlexBuffers nesting depth (%d) exceeded' % _MAX_DEPTH
+      )
+    self.active_offsets.add(offset)
+    self.depth += 1
+    try:
+      yield
+    finally:
+      self.depth -= 1
+      self.active_offsets.remove(offset)
+
+
 class Buf:
   """Class to access underlying buffer object starting from the given offset."""
 
   def __init__(self, buf, offset):
+    if offset < 0:
+      offset = len(buf) + offset
+    if offset < 0 or offset > len(buf):
+      raise ValueError('buffer offset out of bounds: %d' % offset)
     self._buf = buf
-    self._offset = offset if offset >= 0 else len(buf) + offset
+    self._offset = offset
     self._length = len(buf) - self._offset
 
   def __getitem__(self, key):
     if isinstance(key, slice):
-      return self._buf[_ShiftSlice(key, self._offset, self._length)]
+      shifted = _ShiftSlice(key, self._offset, self._length)
+      if (
+          shifted.start < 0
+          or shifted.stop < 0
+          or shifted.start > len(self._buf)
+          or shifted.stop > len(self._buf)
+          or shifted.start > shifted.stop
+      ):
+        raise IndexError(
+            'buffer slice [%d:%d] out of bounds for length %d'
+            % (shifted.start, shifted.stop, len(self._buf))
+        )
+      return self._buf[shifted]
     elif isinstance(key, int):
-      return self._buf[self._offset + key]
+      pos = self._offset + key
+      if pos < 0 or pos >= len(self._buf):
+        raise IndexError(
+            'buffer index %d out of bounds for length %d'
+            % (pos, len(self._buf))
+        )
+      return self._buf[pos]
     else:
       raise TypeError('invalid key type')
 
@@ -311,11 +385,22 @@ class Buf:
 
   def Slice(self, offset):
     """Returns new `Buf` which starts from the given offset."""
-    return Buf(self._buf, self._offset + offset)
+    new_offset = self._offset + offset
+    if new_offset < 0 or new_offset > len(self._buf):
+      raise ValueError('buffer slice offset out of bounds: %d' % new_offset)
+    return Buf(self._buf, new_offset)
 
   def Indirect(self, offset, byte_width):
     """Return new `Buf` based on the encoded offset (indirect encoding)."""
-    return self.Slice(offset - _Unpack(U, self[offset : offset + byte_width]))
+    _ValidateByteWidth(byte_width)
+    step = _Unpack(U, self[offset : offset + byte_width])
+    target = self._offset + offset - step
+    if target < 0 or target > len(self._buf):
+      raise ValueError(
+          'indirect offset %d at position %d out of bounds'
+          % (step, self._offset + offset)
+      )
+    return Buf(self._buf, target)
 
 
 class Object:
@@ -325,7 +410,7 @@ class Object:
 
   def __init__(self, buf, byte_width):
     self._buf = buf
-    self._byte_width = byte_width
+    self._byte_width = _ValidateByteWidth(byte_width)
 
   @property
   def ByteWidth(self):
@@ -357,6 +442,14 @@ class Blob(Sized):
 
   __slots__ = ()
 
+  def __init__(self, buf, byte_width, size=0):
+    super().__init__(buf, byte_width, size)
+    if self._size > self._buf._length:
+      raise ValueError(
+          'blob length %d exceeds buffer bounds (%d)'
+          % (self._size, self._buf._length)
+      )
+
   @property
   def Bytes(self):
     return self._buf[0 : len(self)]
@@ -369,6 +462,16 @@ class String(Sized):
   """Data accessor for the encoded string bytes."""
 
   __slots__ = ()
+
+  def __init__(self, buf, byte_width, size=0):
+    super().__init__(buf, byte_width, size)
+    if self._size >= self._buf._length:
+      raise ValueError(
+          'string length %d exceeds buffer bounds (%d)'
+          % (self._size, self._buf._length)
+      )
+    if self._buf[self._size] != 0:
+      raise ValueError('string is missing null terminator')
 
   @property
   def Bytes(self):
@@ -407,7 +510,8 @@ class Key(Object):
   __slots__ = ()
 
   def __init__(self, buf, byte_width):
-    assert byte_width == 1
+    if byte_width != 1:
+      raise ValueError('key byte width must be 1, got %s' % byte_width)
     super().__init__(buf, byte_width)
 
   @property
@@ -415,7 +519,10 @@ class Key(Object):
     return self._buf[0 : len(self)]
 
   def __len__(self):
-    return self._buf.Find(0)
+    n = self._buf.Find(0)
+    if n < 0:
+      raise ValueError('key is missing null terminator')
+    return n
 
   def __str__(self):
     return self.Bytes.decode('ascii')
@@ -429,6 +536,14 @@ class Vector(Sized):
 
   __slots__ = ()
 
+  def __init__(self, buf, byte_width, size=0):
+    super().__init__(buf, byte_width, size)
+    if self._size * (self._byte_width + 1) > self._buf._length:
+      raise ValueError(
+          'vector length %d exceeds buffer bounds (%d)'
+          % (self._size, self._buf._length)
+      )
+
   def __getitem__(self, index):
     if index < 0 or index >= len(self):
       raise IndexError(
@@ -439,10 +554,14 @@ class Vector(Sized):
     buf = self._buf.Slice(index * self._byte_width)
     return Ref.PackedType(buf, self._byte_width, packed_type)
 
+  def _Value(self, state):
+    with state.enter_container(self._buf._offset):
+      return [e._Value(state) for e in self]
+
   @property
   def Value(self):
     """Returns the underlying encoded data as a list object."""
-    return [e.Value for e in self]
+    return self._Value(_DecodeState(len(self._buf._buf)))
 
   def __repr__(self):
     return 'Vector(%s, byte_width=%d, size=%d)' % (
@@ -459,6 +578,11 @@ class TypedVector(Sized):
 
   def __init__(self, buf, byte_width, element_type, size=0):
     super().__init__(buf, byte_width, size)
+    if self._size * self._byte_width > self._buf._length:
+      raise ValueError(
+          'typed vector length %d exceeds buffer bounds (%d)'
+          % (self._size, self._buf._length)
+      )
 
     if element_type == Type.STRING:
       # These can't be accessed as strings, since we don't know the bit-width
@@ -488,26 +612,30 @@ class TypedVector(Sized):
     buf = self._buf.Slice(index * self._byte_width)
     return Ref(buf, self._byte_width, 1, self._element_type)
 
+  def _Value(self, state):
+    with state.enter_container(self._buf._offset):
+      if not self:
+        return []
+      state.visit_nodes(len(self))
+      if self._element_type is Type.BOOL:
+        return [bool(e) for e in _UnpackVector(U, self.Bytes, len(self))]
+      elif self._element_type is Type.INT:
+        return list(_UnpackVector(I, self.Bytes, len(self)))
+      elif self._element_type is Type.UINT:
+        return list(_UnpackVector(U, self.Bytes, len(self)))
+      elif self._element_type is Type.FLOAT:
+        return list(_UnpackVector(F, self.Bytes, len(self)))
+      elif self._element_type is Type.KEY:
+        return [e.AsKey for e in self]
+      elif self._element_type is Type.STRING:
+        return [e.AsString for e in self]
+      else:
+        raise TypeError('unsupported element_type: %s' % self._element_type)
+
   @property
   def Value(self):
     """Returns underlying data as list object."""
-    if not self:
-      return []
-
-    if self._element_type is Type.BOOL:
-      return [bool(e) for e in _UnpackVector(U, self.Bytes, len(self))]
-    elif self._element_type is Type.INT:
-      return list(_UnpackVector(I, self.Bytes, len(self)))
-    elif self._element_type is Type.UINT:
-      return list(_UnpackVector(U, self.Bytes, len(self)))
-    elif self._element_type is Type.FLOAT:
-      return list(_UnpackVector(F, self.Bytes, len(self)))
-    elif self._element_type is Type.KEY:
-      return [e.AsKey for e in self]
-    elif self._element_type is Type.STRING:
-      return [e.AsString for e in self]
-    else:
-      raise TypeError('unsupported element_type: %s' % self._element_type)
+    return self._Value(_DecodeState(len(self._buf._buf)))
 
   def __repr__(self):
     return 'TypedVector(%s, byte_width=%d, element_type=%s, size=%d)' % (
@@ -541,8 +669,8 @@ class Map(Vector):
 
   @property
   def Keys(self):
-    byte_width = _Unpack(
-        U, self._buf[-2 * self._byte_width : -self._byte_width]
+    byte_width = _ValidateByteWidth(
+        _Unpack(U, self._buf[-2 * self._byte_width : -self._byte_width])
     )
     buf = self._buf.Indirect(-3 * self._byte_width, self._byte_width)
     return TypedVector(buf, byte_width, Type.KEY)
@@ -551,9 +679,16 @@ class Map(Vector):
   def Values(self):
     return Vector(self._buf, self._byte_width)
 
+  def _Value(self, state):
+    with state.enter_container(self._buf._offset):
+      return {
+          k._Value(state): v._Value(state)
+          for k, v in zip(self.Keys, self.Values)
+      }
+
   @property
   def Value(self):
-    return {k.Value: v.Value for k, v in zip(self.Keys, self.Values)}
+    return self._Value(_DecodeState(len(self._buf._buf)))
 
   def __repr__(self):
     return 'Map(%s, size=%d)' % (self._buf, len(self))
@@ -853,16 +988,8 @@ class Ref:
     else:
       raise self._ConvertError(Type.MAP)
 
-  @property
-  def Value(self):
-    """Converts current reference to value of corresponding type.
-
-    This is equivalent to calling `AsInt` for integer values, `AsFloat` for
-    floating point values, etc.
-
-    Returns:
-      Value of corresponding type.
-    """
+  def _Value(self, state):
+    state.visit_nodes()
     if self.IsNull:
       return None
     elif self.IsBool:
@@ -878,15 +1005,27 @@ class Ref:
     elif self.IsBlob:
       return self.AsBlob
     elif self.IsMap:
-      return self.AsMap.Value
+      return self.AsMap._Value(state)
     elif self.IsVector:
-      return self.AsVector.Value
+      return self.AsVector._Value(state)
     elif self.IsTypedVector:
-      return self.AsTypedVector.Value
+      return self.AsTypedVector._Value(state)
     elif self.IsFixedTypedVector:
-      return self.AsFixedTypedVector.Value
+      return self.AsFixedTypedVector._Value(state)
     else:
       raise TypeError('cannot convert %r to value' % self)
+
+  @property
+  def Value(self):
+    """Converts current reference to value of corresponding type.
+
+    This is equivalent to calling `AsInt` for integer values, `AsFloat` for
+    floating point values, etc.
+
+    Returns:
+      Value of corresponding type.
+    """
+    return self._Value(_DecodeState(len(self._buf._buf)))
 
 
 def _IsIterable(obj):
@@ -1574,9 +1713,11 @@ def GetRoot(buf):
   """Returns root `Ref` object for the given buffer."""
   if len(buf) < 3:
     raise ValueError('buffer is too small')
-  byte_width = buf[-1]
+  byte_width = _ValidateByteWidth(buf[-1])
+  if len(buf) < 2 + byte_width:
+    raise ValueError('buffer is too small for root byte width')
   return Ref.PackedType(
-      Buf(buf, -(2 + byte_width)), byte_width, packed_type=buf[-2]
+      Buf(buf, len(buf) - 2 - byte_width), byte_width, packed_type=buf[-2]
   )
 
 
