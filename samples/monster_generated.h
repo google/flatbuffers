@@ -146,7 +146,7 @@ struct EquipmentUnion {
   }
 
   static void *UnPack(const void *obj, enum Equipment type, const ::flatbuffers::resolver_function_t *resolver);
-  template <typename T> static void *UnPack(const T& getter, Equipment type, const ::flatbuffers::resolver_function_t *resolver);
+  template <typename T> static void *UnPackLazy(const T& getter, Equipment type, const ::flatbuffers::resolver_function_t *resolver);
   ::flatbuffers::Offset<void> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr) const;
 
   MyGame::Sample::WeaponT *AsWeapon() {
@@ -626,7 +626,7 @@ inline void Monster::UnPackTo(MonsterT *_o, const ::flatbuffers::resolver_functi
   { auto _e = color(); _o->color = _e; }
   { auto _e = weapons(); if (_e) { _o->weapons.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { if(_o->weapons[_i]) { _e->Get(_i)->UnPackTo(_o->weapons[_i].get(), _resolver); } else { _o->weapons[_i] = std::unique_ptr<MyGame::Sample::WeaponT>(_e->Get(_i)->UnPack(_resolver)); } } } else { _o->weapons.resize(0); } }
   { auto _e = equipped_type(); _o->equipped.Reset(); _o->equipped.type = _e; }
-  { auto _e = equipped(); if (_e) _o->equipped.value = MyGame::Sample::EquipmentUnion::UnPack(_e, equipped_type(), _resolver); }
+  { auto _e = equipped(); if (_e) _o->equipped.value = MyGame::Sample::EquipmentUnion::UnPackLazy([&]() { return _e; }, equipped_type(), _resolver); }
   { auto _e = path(); if (_e) { _o->path.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { _o->path[_i] = *_e->Get(_i); } } else { _o->path.resize(0); } }
 }
 
@@ -734,10 +734,10 @@ inline bool VerifyEquipmentVector(::flatbuffers::VerifierTemplate<B> &verifier, 
 }
 
 inline void *EquipmentUnion::UnPack(const void *obj, enum Equipment type, const ::flatbuffers::resolver_function_t *resolver) {
-  return UnPack([&]() { return obj; }, type, resolver);
+  return UnPackLazy([&]() { return obj; }, type, resolver);
 }
 
-template <typename T> inline void *EquipmentUnion::UnPack(const T& getter, Equipment type, const ::flatbuffers::resolver_function_t *resolver) {
+template <typename T> inline void *EquipmentUnion::UnPackLazy(const T& getter, Equipment type, const ::flatbuffers::resolver_function_t *resolver) {
   (void)resolver;
   switch (type) {
     case Equipment_Weapon: {

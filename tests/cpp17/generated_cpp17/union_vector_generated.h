@@ -106,7 +106,7 @@ struct CharacterUnion {
   void Reset();
 
   static void *UnPack(const void *obj, enum Character type, const ::flatbuffers::resolver_function_t *resolver);
-  template <typename T> static void *UnPack(const T& getter, Character type, const ::flatbuffers::resolver_function_t *resolver);
+  template <typename T> static void *UnPackLazy(const T& getter, Character type, const ::flatbuffers::resolver_function_t *resolver);
   ::flatbuffers::Offset<void> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr) const;
 
   AttackerT *AsMuLan() {
@@ -249,7 +249,7 @@ struct GadgetUnion {
   }
 
   static void *UnPack(const void *obj, enum Gadget type, const ::flatbuffers::resolver_function_t *resolver);
-  template <typename T> static void *UnPack(const T& getter, Gadget type, const ::flatbuffers::resolver_function_t *resolver);
+  template <typename T> static void *UnPackLazy(const T& getter, Gadget type, const ::flatbuffers::resolver_function_t *resolver);
   ::flatbuffers::Offset<void> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr) const;
 
   FallingTub *AsFallingTub() {
@@ -793,9 +793,9 @@ inline void Movie::UnPackTo(MovieT *_o, const ::flatbuffers::resolver_function_t
   (void)_o;
   (void)_resolver;
   { auto _e = main_character_type(); _o->main_character.Reset(); _o->main_character.type = _e; }
-  { auto _e = main_character(); if (_e) _o->main_character.value = CharacterUnion::UnPack(_e, main_character_type(), _resolver); }
+  { auto _e = main_character(); if (_e) _o->main_character.value = CharacterUnion::UnPackLazy([&]() { return _e; }, main_character_type(), _resolver); }
   { auto _e = characters_type(); if (_e) { _o->characters.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { _o->characters[_i].Reset(); _o->characters[_i].type = static_cast<Character>(_e->Get(_i)); } } else { _o->characters.resize(0); } }
-  { auto _e = characters(); if (_e) { _o->characters.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { _o->characters[_i].value = CharacterUnion::UnPack([&]() { return _e->Get(_i); }, _o->characters[_i].type, _resolver); } } else { _o->characters.resize(0); } }
+  { auto _e = characters(); if (_e) { _o->characters.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { _o->characters[_i].value = CharacterUnion::UnPackLazy([&]() { return _e->Get(_i); }, _o->characters[_i].type, _resolver); } } else { _o->characters.resize(0); } }
 }
 
 inline ::flatbuffers::Offset<Movie> CreateMovie(::flatbuffers::FlatBufferBuilder &_fbb, const MovieT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -866,10 +866,10 @@ inline bool VerifyCharacterVector(::flatbuffers::VerifierTemplate<B> &verifier, 
 }
 
 inline void *CharacterUnion::UnPack(const void *obj, enum Character type, const ::flatbuffers::resolver_function_t *resolver) {
-  return UnPack([&]() { return obj; }, type, resolver);
+  return UnPackLazy([&]() { return obj; }, type, resolver);
 }
 
-template <typename T> inline void *CharacterUnion::UnPack(const T& getter, Character type, const ::flatbuffers::resolver_function_t *resolver) {
+template <typename T> inline void *CharacterUnion::UnPackLazy(const T& getter, Character type, const ::flatbuffers::resolver_function_t *resolver) {
   (void)resolver;
   switch (type) {
     case Character::MuLan: {
@@ -1034,10 +1034,10 @@ inline bool VerifyGadgetVector(::flatbuffers::VerifierTemplate<B> &verifier, con
 }
 
 inline void *GadgetUnion::UnPack(const void *obj, enum Gadget type, const ::flatbuffers::resolver_function_t *resolver) {
-  return UnPack([&]() { return obj; }, type, resolver);
+  return UnPackLazy([&]() { return obj; }, type, resolver);
 }
 
-template <typename T> inline void *GadgetUnion::UnPack(const T& getter, Gadget type, const ::flatbuffers::resolver_function_t *resolver) {
+template <typename T> inline void *GadgetUnion::UnPackLazy(const T& getter, Gadget type, const ::flatbuffers::resolver_function_t *resolver) {
   (void)resolver;
   switch (type) {
     case Gadget::FallingTub: {

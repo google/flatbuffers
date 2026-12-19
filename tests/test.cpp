@@ -213,6 +213,21 @@ void InvalidNestedFlatbufferTest(const std::string& tests_data_path) {
 }
 
 void UnionVectorTest(const std::string& tests_data_path) {
+  // Keep the historical pointer-based UnPack API unambiguous in C++11.
+  auto unpack = &CharacterUnion::UnPack;
+  const Rapunzel* typed_payload = nullptr;
+  (void)CharacterUnion::UnPack(typed_payload, Character_NONE, nullptr);
+  (void)CharacterUnion::UnPack(nullptr, Character_NONE, nullptr);
+  (void)unpack(typed_payload, Character_NONE, nullptr);
+  (void)unpack(nullptr, Character_NONE, nullptr);
+  int getter_calls = 0;
+  (void)CharacterUnion::UnPackLazy(
+      [&getter_calls]() -> const void* {
+        ++getter_calls;
+        return nullptr;
+      },
+      Character_NONE, nullptr);
+  TEST_EQ(getter_calls, 0);
   // load FlatBuffer fbs schema and json.
   std::string schemafile, jsonfile;
   TEST_EQ(flatbuffers::LoadFile(

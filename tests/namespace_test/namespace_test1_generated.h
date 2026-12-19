@@ -105,7 +105,7 @@ struct UnionInNestedNSUnion {
   }
 
   static void *UnPack(const void *obj, enum UnionInNestedNS type, const ::flatbuffers::resolver_function_t *resolver);
-  template <typename T> static void *UnPack(const T& getter, UnionInNestedNS type, const ::flatbuffers::resolver_function_t *resolver);
+  template <typename T> static void *UnPackLazy(const T& getter, UnionInNestedNS type, const ::flatbuffers::resolver_function_t *resolver);
   ::flatbuffers::Offset<void> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr) const;
 
   NamespaceA::NamespaceB::TableInNestedNST *AsTableInNestedNS() {
@@ -356,10 +356,10 @@ inline bool VerifyUnionInNestedNSVector(::flatbuffers::VerifierTemplate<B> &veri
 }
 
 inline void *UnionInNestedNSUnion::UnPack(const void *obj, enum UnionInNestedNS type, const ::flatbuffers::resolver_function_t *resolver) {
-  return UnPack([&]() { return obj; }, type, resolver);
+  return UnPackLazy([&]() { return obj; }, type, resolver);
 }
 
-template <typename T> inline void *UnionInNestedNSUnion::UnPack(const T& getter, UnionInNestedNS type, const ::flatbuffers::resolver_function_t *resolver) {
+template <typename T> inline void *UnionInNestedNSUnion::UnPackLazy(const T& getter, UnionInNestedNS type, const ::flatbuffers::resolver_function_t *resolver) {
   (void)resolver;
   switch (type) {
     case UnionInNestedNS_TableInNestedNS: {

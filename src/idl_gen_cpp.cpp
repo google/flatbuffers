@@ -1152,7 +1152,7 @@ class CppGenerator : public BaseGenerator {
                     : "template <typename T> inline ") +
            std::string("void *") +
            (inclass ? "" : Name(enum_def) + "Union::") +
-           "UnPack(const T& getter, " + Name(enum_def) +
+           "UnPackLazy(const T& getter, " + Name(enum_def) +
            " type, const ::flatbuffers::resolver_function_t *resolver)";
   }
 
@@ -1734,7 +1734,7 @@ class CppGenerator : public BaseGenerator {
     if (opts_.generate_object_based_api) {
       // Generate union Unpack() and Pack() functions.
       code_ += "inline " + UnionUnPackSignature(enum_def, false) + " {";
-      code_ += "  return UnPack([&]() { return obj; }, type, resolver);";
+      code_ += "  return UnPackLazy([&]() { return obj; }, type, resolver);";
       code_ += "}";
       code_ += "";
 
@@ -3520,7 +3520,8 @@ class CppGenerator : public BaseGenerator {
                                 const char* vec_elem_access,
                                 const char* vec_type_access) {
     auto type_name = WrapInNameSpace(*afield.value.type.enum_def);
-    return type_name + "Union::UnPack(" + "_e" + vec_elem_access + ", " +
+    return type_name + "Union::UnPackLazy([&]() { return _e" +
+           vec_elem_access + "; }, " +
            EscapeKeyword(Name(afield) + UnionTypeFieldSuffix()) + "()" +
            vec_type_access + ", _resolver)";
   }
@@ -3663,7 +3664,7 @@ class CppGenerator : public BaseGenerator {
             const auto union_type = "_o->" + name + "[_i].type";
             code += "_o->" + name + "[_i].value = ";
             code += type_name +
-                    "Union::UnPack([&]() { return _e->Get(_i); }, " +
+                    "Union::UnPackLazy([&]() { return _e->Get(_i); }, " +
                     union_type + ", _resolver); ";
           } else {
             const bool is_pointer = IsVectorOfPointers(field);
