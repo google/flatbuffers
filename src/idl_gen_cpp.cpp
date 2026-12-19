@@ -1096,11 +1096,11 @@ class CppGenerator : public BaseGenerator {
   std::string GetUnionElement(const EnumVal& ev, bool native_type,
                               const IDLOptions& opts) {
     if (ev.union_type.base_type == BASE_TYPE_STRUCT) {
-      std::string name = ev.union_type.struct_def->name;
       if (native_type) {
-        name = NativeName(std::move(name), ev.union_type.struct_def, opts);
+        return WrapNativeNameInNameSpace(*ev.union_type.struct_def, opts);
       }
-      return WrapInNameSpace(ev.union_type.struct_def->defined_namespace, name);
+      return WrapInNameSpace(ev.union_type.struct_def->defined_namespace,
+                             ev.union_type.struct_def->name);
     } else if (IsString(ev.union_type)) {
       return native_type ? "std::string" : "::flatbuffers::String";
     } else {
@@ -1769,9 +1769,11 @@ class CppGenerator : public BaseGenerator {
           if (ev.union_type.struct_def->fixed) {
             code_ += "      return _fbb.CreateStruct(*ptr).Union();";
           } else {
-            code_.SetValue("NAME", ev.union_type.struct_def->name);
-            code_ +=
-                "      return Create{{NAME}}(_fbb, ptr, _rehasher).Union();";
+            const auto& nested_struct = *ev.union_type.struct_def;
+            code_ += "      return " +
+                     WrapInNameSpace(nested_struct.defined_namespace,
+                                     "Create" + nested_struct.name) +
+                     "(_fbb, ptr, _rehasher).Union();";
           }
         } else if (IsString(ev.union_type)) {
           code_ += "      return _fbb.CreateString(*ptr).Union();";

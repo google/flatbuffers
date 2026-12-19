@@ -3510,15 +3510,15 @@ inline ::flatbuffers::Offset<void> AnyUnion::Pack(::flatbuffers::FlatBufferBuild
   switch (type) {
     case Any::Monster: {
       auto ptr = reinterpret_cast<const MyGame::Example::MonsterT *>(value);
-      return CreateMonster(_fbb, ptr, _rehasher).Union();
+      return MyGame::Example::CreateMonster(_fbb, ptr, _rehasher).Union();
     }
     case Any::TestSimpleTableWithEnum: {
       auto ptr = reinterpret_cast<const MyGame::Example::TestSimpleTableWithEnumT *>(value);
-      return CreateTestSimpleTableWithEnum(_fbb, ptr, _rehasher).Union();
+      return MyGame::Example::CreateTestSimpleTableWithEnum(_fbb, ptr, _rehasher).Union();
     }
     case Any::MyGame_Example2_Monster: {
       auto ptr = reinterpret_cast<const MyGame::Example2::MonsterT *>(value);
-      return CreateMonster(_fbb, ptr, _rehasher).Union();
+      return MyGame::Example2::CreateMonster(_fbb, ptr, _rehasher).Union();
     }
     default: return 0;
   }
@@ -3625,15 +3625,15 @@ inline ::flatbuffers::Offset<void> AnyUniqueAliasesUnion::Pack(::flatbuffers::Fl
   switch (type) {
     case AnyUniqueAliases::M: {
       auto ptr = reinterpret_cast<const MyGame::Example::MonsterT *>(value);
-      return CreateMonster(_fbb, ptr, _rehasher).Union();
+      return MyGame::Example::CreateMonster(_fbb, ptr, _rehasher).Union();
     }
     case AnyUniqueAliases::TS: {
       auto ptr = reinterpret_cast<const MyGame::Example::TestSimpleTableWithEnumT *>(value);
-      return CreateTestSimpleTableWithEnum(_fbb, ptr, _rehasher).Union();
+      return MyGame::Example::CreateTestSimpleTableWithEnum(_fbb, ptr, _rehasher).Union();
     }
     case AnyUniqueAliases::M2: {
       auto ptr = reinterpret_cast<const MyGame::Example2::MonsterT *>(value);
-      return CreateMonster(_fbb, ptr, _rehasher).Union();
+      return MyGame::Example2::CreateMonster(_fbb, ptr, _rehasher).Union();
     }
     default: return 0;
   }
@@ -3740,15 +3740,15 @@ inline ::flatbuffers::Offset<void> AnyAmbiguousAliasesUnion::Pack(::flatbuffers:
   switch (type) {
     case AnyAmbiguousAliases::M1: {
       auto ptr = reinterpret_cast<const MyGame::Example::MonsterT *>(value);
-      return CreateMonster(_fbb, ptr, _rehasher).Union();
+      return MyGame::Example::CreateMonster(_fbb, ptr, _rehasher).Union();
     }
     case AnyAmbiguousAliases::M2: {
       auto ptr = reinterpret_cast<const MyGame::Example::MonsterT *>(value);
-      return CreateMonster(_fbb, ptr, _rehasher).Union();
+      return MyGame::Example::CreateMonster(_fbb, ptr, _rehasher).Union();
     }
     case AnyAmbiguousAliases::M3: {
       auto ptr = reinterpret_cast<const MyGame::Example::MonsterT *>(value);
-      return CreateMonster(_fbb, ptr, _rehasher).Union();
+      return MyGame::Example::CreateMonster(_fbb, ptr, _rehasher).Union();
     }
     default: return 0;
   }

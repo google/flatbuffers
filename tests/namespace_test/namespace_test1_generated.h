@@ -367,7 +367,7 @@ inline ::flatbuffers::Offset<void> UnionInNestedNSUnion::Pack(::flatbuffers::Fla
   switch (type) {
     case UnionInNestedNS_TableInNestedNS: {
       auto ptr = reinterpret_cast<const NamespaceA::NamespaceB::TableInNestedNST *>(value);
-      return CreateTableInNestedNS(_fbb, ptr, _rehasher).Union();
+      return NamespaceA::NamespaceB::CreateTableInNestedNS(_fbb, ptr, _rehasher).Union();
     }
     default: return 0;
   }

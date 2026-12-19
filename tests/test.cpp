@@ -978,6 +978,61 @@ void NativeTypeTest() {
       TEST_EQ(m.values[j], i + 0.5f);
     }
   }
+
+  // Test cross-namespace union holding a native_type table.
+  {
+    GeometryOther::CrossNamespaceNativeContainerT src_container;
+    Native::Matrix mat(2, 2);
+    mat.values = {1.0f, 2.0f, 3.0f, 4.0f};
+    src_container.item.Set(mat);
+    TEST_EQ(src_container.item.type,
+            GeometryOther::CrossNamespaceNativeUnion_Geometry_Matrix);
+    TEST_NOTNULL(src_container.item.AsGeometry_Matrix());
+
+    // Exercise copy constructor and operator== on the generated union wrapper.
+    GeometryOther::CrossNamespaceNativeContainerT copied_container =
+        src_container;
+    TEST_EQ(copied_container == src_container, true);
+
+    flatbuffers::FlatBufferBuilder union_fbb;
+    union_fbb.Finish(GeometryOther::CrossNamespaceNativeContainer::Pack(
+        union_fbb, &copied_container));
+    flatbuffers::Verifier verifier(union_fbb.GetBufferPointer(),
+                                   union_fbb.GetSize());
+    TEST_EQ(verifier.VerifyBuffer<GeometryOther::CrossNamespaceNativeContainer>(
+                nullptr),
+            true);
+
+    auto unpacked =
+        flatbuffers::GetRoot<GeometryOther::CrossNamespaceNativeContainer>(
+            union_fbb.GetBufferPointer())
+            ->UnPack();
+    TEST_EQ(unpacked->item.type,
+            GeometryOther::CrossNamespaceNativeUnion_Geometry_Matrix);
+    const Native::Matrix* unpacked_mat = unpacked->item.AsGeometry_Matrix();
+    TEST_NOTNULL(unpacked_mat);
+    TEST_EQ(unpacked_mat->rows, 2);
+    TEST_EQ(unpacked_mat->columns, 2);
+    TEST_EQ(unpacked_mat->values.size(), 4);
+    TEST_EQ(unpacked_mat->values[0], 1.0f);
+    TEST_EQ(unpacked_mat->values[1], 2.0f);
+    TEST_EQ(unpacked_mat->values[2], 3.0f);
+    TEST_EQ(unpacked_mat->values[3], 4.0f);
+  }
+
+  // Verify NONE union case round-trips cleanly.
+  {
+    GeometryOther::CrossNamespaceNativeContainerT empty_container;
+    flatbuffers::FlatBufferBuilder empty_fbb;
+    empty_fbb.Finish(GeometryOther::CrossNamespaceNativeContainer::Pack(
+        empty_fbb, &empty_container));
+    auto unpacked =
+        flatbuffers::GetRoot<GeometryOther::CrossNamespaceNativeContainer>(
+            empty_fbb.GetBufferPointer())
+            ->UnPack();
+    TEST_EQ(unpacked->item.type, GeometryOther::CrossNamespaceNativeUnion_NONE);
+    TEST_NULL(unpacked->item.AsGeometry_Matrix());
+  }
 }
 
 // Guard against -Wunused-function on platforms without file tests.
@@ -1735,6 +1790,11 @@ void CrossNamespacePackTest() {
   consumer.c2.push_back(std::make_unique<native::TableWithNativeT>());
   consumer.c2[0]->value = 99;
 
+  // Add a union element too.
+  native::TableWithNativeT union_val;
+  union_val.value = 123;
+  consumer.c3.Set(union_val);
+
   // Pack and verify round-trip.
   flatbuffers::FlatBufferBuilder fbb;
   fbb.Finish(foo::Consumer::Pack(fbb, &consumer));
@@ -1744,6 +1804,8 @@ void CrossNamespacePackTest() {
   TEST_EQ(unpacked->c1->value, 42);
   TEST_EQ(unpacked->c2.size(), 1);
   TEST_EQ(unpacked->c2[0]->value, 99);
+  TEST_NOTNULL(unpacked->c3.Asnative_TableWithNative());
+  TEST_EQ(unpacked->c3.Asnative_TableWithNative()->value, 123);
 }
 
 // Vector-of-union accessors must keep the `_type` suffix under

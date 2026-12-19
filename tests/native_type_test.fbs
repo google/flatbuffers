@@ -30,3 +30,13 @@ table ApplicationData {
 }
 
 root_type ApplicationData;
+
+namespace GeometryOther;
+
+union CrossNamespaceNativeUnion {
+  Geometry.Matrix,
+}
+
+table CrossNamespaceNativeContainer {
+  item: CrossNamespaceNativeUnion;
+}
