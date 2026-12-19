@@ -4412,6 +4412,12 @@ Offset<reflection::Type> Type::Serialize(FlatBufferBuilder* builder) const {
 
 bool Type::Deserialize(const Parser& parser, const reflection::Type* type) {
   if (type == nullptr) return true;
+  // The .bfbs verifier checks the structure of the buffer, but enum fields
+  // such as base_type and element are not range checked, so a crafted schema
+  // could carry values outside the BaseType range.
+  if (IsOutRange(type->base_type(), reflection::None, reflection::Vector64) ||
+      IsOutRange(type->element(), reflection::None, reflection::Vector64))
+    return false;
   base_type = static_cast<BaseType>(type->base_type());
   element = static_cast<BaseType>(type->element());
   fixed_length = type->fixed_length();
