@@ -75,7 +75,9 @@ static_assert(sizeof(kBaseTypeSize) / sizeof(size_t) ==
 
 // Size of a basic type, don't use with structs.
 constexpr size_t GetTypeSize(reflection::BaseType base_type) {
-  return kBaseTypeSize[base_type];
+  return (base_type < reflection::None || base_type > reflection::Vector64)
+             ? 0
+             : kBaseTypeSize[base_type];
 }
 
 // Same as above, but now correctly returns the size of a struct if
