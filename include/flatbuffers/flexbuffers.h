@@ -1961,16 +1961,22 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
 
   bool VerifyKeys(const uint8_t* p, uint8_t byte_width) {
     // The vector part of the map has already been verified.
+    const auto map_size = Sized(p, byte_width).size();
     const size_t num_prefixed_fields = 3;
     if (!VerifyBeforePointer(p, byte_width * num_prefixed_fields)) return false;
     p -= byte_width * num_prefixed_fields;
     auto off = ReadUInt64(p, byte_width);
     if (!VerifyOffset(off, p)) return false;
-    auto key_byte_with =
-        static_cast<uint8_t>(ReadUInt64(p + byte_width, byte_width));
-    if (!VerifyByteWidth(key_byte_with)) return false;
-    return VerifyVector(Reference(p, byte_width, key_byte_with, FBT_VECTOR_KEY),
-                        p - off, FBT_KEY);
+    auto key_byte_width_u64 = ReadUInt64(p + byte_width, byte_width);
+    if (!Check(key_byte_width_u64 <= UINT8_MAX)) return false;
+    auto key_byte_width = static_cast<uint8_t>(key_byte_width_u64);
+    if (!VerifyByteWidth(key_byte_width)) return false;
+    const uint8_t* keys_p = p - off;
+    if (!VerifyVector(Reference(p, byte_width, key_byte_width, FBT_VECTOR_KEY),
+                      keys_p, FBT_KEY)) {
+      return false;
+    }
+    return Check(Sized(keys_p, key_byte_width).size() == map_size);
   }
 
   bool VerifyKey(const uint8_t* p) {
@@ -1983,8 +1989,8 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
 #undef FLEX_CHECK_VERIFIED
 
   bool VerifyTerminator(const String& s) {
-    return VerifyFromPointer(reinterpret_cast<const uint8_t*>(s.c_str()),
-                             s.size() + 1);
+    const auto* str = reinterpret_cast<const uint8_t*>(s.c_str());
+    return VerifyFromPointer(str, s.size() + 1) && Check(str[s.size()] == '\0');
   }
 
   bool VerifyRef(Reference r) {
