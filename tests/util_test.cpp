@@ -1,11 +1,24 @@
 #include "util_test.h"
 
+#include "flatbuffers/hash.h"
 #include "flatbuffers/util.h"
 #include "test_assert.h"
 
 namespace flatbuffers {
 namespace tests {
 namespace {
+
+void HashLookupTest() {
+  TEST_EQ(FindHashFunction16("fnv1_16"), HashFnv1<uint16_t>);
+  TEST_EQ(FindHashFunction16("fnv1a_16"), HashFnv1a<uint16_t>);
+  TEST_EQ(FindHashFunction16("unknown") == nullptr, true);
+  TEST_EQ(FindHashFunction32("fnv1_32"), HashFnv1<uint32_t>);
+  TEST_EQ(FindHashFunction32("fnv1a_32"), HashFnv1a<uint32_t>);
+  TEST_EQ(FindHashFunction32("unknown") == nullptr, true);
+  TEST_EQ(FindHashFunction64("fnv1_64"), HashFnv1<uint64_t>);
+  TEST_EQ(FindHashFunction64("fnv1a_64"), HashFnv1a<uint64_t>);
+  TEST_EQ(FindHashFunction64("unknown") == nullptr, true);
+}
 
 template <typename T>
 void NumericUtilsTestInteger(const char* lower, const char* upper) {
@@ -35,6 +48,7 @@ void NumericUtilsTestFloat(const char* lower, const char* upper) {
 }  // namespace
 
 void NumericUtilsTest() {
+  HashLookupTest();
   NumericUtilsTestInteger<uint64_t>("-1", "18446744073709551616");
   NumericUtilsTestInteger<uint8_t>("-1", "256");
   NumericUtilsTestInteger<int64_t>("-9223372036854775809",
@@ -56,6 +70,40 @@ void IsAsciiUtilsTest() {
     TEST_EQ(flatbuffers::is_xdigit(c), dec || hex);
     c += 1;
   }
+}
+
+void BoundedUTF8Test() {
+  // One ASCII character, a three-byte Euro sign, and a four-byte emoji.
+  const char encoded[] = "A\xE2\x82\xAC\xF0\x9F\x98\x80";
+  const char* cursor = encoded;
+  size_t consumed = 0;
+  TEST_EQ('A', internal::FromUTF8Bounded(&cursor, 1, &consumed));
+  TEST_EQ(static_cast<size_t>(1), consumed);
+  TEST_ASSERT(cursor == encoded + 1);
+
+  const char* euro = cursor;
+  TEST_EQ(-1, internal::FromUTF8Bounded(&cursor, 2, &consumed));
+  TEST_EQ(static_cast<size_t>(0), consumed);
+  cursor = euro;
+  TEST_EQ(0x20AC, internal::FromUTF8Bounded(&cursor, 3, &consumed));
+  TEST_EQ(static_cast<size_t>(3), consumed);
+  TEST_ASSERT(cursor == encoded + 4);
+
+  TEST_EQ(0x1F600, internal::FromUTF8Bounded(&cursor, 4, &consumed));
+  TEST_EQ(static_cast<size_t>(4), consumed);
+  TEST_ASSERT(cursor == encoded + sizeof(encoded) - 1);
+  TEST_EQ(-1, internal::FromUTF8Bounded(&cursor, 0, &consumed));
+  TEST_EQ(static_cast<size_t>(0), consumed);
+
+  const char invalid[] = {static_cast<char>(0xE2), '(',
+                          static_cast<char>(0xA1)};
+  cursor = invalid;
+  TEST_EQ(-1, internal::FromUTF8Bounded(&cursor, sizeof(invalid), &consumed));
+  TEST_EQ(static_cast<size_t>(0), consumed);
+
+  std::string escaped;
+  TEST_ASSERT(EscapeString(encoded, 4, &escaped, false, false));
+  TEST_EQ_STR("\"A\\u20AC\"", escaped.c_str());
 }
 
 void UtilConvertCase() {

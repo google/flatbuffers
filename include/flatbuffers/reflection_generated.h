@@ -124,7 +124,7 @@ inline const char * const *EnumNamesBaseType() {
 inline const char *EnumNameBaseType(BaseType e) {
   if (::flatbuffers::IsOutRange(e, None, MaxBaseType)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesBaseType()[index];
+  return *std::next(EnumNamesBaseType(), index);
 }
 
 /// New schema language features that are not supported by old code generators.
@@ -163,7 +163,7 @@ inline const char * const *EnumNamesAdvancedFeatures() {
 inline const char *EnumNameAdvancedFeatures(AdvancedFeatures e) {
   if (::flatbuffers::IsOutRange(e, AdvancedArrayFeatures, DefaultVectorsAndStrings)) return "";
   const size_t index = static_cast<size_t>(e) - static_cast<size_t>(AdvancedArrayFeatures);
-  return EnumNamesAdvancedFeatures()[index];
+  return *std::next(EnumNamesAdvancedFeatures(), index);
 }
 
 struct Type FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {

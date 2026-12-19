@@ -271,6 +271,33 @@ namespace Google.FlatBuffers.Test
 #endif
 
         [FlatBuffersTestMethod]
+        public void ByteBuffer_SignedScalarMinimumValuesPreserveLittleEndianBits()
+        {
+            var buffer = new byte[14];
+            var uut = new ByteBuffer(buffer);
+
+            uut.PutShort(0, short.MinValue);
+            uut.PutInt(2, int.MinValue);
+            uut.PutLong(6, long.MinValue);
+
+            Assert.AreEqual((byte)0x00, buffer[0]);
+            Assert.AreEqual((byte)0x80, buffer[1]);
+            Assert.AreEqual((byte)0x00, buffer[2]);
+            Assert.AreEqual((byte)0x00, buffer[3]);
+            Assert.AreEqual((byte)0x00, buffer[4]);
+            Assert.AreEqual((byte)0x80, buffer[5]);
+            for (var i = 6; i < 13; ++i)
+            {
+                Assert.AreEqual((byte)0x00, buffer[i]);
+            }
+            Assert.AreEqual((byte)0x80, buffer[13]);
+
+            Assert.AreEqual(short.MinValue, uut.GetShort(0));
+            Assert.AreEqual(int.MinValue, uut.GetInt(2));
+            Assert.AreEqual(long.MinValue, uut.GetLong(6));
+        }
+
+        [FlatBuffersTestMethod]
         public void ByteBuffer_ReverseBytesUshort()
         {
             const ushort original = (ushort)0x1234U;

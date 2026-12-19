@@ -15,8 +15,10 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
+#include <iterator>
 #include <list>
 #include <string>
 #include <utility>
@@ -64,12 +66,15 @@ static_assert(BASE_TYPE_VECTOR64 ==
 #define EXPECT(tok) ECHECK(Expect(tok))
 
 static bool ValidateUTF8(const std::string& str) {
-  const char* s = &str[0];
-  const char* const sEnd = s + str.length();
-  while (s < sEnd) {
-    if (FromUTF8(&s) < 0) {
+  const char* cursor = str.data();
+  size_t remaining = str.size();
+  while (remaining) {
+    size_t consumed = 0;
+    if (internal::FromUTF8Bounded(&cursor, remaining, &consumed) < 0 ||
+        consumed == 0 || consumed > remaining) {
       return false;
     }
+    remaining -= consumed;
   }
   return true;
 }
@@ -127,7 +132,9 @@ template <>
 CheckedError atot<Offset<void>>(const char* s, Parser& parser,
                                 Offset<void>* val) {
   (void)parser;
-  *val = Offset<void>(atoi(s));
+  int offset = 0;
+  StringToNumber(s, &offset);
+  *val = Offset<void>(offset);
   return NoError();
 }
 
@@ -135,7 +142,9 @@ template <>
 CheckedError atot<Offset64<void>>(const char* s, Parser& parser,
                                   Offset64<void>* val) {
   (void)parser;
-  *val = Offset64<void>(atoi(s));
+  int offset = 0;
+  StringToNumber(s, &offset);
+  *val = Offset64<void>(offset);
   return NoError();
 }
 
@@ -183,7 +192,7 @@ enum {
 };
 
 static std::string TokenToString(int t) {
-  static const char * const tokens[] = {
+  static const std::vector<const char*> tokens = {
     #define FLATBUFFERS_TOKEN(NAME, VALUE, STRING) STRING,
       FLATBUFFERS_GEN_TOKENS(FLATBUFFERS_TOKEN)
     #undef FLATBUFFERS_TOKEN
@@ -197,99 +206,199 @@ static std::string TokenToString(int t) {
     s.append(1, static_cast<char>(t));
     return s;
   } else {       // Other tokens.
-    return tokens[t - 256];
+    const auto index = static_cast<size_t>(t - 256);
+    return index < tokens.size() ? tokens.at(index) : "unknown token";
   }
 }
 // clang-format on
 
 static bool IsIdentifierStart(char c) { return is_alpha(c) || (c == '_'); }
 
+template <typename CTYPE>
+static bool CompareSerializedScalarsTyped(const uint8_t* a, const uint8_t* b,
+                                          const FieldDef& key) {
+  CTYPE def = static_cast<CTYPE>(0);
+  if (!a || !b) StringToNumber(key.value.constant.c_str(), &def);
+  const auto av = a ? ReadScalar<CTYPE>(a) : def;
+  const auto bv = b ? ReadScalar<CTYPE>(b) : def;
+  return av < bv;
+}
+
 static bool CompareSerializedScalars(const uint8_t* a, const uint8_t* b,
                                      const FieldDef& key) {
   switch (key.value.type.base_type) {
-#define FLATBUFFERS_TD(ENUM, IDLTYPE, CTYPE, ...)       \
-  case BASE_TYPE_##ENUM: {                              \
-    CTYPE def = static_cast<CTYPE>(0);                  \
-    if (!a || !b) {                                     \
-      StringToNumber(key.value.constant.c_str(), &def); \
-    }                                                   \
-    const auto av = a ? ReadScalar<CTYPE>(a) : def;     \
-    const auto bv = b ? ReadScalar<CTYPE>(b) : def;     \
-    return av < bv;                                     \
-  }
+#define FLATBUFFERS_TD(ENUM, IDLTYPE, CTYPE, ...) \
+  case BASE_TYPE_##ENUM:                          \
+    return CompareSerializedScalarsTyped<CTYPE>(a, b, key);
     FLATBUFFERS_GEN_TYPES_SCALAR(FLATBUFFERS_TD)
 #undef FLATBUFFERS_TD
-    default: {
+    default:
       FLATBUFFERS_ASSERT(false && "scalar type expected");
       return false;
-    }
   }
 }
 
-static bool CompareTablesByScalarKey(const Offset<Table>* _a,
-                                     const Offset<Table>* _b,
-                                     const FieldDef& key) {
-  const voffset_t offset = key.value.offset;
-  // Indirect offset pointer to table pointer.
-  auto a = reinterpret_cast<const uint8_t*>(_a) + ReadScalar<uoffset_t>(_a);
-  auto b = reinterpret_cast<const uint8_t*>(_b) + ReadScalar<uoffset_t>(_b);
-  // Fetch field address from table.
-  a = reinterpret_cast<const Table*>(a)->GetAddressOf(offset);
-  b = reinterpret_cast<const Table*>(b)->GetAddressOf(offset);
-  return CompareSerializedScalars(a, b, key);
-}
-
-static bool CompareTablesByStringKey(const Offset<Table>* _a,
-                                     const Offset<Table>* _b,
-                                     const FieldDef& key) {
-  const voffset_t offset = key.value.offset;
-  // Indirect offset pointer to table pointer.
-  auto a = reinterpret_cast<const uint8_t*>(_a) + ReadScalar<uoffset_t>(_a);
-  auto b = reinterpret_cast<const uint8_t*>(_b) + ReadScalar<uoffset_t>(_b);
-  // Fetch field address from table.
-  a = reinterpret_cast<const Table*>(a)->GetAddressOf(offset);
-  b = reinterpret_cast<const Table*>(b)->GetAddressOf(offset);
-  if (a && b) {
-    // Indirect offset pointer to string pointer.
-    a += ReadScalar<uoffset_t>(a);
-    b += ReadScalar<uoffset_t>(b);
-    return *reinterpret_cast<const String*>(a) <
-           *reinterpret_cast<const String*>(b);
-  } else {
-    return a ? true : false;
-  }
-}
-
-static void SwapSerializedTables(Offset<Table>* a, Offset<Table>* b) {
-  // These are serialized offsets, so are relative where they are
-  // stored in memory, so compute the distance between these pointers:
-  ptrdiff_t diff = (b - a) * sizeof(Offset<Table>);
-  FLATBUFFERS_ASSERT(diff >= 0);  // Guaranteed by SimpleQsort.
-  auto udiff = static_cast<uoffset_t>(diff);
-  a->o = EndianScalar(ReadScalar<uoffset_t>(a) - udiff);
-  b->o = EndianScalar(ReadScalar<uoffset_t>(b) + udiff);
-  std::swap(*a, *b);
+// The sort indexes are size_t, but values->size() is uoffset_t. The sort
+// range is initialized from that vector size and remains within it.
+static const Table* GetSortedTable(const Vector<Offset<Table>>* values,
+                                   size_t index) {
+  FLATBUFFERS_ASSERT(index < values->size());
+  return values->Get(static_cast<uoffset_t>(index));
 }
 
 // See below for why we need our own sort :(
-template <typename T, typename F, typename S>
-static void SimpleQsort(T* begin, T* end, size_t width, F comparator,
-                        S swapper) {
-  if (end - begin <= static_cast<ptrdiff_t>(width)) return;
-  auto l = begin + width;
-  auto r = end;
-  while (l < r) {
-    if (comparator(begin, l)) {
-      r -= width;
-      swapper(l, r);
+template <typename CTYPE>
+class ScalarTableKeySortComparator {
+ public:
+  ScalarTableKeySortComparator(const Vector<Offset<Table>>* values,
+                               const FieldDef* key)
+      : values_(values), key_(key), pivot_index_(0), pivot_scalar_(nullptr) {}
+
+  // The pivot remains in place until its partition is complete.
+  void SetPivot(size_t index) {
+    pivot_index_ = index;
+    const auto* table = GetSortedTable(values_, index);
+    pivot_scalar_ = table->GetAddressOf(key_->value.offset);
+  }
+
+  bool operator()(size_t a, size_t b) const {
+    FLATBUFFERS_ASSERT(a == pivot_index_);
+    (void)a;
+    const auto* table = GetSortedTable(values_, b);
+    return CompareSerializedScalarsTyped<CTYPE>(
+        pivot_scalar_, table->GetAddressOf(key_->value.offset), *key_);
+  }
+
+ private:
+  const Vector<Offset<Table>>* values_;
+  const FieldDef* key_;
+  size_t pivot_index_;
+  const uint8_t* pivot_scalar_;
+};
+
+class StringTableKeySortComparator {
+ public:
+  StringTableKeySortComparator(const Vector<Offset<Table>>* values,
+                               const FieldDef* key)
+      : values_(values), key_(key), pivot_index_(0), pivot_string_(nullptr) {}
+
+  void SetPivot(size_t index) {
+    pivot_index_ = index;
+    const auto* table = GetSortedTable(values_, index);
+    pivot_string_ = table->GetPointer<const String*>(key_->value.offset);
+  }
+
+  bool operator()(size_t a, size_t b) const {
+    FLATBUFFERS_ASSERT(a == pivot_index_);
+    (void)a;  // The partition invariant is only checked in assertion builds.
+    const auto* table = GetSortedTable(values_, b);
+    const auto string = table->GetPointer<const String*>(key_->value.offset);
+    if (pivot_string_ && string) return *pivot_string_ < *string;
+    return pivot_string_ != nullptr;
+  }
+
+ private:
+  const Vector<Offset<Table>>* values_;
+  const FieldDef* key_;
+  size_t pivot_index_;
+  const String* pivot_string_;
+};
+
+struct SetScalarTableKeySortPivot {
+  template <typename CTYPE>
+  void operator()(ScalarTableKeySortComparator<CTYPE>& comparator,
+                  size_t index) const {
+    comparator.SetPivot(index);
+  }
+};
+
+struct SetStringTableKeySortPivot {
+  void operator()(StringTableKeySortComparator& comparator,
+                  size_t index) const {
+    comparator.SetPivot(index);
+  }
+};
+
+template <typename T>
+static void SwapSerializedTableOffsets(Vector<Offset<T>>* values, size_t a,
+                                       size_t b) {
+  FLATBUFFERS_ASSERT(a <= b);
+  FLATBUFFERS_ASSERT(b < values->size());
+  const size_t entry_delta = b - a;
+  const size_t max_diff =
+      static_cast<size_t>((std::numeric_limits<ptrdiff_t>::max)()) /
+      sizeof(Offset<T>);
+  FLATBUFFERS_ASSERT(entry_delta <= max_diff);
+  if (a > b || b >= values->size() || entry_delta > max_diff) return;
+
+  const ptrdiff_t index_a = static_cast<ptrdiff_t>(a);
+  const ptrdiff_t index_b = static_cast<ptrdiff_t>(b);
+  auto* const element_a = std::next(values->data(), index_a);
+  auto* const element_b = std::next(values->data(), index_b);
+  const uoffset_t diff =
+      static_cast<uoffset_t>(entry_delta * sizeof(Offset<T>));
+  const uoffset_t offset_a = ReadScalar<uoffset_t>(element_a);
+  const uoffset_t offset_b = ReadScalar<uoffset_t>(element_b);
+  FLATBUFFERS_ASSERT(offset_a >= diff);
+  FLATBUFFERS_ASSERT(offset_b <=
+                     (std::numeric_limits<uoffset_t>::max)() - diff);
+  element_a->o = EndianScalar(offset_b + diff);
+  element_b->o = EndianScalar(offset_a - diff);
+}
+
+struct NoopSortPivot {
+  template <typename F>
+  void operator()(F&, size_t) const {}
+};
+
+template <typename F, typename S, typename P>
+static void SimpleQsortImpl(size_t begin, size_t end, size_t width,
+                            F& comparator, S& swapper, P& prepare_pivot) {
+  FLATBUFFERS_ASSERT(begin <= end);
+  FLATBUFFERS_ASSERT(width > 0);
+  if (end - begin <= width) return;
+  prepare_pivot(comparator, begin);
+  auto left = begin + width;
+  auto right = end;
+  while (left < right) {
+    if (comparator(begin, left)) {
+      right -= width;
+      swapper(left, right);
     } else {
-      l += width;
+      FLATBUFFERS_ASSERT(width <= end - left);
+      left += width;
     }
   }
-  l -= width;
-  swapper(begin, l);
-  SimpleQsort(begin, l, width, comparator, swapper);
-  SimpleQsort(r, end, width, comparator, swapper);
+  left -= width;
+  swapper(begin, left);
+  SimpleQsortImpl(begin, left, width, comparator, swapper, prepare_pivot);
+  SimpleQsortImpl(right, end, width, comparator, swapper, prepare_pivot);
+}
+
+template <typename F, typename S>
+static void SimpleQsort(size_t begin, size_t end, size_t width, F comparator,
+                        S swapper) {
+  NoopSortPivot prepare_pivot;
+  SimpleQsortImpl(begin, end, width, comparator, swapper, prepare_pivot);
+}
+
+template <typename F, typename S, typename P>
+static void SimpleQsort(size_t begin, size_t end, size_t width, F comparator,
+                        S swapper, P prepare_pivot) {
+  SimpleQsortImpl(begin, end, width, comparator, swapper, prepare_pivot);
+}
+
+template <typename CTYPE>
+static void SortTableOffsetsByScalarKey(Vector<Offset<Table>>* values,
+                                        const FieldDef* key) {
+  ScalarTableKeySortComparator<CTYPE> comparator(values, key);
+  SetScalarTableKeySortPivot prepare_pivot;
+  SimpleQsort(
+      0, values->size(), 1, comparator,
+      [values](size_t a, size_t b) {
+        SwapSerializedTableOffsets(values, a, b);
+      },
+      prepare_pivot);
 }
 
 template <typename T>
@@ -468,43 +577,129 @@ std::string Parser::TokenToStringId(int t) const {
   return t == kTokenIdentifier ? attribute_ : TokenToString(t);
 }
 
+namespace {
+
+// A cursor over a valid NUL-terminated source. The sentinel is part of the
+// input contract: lookahead stops at it, and advancement never moves beyond it.
+class BoundedCStringCursor {
+ public:
+  explicit BoundedCStringCursor(const char*& current) : current_(current) {}
+
+  char Peek(size_t lookahead = 0) const {
+    const char* position = current_;
+    while (lookahead && *position) {
+      position = std::next(position);
+      --lookahead;
+    }
+    return *position;
+  }
+
+  char Take() {
+    const char value = *current_;
+    current_ = std::next(current_, static_cast<int>(value != '\0'));
+    return value;
+  }
+
+  struct StringRun {
+    const char* data;
+    size_t size;
+  };
+
+  StringRun TakeStringRun(char quote, bool* trivial_ascii,
+                          bool* needs_utf8_validation) {
+    const char* start = current_;
+    size_t length = 0;
+    while (*current_ && *current_ != quote && *current_ != '\\' &&
+           !(*current_ < ' ' && static_cast<signed char>(*current_) >= 0)) {
+      *trivial_ascii &= check_ascii_range(*current_, ' ', '~');
+      if (static_cast<signed char>(*current_) < 0)
+        *needs_utf8_validation = true;
+      current_ = std::next(current_);
+      ++length;
+    }
+    return StringRun{start, length};
+  }
+
+  StringRun TakeDigitRun() {
+    const char* start = current_;
+    size_t length = 0;
+    while (is_digit(*current_)) {
+      current_ = std::next(current_);
+      ++length;
+    }
+    return StringRun{start, length};
+  }
+
+  bool StartsWith(const char* text, size_t length) const {
+    for (size_t i = 0; i < length; ++i) {
+      if (Peek(i) != *std::next(text, static_cast<std::ptrdiff_t>(i)))
+        return false;
+    }
+    return true;
+  }
+
+  void Advance(size_t count = 1) {
+    while (count && *current_) {
+      current_ = std::next(current_);
+      --count;
+    }
+  }
+
+  void AdvanceNonNull() {
+    FLATBUFFERS_ASSERT(*current_ != '\0');
+    current_ = std::next(current_);
+  }
+
+ private:
+  const char*& current_;
+};
+
+}  // namespace
+
 // Parses exactly nibbles worth of hex digits into a number, or error.
 CheckedError Parser::ParseHexNum(int nibbles, uint64_t* val) {
   FLATBUFFERS_ASSERT(nibbles > 0);
-  for (int i = 0; i < nibbles; i++)
-    if (!is_xdigit(cursor_[i]))
+  FLATBUFFERS_ASSERT(nibbles <= 4);
+  std::array<char, 5> digits;
+  BoundedCStringCursor input(cursor_);
+  for (int i = 0; i < nibbles; i++) {
+    const char digit = input.Take();
+    if (!digit || !is_xdigit(digit))
       return Error("escape code must be followed by " + NumToString(nibbles) +
                    " hex digits");
-  std::string target(cursor_, cursor_ + nibbles);
-  *val = StringToUInt(target.c_str(), 16);
-  cursor_ += nibbles;
+    digits[static_cast<size_t>(i)] = digit;
+  }
+  digits[static_cast<size_t>(nibbles)] = 0;
+  *val = StringToUInt(digits.data(), 16);
   return NoError();
 }
 
 CheckedError Parser::SkipByteOrderMark() {
-  if (static_cast<unsigned char>(*cursor_) != 0xef) return NoError();
-  cursor_++;
-  if (static_cast<unsigned char>(*cursor_) != 0xbb)
+  BoundedCStringCursor input(cursor_);
+  if (static_cast<unsigned char>(input.Peek()) != 0xef) return NoError();
+  input.Advance();
+  if (static_cast<unsigned char>(input.Peek()) != 0xbb)
     return Error("invalid utf-8 byte order mark");
-  cursor_++;
-  if (static_cast<unsigned char>(*cursor_) != 0xbf)
+  input.Advance();
+  if (static_cast<unsigned char>(input.Peek()) != 0xbf)
     return Error("invalid utf-8 byte order mark");
-  cursor_++;
+  input.Advance();
   return NoError();
 }
 
 CheckedError Parser::Next() {
+  BoundedCStringCursor input(cursor_);
   doc_comment_.clear();
   prev_cursor_ = cursor_;
   bool seen_newline = cursor_ == source_;
   attribute_.clear();
   attr_is_trivial_ascii_string_ = true;
   for (;;) {
-    char c = *cursor_++;
+    char c = input.Take();
     token_ = c;
     switch (c) {
       case '\0':
-        cursor_--;
+
         token_ = kTokenEof;
         return NoError();
       case ' ':
@@ -531,63 +726,68 @@ CheckedError Parser::Next() {
       case '\"':
       case '\'': {
         int unicode_high_surrogate = -1;
+        bool needs_utf8_validation = false;
 
-        while (*cursor_ != c) {
-          if (*cursor_ < ' ' && static_cast<signed char>(*cursor_) >= 0)
+        while (true) {
+          const char next = input.Peek();
+          if (next == c) break;
+          if (next == 0) return Error("illegal character in string constant");
+          if (next < ' ' && static_cast<signed char>(next) >= 0)
             return Error("illegal character in string constant");
-          if (*cursor_ == '\\') {
+          if (next == '\\') {
             attr_is_trivial_ascii_string_ = false;  // has escape sequence
-            cursor_++;
-            if (unicode_high_surrogate != -1 && *cursor_ != 'u') {
+            input.Advance();
+            if (unicode_high_surrogate != -1 && input.Peek() != 'u') {
               return Error(
                   "illegal Unicode sequence (unpaired high surrogate)");
             }
-            switch (*cursor_) {
+            switch (input.Peek()) {
               case 'n':
                 attribute_ += '\n';
-                cursor_++;
+                input.Advance();
                 break;
               case 't':
                 attribute_ += '\t';
-                cursor_++;
+                input.Advance();
                 break;
               case 'r':
                 attribute_ += '\r';
-                cursor_++;
+                input.Advance();
                 break;
               case 'b':
                 attribute_ += '\b';
-                cursor_++;
+                input.Advance();
                 break;
               case 'f':
                 attribute_ += '\f';
-                cursor_++;
+                input.Advance();
                 break;
               case '\"':
                 attribute_ += '\"';
-                cursor_++;
+                input.Advance();
                 break;
               case '\'':
                 attribute_ += '\'';
-                cursor_++;
+                input.Advance();
                 break;
               case '\\':
                 attribute_ += '\\';
-                cursor_++;
+                input.Advance();
                 break;
               case '/':
                 attribute_ += '/';
-                cursor_++;
+                input.Advance();
                 break;
               case 'x': {  // Not in the JSON standard
-                cursor_++;
+                input.Advance();
                 uint64_t val;
                 ECHECK(ParseHexNum(2, &val));
+                needs_utf8_validation |= val > 0x7F;
                 attribute_ += static_cast<char>(val);
                 break;
               }
               case 'u': {
-                cursor_++;
+                input.Advance();
                 uint64_t val;
                 ECHECK(ParseHexNum(4, &val));
                 if (val >= 0xD800 && val <= 0xDBFF) {
@@ -625,18 +825,16 @@ CheckedError Parser::Next() {
               return Error(
                   "illegal Unicode sequence (unpaired high surrogate)");
             }
-            // reset if non-printable
-            attr_is_trivial_ascii_string_ &=
-                check_ascii_range(*cursor_, ' ', '~');
-
-            attribute_ += *cursor_++;
+            const auto run = input.TakeStringRun(
+                c, &attr_is_trivial_ascii_string_, &needs_utf8_validation);
+            attribute_.append(run.data, run.size);
           }
         }
         if (unicode_high_surrogate != -1) {
           return Error("illegal Unicode sequence (unpaired high surrogate)");
         }
-        cursor_++;
-        if (!attr_is_trivial_ascii_string_ && !opts.allow_non_utf8 &&
+        input.Advance();
+        if (needs_utf8_validation && !opts.allow_non_utf8 &&
             !ValidateUTF8(attribute_)) {
           return Error("illegal UTF-8 sequence");
         }
@@ -644,34 +842,40 @@ CheckedError Parser::Next() {
         return NoError();
       }
       case '/':
-        if (*cursor_ == '/') {
-          const char* start = ++cursor_;
-          while (*cursor_ && *cursor_ != '\n' && *cursor_ != '\r') cursor_++;
-          if (*start == '/') {  // documentation comment
+        if (input.Peek() == '/') {
+          input.Advance();
+          const bool is_documentation_comment = input.Peek() == '/';
+          std::string comment;
+          if (is_documentation_comment) input.Take();
+          while (input.Peek() && input.Peek() != '\n' && input.Peek() != '\r') {
+            const char comment_char = input.Take();
+            if (is_documentation_comment) comment.push_back(comment_char);
+          }
+          if (is_documentation_comment) {  // documentation comment
             if (!seen_newline)
               return Error(
                   "a documentation comment should be on a line on its own");
-            doc_comment_.push_back(std::string(start + 1, cursor_));
+            doc_comment_.push_back(std::move(comment));
           }
           break;
-        } else if (*cursor_ == '*') {
-          cursor_++;
+        } else if (input.Peek() == '*') {
+          input.Advance();
           // TODO: make nested.
-          while (*cursor_ != '*' || cursor_[1] != '/') {
-            if (*cursor_ == '\n') MarkNewLine();
-            if (!*cursor_) return Error("end of file in comment");
-            cursor_++;
+          while (input.Peek() != '*' || input.Peek(1) != '/') {
+            if (input.Peek() == '\n') MarkNewLine();
+            if (!input.Peek()) return Error("end of file in comment");
+            input.Advance();
           }
-          cursor_ += 2;
+          input.Advance(2);
           break;
         }
         FLATBUFFERS_FALLTHROUGH();  // else fall thru
       default:
         if (IsIdentifierStart(c)) {
           // Collect all chars of an identifier:
-          const char* start = cursor_ - 1;
-          while (IsIdentifierStart(*cursor_) || is_digit(*cursor_)) cursor_++;
-          attribute_.append(start, cursor_);
+          attribute_ += c;
+          while (IsIdentifierStart(input.Peek()) || is_digit(input.Peek()))
+            attribute_ += input.Take();
           token_ = kTokenIdentifier;
           return NoError();
         }
@@ -679,15 +883,16 @@ CheckedError Parser::Next() {
         const auto has_sign = (c == '+') || (c == '-');
         if (has_sign) {
           // Check for +/-inf which is considered a float constant.
-          if (strncmp(cursor_, "inf", 3) == 0 &&
-              !(IsIdentifierStart(cursor_[3]) || is_digit(cursor_[3]))) {
-            attribute_.assign(cursor_ - 1, cursor_ + 3);
+          if (input.StartsWith("inf", 3) &&
+              !(IsIdentifierStart(input.Peek(3)) || is_digit(input.Peek(3)))) {
+            attribute_ = c;
+            attribute_ += "inf";
             token_ = kTokenFloatConstant;
-            cursor_ += 3;
+            input.Advance(3);
             return NoError();
           }
 
-          if (IsIdentifierStart(*cursor_)) {
+          if (IsIdentifierStart(input.Peek())) {
             // '-'/'+' and following identifier - it could be a predefined
             // constant. Return the sign in token_, see ParseSingleValue.
             return NoError();
@@ -696,51 +901,73 @@ CheckedError Parser::Next() {
 
         auto dot_lvl =
             (c == '.') ? 0 : 1;  // dot_lvl==0 <=> exactly one '.' seen
-        if (!dot_lvl && !is_digit(*cursor_)) return NoError();  // enum?
+        if (!dot_lvl && !is_digit(input.Peek())) return NoError();  // enum?
         // Parser accepts hexadecimal-floating-literal (see C++ 5.13.4).
         if (is_digit(c) || has_sign || !dot_lvl) {
-          const auto start = cursor_ - 1;
-          auto start_digits = !is_digit(c) ? cursor_ : cursor_ - 1;
-          if (!is_digit(c) && is_digit(*cursor_)) {
-            start_digits = cursor_;  // see digit in cursor_ position
-            c = *cursor_++;
+          attribute_.push_back(c);
+          auto start_digits = !is_digit(c) ? attribute_.size() : size_t(0);
+          if (is_digit(c)) {
+            const auto digits = input.TakeDigitRun();
+            attribute_.append(digits.data, digits.size);
+            const char suffix = input.Peek();
+            if (suffix != '.' && !is_alpha_char(suffix, 'E') &&
+                !(c == '0' && digits.size == 0 && is_alpha_char(suffix, 'X'))) {
+              token_ = kTokenIntegerConstant;
+              return NoError();
+            }
           }
-          // hex-float can't begind with '.'
-          auto use_hex = dot_lvl && (c == '0') && is_alpha_char(*cursor_, 'X');
-          if (use_hex) start_digits = ++cursor_;  // '0x' is the prefix, skip it
-          // Read an integer number or mantisa of float-point number.
+          char next = input.Peek();
+          const auto take_number_char = [&]() {
+            const char value = next;
+            FLATBUFFERS_ASSERT(value != '\0');
+            input.AdvanceNonNull();
+            attribute_.push_back(value);
+            next = input.Peek();
+            return value;
+          };
+          if (!is_digit(c) && is_digit(next)) {
+            start_digits = attribute_.size();
+            c = take_number_char();
+          }
+          // Hex-float can't begin with '.'.
+          const auto use_hex =
+              dot_lvl && (c == '0') && is_alpha_char(next, 'X');
+          if (use_hex) {
+            start_digits = attribute_.size();  // Skip the '0x' prefix.
+            take_number_char();
+          }
+          // Read an integer number or mantissa of a floating-point number.
           do {
             if (use_hex) {
-              while (is_xdigit(*cursor_)) cursor_++;
+              while (is_xdigit(next)) take_number_char();
             } else {
-              while (is_digit(*cursor_)) cursor_++;
+              while (is_digit(next)) take_number_char();
             }
-          } while ((*cursor_ == '.') && (++cursor_) && (--dot_lvl >= 0));
-          // Exponent of float-point number.
-          if ((dot_lvl >= 0) && (cursor_ > start_digits)) {
-            // The exponent suffix of hexadecimal float number is mandatory.
-            if (use_hex && !dot_lvl) start_digits = cursor_;
-            if ((use_hex && is_alpha_char(*cursor_, 'P')) ||
-                is_alpha_char(*cursor_, 'E')) {
-              dot_lvl = 0;  // Emulate dot to signal about float-point number.
-              cursor_++;
-              if (*cursor_ == '+' || *cursor_ == '-') cursor_++;
-              start_digits = cursor_;  // the exponent-part has to have digits
-              // Exponent is decimal integer number
-              while (is_digit(*cursor_)) cursor_++;
-              if (*cursor_ == '.') {
-                cursor_++;  // If see a dot treat it as part of invalid number.
-                dot_lvl = -1;  // Fall thru to Error().
+          } while (next == '.' && (take_number_char(), --dot_lvl >= 0));
+          // Exponent of floating-point number.
+          if ((dot_lvl >= 0) && (attribute_.size() > start_digits)) {
+            // The exponent suffix of a hexadecimal float number is mandatory.
+            if (use_hex && !dot_lvl) start_digits = attribute_.size();
+            if ((use_hex && is_alpha_char(next, 'P')) ||
+                is_alpha_char(next, 'E')) {
+              dot_lvl = 0;  // Emulate a dot to signal a floating-point number.
+              take_number_char();
+              if (next == '+' || next == '-') take_number_char();
+              start_digits = attribute_.size();  // Exponent requires digits.
+              // Exponent is a decimal integer.
+              while (is_digit(next)) take_number_char();
+              if (next == '.') {
+                take_number_char();  // A dot here makes the number invalid.
+                dot_lvl = -1;        // Fall through to Error().
               }
             }
           }
           // Finalize.
-          if ((dot_lvl >= 0) && (cursor_ > start_digits)) {
-            attribute_.append(start, cursor_);
+          if ((dot_lvl >= 0) && (attribute_.size() > start_digits)) {
             token_ = dot_lvl ? kTokenIntegerConstant : kTokenFloatConstant;
             return NoError();
           } else {
-            return Error("invalid number: " + std::string(start, cursor_));
+            return Error("invalid number: " + attribute_);
           }
         }
         std::string ch;
@@ -1029,12 +1256,13 @@ CheckedError Parser::ParseField(StructDef& struct_def) {
   if (IsFloat(type.base_type)) {
     auto& text = field->value.constant;
     FLATBUFFERS_ASSERT(false == text.empty());
-    auto s = text.c_str();
-    while (*s == ' ') s++;
-    if (*s == '-' || *s == '+') s++;
+    size_t first = text.find_first_not_of(' ');
+    if (first == std::string::npos) first = text.size();
+    if (first < text.size() && (text[first] == '-' || text[first] == '+'))
+      ++first;
     // 1) A float constants (nan, inf, pi, etc) is a kind of identifier.
     // 2) A float number needn't ".0" at the end if it has exponent.
-    if ((false == IsIdentifierStart(*s)) &&
+    if ((first == text.size() || !IsIdentifierStart(text[first])) &&
         (std::string::npos == field->value.constant.find_first_of(".eEpP"))) {
       field->value.constant += ".0";
     }
@@ -1378,9 +1606,18 @@ CheckedError Parser::ParseAnyValue(Value& val, FieldDef* field,
               // Vector of union type field.
               uoffset_t offset;
               ECHECK(atot(elem->first.constant.c_str(), *this, &offset));
-              vector_of_union_types = reinterpret_cast<Vector<uint8_t>*>(
-                  builder_.GetCurrentBufferPointer() + builder_.GetSize() -
-                  offset);
+              const size_t buffer_size = builder_.GetSize();
+              if (offset < sizeof(uoffset_t) || offset > buffer_size)
+                return Error("invalid union type vector offset");
+              flatbuffers::span<uint8_t> buffer(
+                  builder_.GetCurrentBufferPointer(), buffer_size);
+              const size_t vector_position = buffer_size - offset;
+              const uoffset_t vector_size =
+                  ReadScalar<uoffset_t>(&buffer[vector_position]);
+              if (vector_size > offset - sizeof(uoffset_t))
+                return Error("invalid union type vector size");
+              vector_of_union_types =
+                  reinterpret_cast<Vector<uint8_t>*>(&buffer[vector_position]);
               break;
             }
           } else {
@@ -1842,38 +2079,46 @@ CheckedError Parser::ParseVector(const Type& vector_type, uoffset_t* ovalue,
       const size_t struct_size = type.struct_def->bytesize;
       auto v =
           reinterpret_cast<VectorOfAny*>(builder_.GetCurrentBufferPointer());
-      SimpleQsort<uint8_t>(
-          v->Data(), v->Data() + v->size() * type.struct_def->bytesize,
-          type.struct_def->bytesize,
-          [offset, key](const uint8_t* a, const uint8_t* b) -> bool {
-            return CompareSerializedScalars(a + offset, b + offset, *key);
+      const size_t struct_count = v->size();
+      if (!struct_size || struct_count > builder_.GetSize() / struct_size)
+        return Error("invalid struct vector size while sorting");
+      if (offset > struct_size ||
+          SizeOf(key->value.type.base_type) > struct_size - offset)
+        return Error("invalid key field offset while sorting");
+      const size_t data_size = struct_count * struct_size;
+      flatbuffers::span<uint8_t> struct_data(v->Data(), data_size);
+      SimpleQsort(
+          0, struct_data.size(), struct_size,
+          [offset, key, &struct_data](size_t a, size_t b) -> bool {
+            return CompareSerializedScalars(&struct_data[a + offset],
+                                            &struct_data[b + offset], *key);
           },
-          [struct_size](uint8_t* a, uint8_t* b) {
-            // FIXME: faster?
+          [struct_size, &struct_data](size_t a, size_t b) {
             for (size_t i = 0; i < struct_size; i++) {
-              std::swap(a[i], b[i]);
+              std::swap(struct_data[a + i], struct_data[b + i]);
             }
           });
     } else {
       auto v = reinterpret_cast<Vector<Offset<Table>>*>(
           builder_.GetCurrentBufferPointer());
-      // Here also can't use std::sort. We do have an iterator type for it,
-      // but it is non-standard as it will dereference the offsets, and thus
-      // can't be used to swap elements.
       if (key->value.type.base_type == BASE_TYPE_STRING) {
-        SimpleQsort<Offset<Table>>(
-            v->data(), v->data() + v->size(), 1,
-            [key](const Offset<Table>* _a, const Offset<Table>* _b) -> bool {
-              return CompareTablesByStringKey(_a, _b, *key);
-            },
-            SwapSerializedTables);
+        StringTableKeySortComparator comparator(v, key);
+        SetStringTableKeySortPivot prepare_pivot;
+        SimpleQsort(
+            0, v->size(), 1, comparator,
+            [v](size_t a, size_t b) { SwapSerializedTableOffsets(v, a, b); },
+            prepare_pivot);
       } else {
-        SimpleQsort<Offset<Table>>(
-            v->data(), v->data() + v->size(), 1,
-            [key](const Offset<Table>* _a, const Offset<Table>* _b) -> bool {
-              return CompareTablesByScalarKey(_a, _b, *key);
-            },
-            SwapSerializedTables);
+        switch (key->value.type.base_type) {
+#define FLATBUFFERS_TD(ENUM, IDLTYPE, CTYPE, ...) \
+  case BASE_TYPE_##ENUM:                          \
+    SortTableOffsetsByScalarKey<CTYPE>(v, key);   \
+    break;
+          FLATBUFFERS_GEN_TYPES_SCALAR(FLATBUFFERS_TD)
+#undef FLATBUFFERS_TD
+          default:
+            return Error("invalid scalar key type while sorting");
+        }
       }
     }
   }
@@ -1941,7 +2186,14 @@ CheckedError Parser::ParseNestedFlatbuffer(Value& val, FieldDef* field,
   } else {
     auto cursor_at_value_begin = cursor_;
     ECHECK(SkipAnyJsonValue());
-    std::string substring(cursor_at_value_begin - 1, cursor_ - 1);
+    const auto substring_begin = std::prev(cursor_at_value_begin);
+    const auto substring_end = std::prev(cursor_);
+    const auto substring_distance =
+        std::distance(substring_begin, substring_end);
+    if (substring_distance < 0)
+      return Error("invalid nested JSON source range");
+    const auto substring_size = static_cast<size_t>(substring_distance);
+    std::string substring(substring_begin, substring_size);
 
     // Create and initialize new parser
     Parser nested_parser;
@@ -2729,7 +2981,7 @@ CheckedError Parser::StartStruct(const std::string& name, StructDef** dest) {
 CheckedError Parser::CheckClash(std::vector<FieldDef*>& fields,
                                 StructDef* struct_def, const char* suffix,
                                 BaseType basetype) {
-  auto len = strlen(suffix);
+  const auto len = std::char_traits<char>::length(suffix);
   for (auto it = fields.begin(); it != fields.end(); ++it) {
     auto& fname = (*it)->name;
     if (fname.length() > len &&
@@ -3283,12 +3535,12 @@ CheckedError Parser::ParseProtoFields(StructDef* struct_def, bool isextend,
           ECHECK(ParseProtoCurliesOrIdent());
           if (key == "default") {
             // Temp: skip non-numeric and non-boolean defaults (enums).
-            auto numeric = strpbrk(val.c_str(), "0123456789-+.");
+            const auto numeric = val.find_first_of("0123456789-+.");
             if (IsFloat(type.base_type) &&
                 (val == "inf" || val == "+inf" || val == "-inf")) {
               // Prefer to be explicit with +inf.
               field->value.constant = val == "inf" ? "+inf" : val;
-            } else if (IsScalar(type.base_type) && numeric == val.c_str()) {
+            } else if (IsScalar(type.base_type) && numeric == 0) {
               field->value.constant = val;
             } else if (val == "true") {
               field->value.constant = val;
@@ -3437,10 +3689,11 @@ CheckedError Parser::ParseTypeFromProtoType(Type* type) {
                                  {"string", BASE_TYPE_STRING, BASE_TYPE_NONE},
                                  {"bytes", BASE_TYPE_VECTOR, BASE_TYPE_UCHAR},
                                  {nullptr, BASE_TYPE_NONE, BASE_TYPE_NONE}};
-  for (auto tl = lookup; tl->proto_type; tl++) {
-    if (attribute_ == tl->proto_type) {
-      type->base_type = tl->fb_type;
-      type->element = tl->element;
+  for (const auto& tl : lookup) {
+    if (!tl.proto_type) break;
+    if (attribute_ == tl.proto_type) {
+      type->base_type = tl.fb_type;
+      type->element = tl.element;
       NEXT();
       return NoError();
     }
@@ -3861,7 +4114,8 @@ CheckedError Parser::DoParse(const char* source, const char** include_paths,
       }
       if (filepath.empty() || !FileExists(filepath.c_str())) {
         // Look for the file in include_paths.
-        for (auto paths = include_paths; paths && *paths; paths++) {
+        for (auto paths = include_paths; paths && *paths;
+             paths = std::next(paths)) {
           filepath = flatbuffers::ConCatPathFileName(*paths, name);
           if (FileExists(filepath.c_str())) break;
         }
@@ -4167,7 +4421,7 @@ bool StructDef::Deserialize(Parser& parser, const reflection::Object* object) {
   for (uoffset_t i = 0; i < of.size(); i++) {
   uint16_t field_id = of.Get(i)->id();
   if (field_id >= of.size()) {
-    parser.error_ = "Field ID " + std::to_string(field_id) + 
+    parser.error_ = "Field ID " + std::to_string(field_id) +
                     " exceeds field count " + std::to_string(of.size());
     return false;
   }
@@ -4455,9 +4709,10 @@ bool Definition::DeserializeAttributes(
 bool Parser::Deserialize(const uint8_t* buf, const size_t size) {
   flatbuffers::Verifier verifier(reinterpret_cast<const uint8_t*>(buf), size);
   bool size_prefixed = false;
-  if (!reflection::SchemaBufferHasIdentifier(buf)) {
-    if (!flatbuffers::BufferHasIdentifier(buf, reflection::SchemaIdentifier(),
-                                          true))
+  if (!flatbuffers::BufferHasIdentifier(buf, size,
+                                        reflection::SchemaIdentifier())) {
+    if (!flatbuffers::BufferHasIdentifier(buf, size,
+                                          reflection::SchemaIdentifier(), true))
       return false;
     else
       size_prefixed = true;

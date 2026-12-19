@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
+#include <string>
 #include <type_traits>
 
 #include "flatbuffers/allocator.h"
@@ -446,35 +447,67 @@ class FlatBufferBuilderImpl {
     const uoffset_t table_object_size = vtable_offset_loc - start;
     // Vtable use 16bit offsets.
     FLATBUFFERS_ASSERT(table_object_size < 0x10000);
-    WriteScalar<voffset_t>(buf_.data() + sizeof(voffset_t),
+    const span<uint8_t> vtable(buf_.data(), buf_.size());
+    WriteScalar<voffset_t>(&vtable[sizeof(voffset_t)],
                            static_cast<voffset_t>(table_object_size));
-    WriteScalar<voffset_t>(buf_.data(), max_voffset_);
-    // Write the offsets into the table
-    for (auto it = buf_.scratch_end() - num_field_loc * sizeof(FieldLoc);
-         it < buf_.scratch_end(); it += sizeof(FieldLoc)) {
-      auto field_location = reinterpret_cast<FieldLoc*>(it);
+    WriteScalar<voffset_t>(&vtable[0], max_voffset_);
+    // Write the offsets into the table.
+    const span<const uint8_t> scratch(buf_.scratch_data(), buf_.scratch_size());
+    FLATBUFFERS_ASSERT(num_field_loc <= scratch.size() / sizeof(FieldLoc));
+    const size_t field_locations_size = num_field_loc * sizeof(FieldLoc);
+    for (size_t field_offset = scratch.size() - field_locations_size;
+         field_offset < scratch.size(); field_offset += sizeof(FieldLoc)) {
+      const auto field_location =
+          reinterpret_cast<const FieldLoc*>(&scratch[field_offset]);
       const voffset_t pos =
           static_cast<voffset_t>(vtable_offset_loc - field_location->off);
       // If this asserts, it means you've set a field twice.
-      FLATBUFFERS_ASSERT(
-          !ReadScalar<voffset_t>(buf_.data() + field_location->id));
-      WriteScalar<voffset_t>(buf_.data() + field_location->id, pos);
+      FLATBUFFERS_ASSERT(field_location->id <=
+                         vtable.size() - sizeof(voffset_t));
+      FLATBUFFERS_ASSERT(!ReadScalar<voffset_t>(&vtable[field_location->id]));
+      WriteScalar<voffset_t>(&vtable[field_location->id], pos);
     }
     ClearOffsets();
-    auto vt1 = reinterpret_cast<voffset_t*>(buf_.data());
-    auto vt1_size = ReadScalar<voffset_t>(vt1);
+    const span<const uint8_t> data(buf_.data(), buf_.size());
+    FLATBUFFERS_ASSERT(data.size() >= sizeof(voffset_t));
+    const voffset_t vt1_size = ReadScalar<voffset_t>(&data[0]);
+    FLATBUFFERS_ASSERT(vt1_size <= data.size());
     auto vt_use = GetSizeRelative32BitRegion();
     // See if we already have generated a vtable with this exact same
     // layout before. If so, make it point to the old one, remove this one.
-    if (dedup_vtables_) {
-      for (auto it = buf_.scratch_data(); it < buf_.scratch_end();
-           it += sizeof(uoffset_t)) {
-        auto vt_offset_ptr = reinterpret_cast<uoffset_t*>(it);
-        auto vt2 = reinterpret_cast<voffset_t*>(
-            buf_.data_at(*vt_offset_ptr + length_of_64_bit_region_));
-        auto vt2_size = ReadScalar<voffset_t>(vt2);
-        if (vt1_size != vt2_size || 0 != memcmp(vt2, vt1, vt1_size)) continue;
-        vt_use = *vt_offset_ptr;
+    if (vt1_size <= data.size() && dedup_vtables_) {
+      const span<const uint8_t> scratch(buf_.scratch_data(),
+                                        buf_.scratch_size());
+      FLATBUFFERS_ASSERT(scratch.size() % sizeof(uoffset_t) == 0);
+      const size_t vtable_count = scratch.size() / sizeof(uoffset_t);
+      for (size_t vtable_index = 0; vtable_index < vtable_count;
+           vtable_index++) {
+        const size_t scratch_offset = vtable_index * sizeof(uoffset_t);
+        const uoffset_t vt_offset =
+            ReadScalar<uoffset_t>(&scratch[scratch_offset]);
+        if (length_of_64_bit_region_ > data.size() ||
+            vt_offset > data.size() - length_of_64_bit_region_) {
+          FLATBUFFERS_ASSERT(false);
+          continue;
+        }
+        const size_t vtable_offset =
+            static_cast<size_t>(vt_offset) + length_of_64_bit_region_;
+        const size_t vt2_index = data.size() - vtable_offset;
+        if (sizeof(voffset_t) > data.size() - vt2_index) {
+          FLATBUFFERS_ASSERT(false);
+          continue;
+        }
+        const voffset_t vt2_size = ReadScalar<voffset_t>(&data[vt2_index]);
+        if (vt2_size > data.size() - vt2_index) {
+          FLATBUFFERS_ASSERT(false);
+          continue;
+        }
+        if (vt1_size != vt2_size ||
+            std::char_traits<char>::compare(
+                reinterpret_cast<const char*>(&data[vt2_index]),
+                reinterpret_cast<const char*>(&data[0]), vt1_size))
+          continue;
+        vt_use = vt_offset;
         buf_.pop(GetSizeRelative32BitRegion() - vtable_offset_loc);
         break;
       }
@@ -488,9 +521,18 @@ class FlatBufferBuilderImpl {
     // stored.
     // Offsets default direction is downward in memory for future format
     // flexibility (storing all vtables at the start of the file).
-    WriteScalar(buf_.data_at(vtable_offset_loc + length_of_64_bit_region_),
-                static_cast<soffset_t>(vt_use) -
-                    static_cast<soffset_t>(vtable_offset_loc));
+    const size_t object_offset =
+        static_cast<size_t>(vtable_offset_loc) + length_of_64_bit_region_;
+    const span<uint8_t> table_offset_data(buf_.data(), buf_.size());
+    if (object_offset <= table_offset_data.size() &&
+        sizeof(soffset_t) <= object_offset) {
+      const size_t object_index = table_offset_data.size() - object_offset;
+      WriteScalar(&table_offset_data[object_index],
+                  static_cast<soffset_t>(vt_use) -
+                      static_cast<soffset_t>(vtable_offset_loc));
+    } else {
+      FLATBUFFERS_ASSERT(false);
+    }
     nested = false;
     return vtable_offset_loc;
   }
@@ -766,8 +808,9 @@ class FlatBufferBuilderImpl {
         if (sizeof(T) == 1) {
           PushBytes(reinterpret_cast<const uint8_t *>(v), len);
         } else {
+          const span<const T> elements(v, len);
           for (auto i = len; i > 0; ) {
-            PushElement(v[--i]);
+            PushElement(elements[--i]);
           }
         }
       #endif
@@ -801,8 +844,9 @@ class FlatBufferBuilderImpl {
   template <typename T>
   Offset<Vector<Offset<T>>> CreateVector(const Offset<T>* v, size_t len) {
     StartVector<Offset<T>>(len);
+    const span<const Offset<T>> elements(v, len);
     for (auto i = len; i > 0;) {
-      PushElement(v[--i]);
+      PushElement(elements[--i]);
     }
     return Offset<Vector<Offset<T>>>(EndVector(len));
   }
@@ -916,10 +960,12 @@ class FlatBufferBuilderImpl {
     }
     StartVector<Offset<String>>(size);
     for (size_t i = 1; i <= size; i++) {
-      // Note we re-evaluate the buf location each iteration to account for any
-      // underlying buffer resizing that may occur.
-      PushElement(*reinterpret_cast<Offset<String>*>(
-          buf_.scratch_end() - i * sizeof(Offset<String>)));
+      // Note we re-evaluate the scratch region each iteration to account for
+      // any underlying buffer resizing that may occur.
+      const span<const uint8_t> scratch(buf_.scratch_data(),
+                                        buf_.scratch_size());
+      const size_t offset = scratch.size() - i * sizeof(Offset<String>);
+      PushElement(*reinterpret_cast<const Offset<String>*>(&scratch[offset]));
     }
     buf_.scratch_pop(scratch_buffer_usage);
     return Offset<Vector<Offset<String>>>(EndVector(size));
@@ -1169,8 +1215,10 @@ class FlatBufferBuilderImpl {
   template <typename T>
   Offset<Vector<Offset<T>>> CreateVectorOfSortedTables(Offset<T>* v,
                                                        size_t len) {
-    std::stable_sort(v, v + len, TableKeyComparator<T>(buf_));
-    return CreateVector(v, len);
+    const flatbuffers::span<Offset<T>> values(v, len);
+    std::stable_sort(values.data(), std::next(values.data(), values.size()),
+                     TableKeyComparator<T>(buf_));
+    return CreateVector(values.data(), values.size());
   }
 
   /// @brief Serialize an array of `table` offsets as a `vector` in the buffer

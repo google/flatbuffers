@@ -389,9 +389,32 @@ class BinaryAnnotator {
     sections_.insert(std::make_pair(offset, section));
   }
 
+  const reflection::Object* GetObjectByIndex(const int32_t index) {
+    if (!schema_ || !schema_->objects() || index < 0 ||
+        static_cast<uint32_t>(index) >= schema_->objects()->size()) {
+      invalid_schema_reference_ = true;
+      return nullptr;
+    }
+    const auto* object = schema_->objects()->Get(static_cast<uoffset_t>(index));
+    if (!object) invalid_schema_reference_ = true;
+    return object;
+  }
+
+  const reflection::Enum* GetEnumByIndex(const int32_t index) {
+    if (!schema_ || !schema_->enums() || index < 0 ||
+        static_cast<uint32_t>(index) >= schema_->enums()->size()) {
+      invalid_schema_reference_ = true;
+      return nullptr;
+    }
+    const auto* enum_def = schema_->enums()->Get(static_cast<uoffset_t>(index));
+    if (!enum_def) invalid_schema_reference_ = true;
+    return enum_def;
+  }
+
   bool IsInlineField(const reflection::Field* const field) {
     if (field->type()->base_type() == reflection::BaseType::Obj) {
-      return schema_->objects()->Get(field->type()->index())->is_struct();
+      const auto* object = GetObjectByIndex(field->type()->index());
+      return object && object->is_struct();
     }
     return IsScalar(field->type()->base_type());
   }
@@ -412,18 +435,9 @@ class BinaryAnnotator {
            IsValidUnionValue(field->type()->index(), value);
   }
 
-  bool IsValidUnionValue(const uint32_t enum_id, const uint8_t value) {
-    if (enum_id >= schema_->enums()->size()) {
-      return false;
-    }
-
-    const reflection::Enum* enum_def = schema_->enums()->Get(enum_id);
-
-    if (enum_def == nullptr) {
-      return false;
-    }
-
-    return value < enum_def->values()->size();
+  bool IsValidUnionValue(const int32_t enum_id, const uint8_t value) {
+    const reflection::Enum* enum_def = GetEnumByIndex(enum_id);
+    return enum_def && enum_def->values() && value < enum_def->values()->size();
   }
 
   uint64_t GetElementSize(const reflection::Field* const field) {
@@ -433,8 +447,9 @@ class BinaryAnnotator {
 
     switch (field->type()->element()) {
       case reflection::BaseType::Obj: {
-        auto obj = schema_->objects()->Get(field->type()->index());
-        return obj->is_struct() ? obj->bytesize() : sizeof(uint32_t);
+        const auto* object = GetObjectByIndex(field->type()->index());
+        if (!object) return 0;
+        return object->is_struct() ? object->bytesize() : sizeof(uint32_t);
       }
       default:
         return sizeof(uint32_t);
@@ -461,6 +476,7 @@ class BinaryAnnotator {
 
   // The annotated binary sections, index by their absolute offset.
   std::map<uint64_t, BinarySection> sections_;
+  bool invalid_schema_reference_ = false;
 };
 
 }  // namespace flatbuffers
