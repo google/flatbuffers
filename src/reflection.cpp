@@ -193,8 +193,11 @@ static bool VerifyVector(flatbuffers::Verifier& v,
       for (uoffset_t j = 0; j < vec->size(); j++) {
         //  get union type from the prev field
         auto utype = type_vec->Get(j);
-        auto elem = vec->Get(j);
-        if (!VerifyUnion(v, schema, utype, elem, vec_field)) return false;
+        const auto* elem = v.GetOffsetPointer(
+            vec->Data() + static_cast<size_t>(j) * sizeof(uoffset_t));
+        if (!elem || !VerifyUnion(v, schema, utype, elem, vec_field)) {
+          return false;
+        }
       }
       return true;
     }

@@ -270,6 +270,13 @@ void UnionVectorTest(const std::string& tests_data_path) {
                   fbb.CreateVector(types), fbb.CreateVector(characters));
   FinishMovieBuffer(fbb, movie_offset);
 
+  parser.Serialize();
+  const auto* union_schema = reflection::GetSchema(parser.builder_.GetBufferPointer());
+  TEST_NOTNULL(union_schema);
+  TEST_EQ(flatbuffers::Verify(*union_schema, *union_schema->root_table(),
+                              fbb.GetBufferPointer(), fbb.GetSize()),
+          true);
+
   // Unknown union tags are tolerated for forward compatibility, but the
   // associated vector offset still has to point inside the verified buffer.
   std::vector<uint8_t> unknown_tag_buffer(
@@ -303,6 +310,10 @@ void UnionVectorTest(const std::string& tests_data_path) {
   flatbuffers::Verifier invalid_none_verifier(
       invalid_none_offset_buffer.data(), invalid_none_offset_buffer.size());
   TEST_EQ(VerifyMovieBuffer(invalid_none_verifier), false);
+  TEST_EQ(flatbuffers::Verify(*union_schema, *union_schema->root_table(),
+                              invalid_none_offset_buffer.data(),
+                              invalid_none_offset_buffer.size()),
+          false);
 
   flatbuffers::Verifier verifier(fbb.GetBufferPointer(), fbb.GetSize());
   TEST_EQ(VerifyMovieBuffer(verifier), true);
