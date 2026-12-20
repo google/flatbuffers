@@ -248,6 +248,47 @@ void ReflectionTest(const std::string& tests_data_path, uint8_t* flatbuf,
           true);
 }
 
+// The generated verifiers check a union's value offset whatever the union
+// type byte says, so reflection based verification has to do the same. Here
+// the type is cleared to NONE and the value offset is pointed past the end of
+// the buffer: VerifyUnion() returns early for a zero type, so nothing used to
+// look at the offset and the buffer was accepted.
+void VerifyUnionOffsetTest(const std::string& tests_data_path,
+                           const uint8_t* flatbuf, size_t length) {
+  // Load a binary schema.
+  std::string bfbsfile;
+  TEST_EQ(flatbuffers::LoadFile((tests_data_path + "monster_test.bfbs").c_str(),
+                                true, &bfbsfile),
+          true);
+
+  auto& schema = *reflection::GetSchema(bfbsfile.c_str());
+  auto fields = schema.root_table()->fields();
+  auto test_field_ptr = fields->LookupByKey("test");
+  auto test_type_field_ptr = fields->LookupByKey("test_type");
+  TEST_NOTNULL(test_field_ptr);
+  TEST_NOTNULL(test_type_field_ptr);
+
+  std::vector<uint8_t> buf(flatbuf, flatbuf + length);
+  TEST_EQ(flatbuffers::Verify(schema, *schema.root_table(), buf.data(),
+                              buf.size()),
+          true);
+
+  auto& root = *flatbuffers::GetAnyRoot(buf.data());
+  auto type_slot = root.GetAddressOf(test_type_field_ptr->offset());
+  auto value_slot = root.GetAddressOf(test_field_ptr->offset());
+  TEST_NOTNULL(type_slot);
+  TEST_NOTNULL(value_slot);
+
+  // Clear the type to Any_NONE and point the value offset past the end.
+  flatbuffers::WriteScalar(type_slot, static_cast<uint8_t>(0));
+  flatbuffers::WriteScalar(value_slot,
+                           static_cast<flatbuffers::uoffset_t>(buf.size()));
+
+  TEST_EQ(flatbuffers::Verify(schema, *schema.root_table(), buf.data(),
+                              buf.size()),
+          false);
+}
+
 // Test that ForAllFields with reverse=true iterates fields in descending
 // ID order. This exercises a fix for an operator precedence bug where the
 // expression `size() - i + 1` was evaluated as `(size() - i) + 1` instead
