@@ -45,6 +45,22 @@ void FlexBuffersTest() {
         static_cast<uint8_t>(flexbuffers::BIT_WIDTH_8)};
     TEST_ASSERT(
         !flexbuffers::VerifyBuffer(unterminated_key, sizeof(unterminated_key)));
+    // FBT_STRING must have a NUL byte at its declared end, not just space for
+    // that byte in the buffer.
+    flexbuffers::Builder string_builder;
+    string_builder.String("terminator");
+    string_builder.Finish();
+    std::vector<uint8_t> unterminated_string = string_builder.GetBuffer();
+    TEST_ASSERT(flexbuffers::VerifyBuffer(unterminated_string.data(),
+                                          unterminated_string.size()));
+    const auto string = flexbuffers::GetRoot(unterminated_string).AsString();
+    const size_t terminator_offset =
+        static_cast<size_t>(reinterpret_cast<const uint8_t*>(string.c_str()) -
+                            unterminated_string.data()) +
+        string.size();
+    unterminated_string[terminator_offset] = 'x';
+    TEST_ASSERT(!flexbuffers::VerifyBuffer(unterminated_string.data(),
+                                           unterminated_string.size()));
     TEST_EQ(flexbuffers::Blob::EmptyBlob().size(), 0);
     TEST_EQ(flexbuffers::Vector::EmptyVector().size(), 0);
     TEST_EQ(flexbuffers::TypedVector::EmptyTypedVector().size(), 0);

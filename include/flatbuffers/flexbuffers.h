@@ -2067,7 +2067,9 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
     const auto string_size =
         ReadUInt64(&bytes[offset - byte_width], byte_width);
     if (!Check(string_size < static_cast<uint64_t>(SIZE_MAX))) return false;
-    return VerifyFrom(offset, static_cast<size_t>(string_size) + 1);
+    const auto string_length = static_cast<size_t>(string_size);
+    return VerifyFrom(offset, string_length + 1) &&
+           Check(bytes[offset + string_length] == 0);
   }
 
   bool VerifyRef(Reference r, size_t data_offset) {
