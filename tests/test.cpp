@@ -1778,6 +1778,37 @@ void UnionVectorFieldCaseTest() {
   TEST_ASSERT(unpacked.allStats == response.allStats);
 }
 
+// A binary schema with duplicate field names makes the parser fail, but the
+// duplicate FieldDef is owned by the symbol table: deleting it as well used
+// to double-free it when the parser was destroyed.
+void BinarySchemaDuplicateFieldTest() {
+  flatbuffers::FlatBufferBuilder fbb;
+  std::vector<flatbuffers::Offset<reflection::Field>> fields;
+  fields.push_back(reflection::CreateField(
+      fbb, fbb.CreateString("f"), reflection::CreateType(fbb, reflection::Int),
+      0, 0));
+  fields.push_back(reflection::CreateField(
+      fbb, fbb.CreateString("f"), reflection::CreateType(fbb, reflection::Int),
+      1, 4));
+  const auto object = reflection::CreateObject(
+      fbb, fbb.CreateString("Root"), fbb.CreateVector(fields),
+      /* is_struct */ false, /* minalign */ 1, /* bytesize */ 0);
+  std::vector<flatbuffers::Offset<reflection::Object>> objects{object};
+  std::vector<flatbuffers::Offset<reflection::Enum>> enums;
+  const auto schema = reflection::CreateSchema(
+      fbb, fbb.CreateVector(objects), fbb.CreateVector(enums),
+      fbb.CreateString(""), fbb.CreateString(""), 0, 0,
+      reflection::AdvancedFeatures(0), 0);
+  fbb.Finish(schema, reflection::SchemaIdentifier());
+
+  flatbuffers::Verifier verifier(fbb.GetBufferPointer(), fbb.GetSize());
+  TEST_EQ(reflection::VerifySchemaBuffer(verifier), true);
+
+  // The parser owns the duplicate field, so destroying it must be safe.
+  flatbuffers::Parser parser;
+  TEST_EQ(parser.Deserialize(fbb.GetBufferPointer(), fbb.GetSize()), false);
+}
+
 int FlatBufferTests(const std::string& tests_data_path) {
   // Run our various test suites:
 
@@ -1798,6 +1829,8 @@ int FlatBufferTests(const std::string& tests_data_path) {
   MiniReflectFixedLengthArrayTest();
 
   SizePrefixedTest();
+
+  BinarySchemaDuplicateFieldTest();
 
   AlignmentTest();
 
