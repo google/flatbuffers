@@ -183,7 +183,7 @@ class DartGenerator : public BaseGenerator {
     ret.assign(ns);
     size_t pos = ret.find('.');
     while (pos != std::string::npos) {
-      ret.replace(pos, 1, "_");
+      ret[pos] = '_';
       pos = ret.find('.', pos + 1);
     }
 

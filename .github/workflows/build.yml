@@ -118,7 +118,7 @@ jobs:
       with:
         persist-credentials: false
     - name: cmake
-      run: CXX=${{ matrix.cxx }} cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_STRICT_MODE=ON -DFLATBUFFERS_STATIC_FLATC=ON .
+      run: CXX=${{ matrix.cxx }} cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_STRICT_MODE=ON -DFLATBUFFERS_STATIC_FLATC=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DFLATBUFFERS_HARDEN_LINUX_FLATC=ON .
     - name: build
       run: make -j
     - name: test
@@ -127,6 +127,28 @@ jobs:
       run: |
         chmod +x flatc
         ./flatc --version
+    - name: Check Linux flatc hardening
+      shell: bash
+      run: |
+        set -euo pipefail
+        export LC_ALL=C
+        elf=$(readelf -Whld flatc)
+        if ! grep -Eq 'Type:[[:space:]]+DYN' <<< "$elf" ||
+           ! grep -Eq 'FLAGS_1.*\bPIE\b' <<< "$elf" ||
+           grep -Eq 'INTERP|NEEDED' <<< "$elf"; then
+          echo "::error::Expected a static PIE flatc executable"
+          exit 1
+        fi
+        python3 - <<'PYTHON'
+        import json, shlex
+        with open("compile_commands.json") as db:
+            commands = [shlex.split(entry["command"]) for entry in json.load(db)]
+        flatc = [args for args in commands if any("CMakeFiles/flatc.dir/" in arg for arg in args)]
+        required = {"-D_GLIBCXX_ASSERTIONS", "-D_FORTIFY_SOURCE=3", "-fstack-protector-strong"}
+        if not flatc or not all(required.issubset(args) for args in flatc):
+            raise SystemExit("Missing Linux hardening options for flatc")
+        print(f"Verified hardening options in {len(flatc)} flatc compile commands")
+        PYTHON
     - name: upload build artifacts
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
@@ -135,7 +157,12 @@ jobs:
     # Below if only for release.
     - name: Zip file
       if: startsWith(github.ref, 'refs/tags/')
-      run: zip Linux.flatc.binary.${{ matrix.cxx }}.zip flatc
+      shell: bash
+      run: |
+        set -euo pipefail
+        archive="Linux.flatc.binary.${{ matrix.cxx }}.zip"
+        zip "$archive" flatc
+        unzip -p "$archive" flatc | cmp - flatc
     - name: Release zip file
       uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
       if: startsWith(github.ref, 'refs/tags/')
