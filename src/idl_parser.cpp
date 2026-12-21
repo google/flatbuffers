@@ -4415,11 +4415,13 @@ bool Type::Deserialize(const Parser& parser, const reflection::Type* type) {
   base_type = static_cast<BaseType>(type->base_type());
   element = static_cast<BaseType>(type->element());
   fixed_length = type->fixed_length();
+  const bool is_series = type->base_type() == reflection::Vector ||
+                         type->base_type() == reflection::Array;
+  const bool is_object =
+      type->base_type() == reflection::Obj ||
+      (is_series && type->element() == reflection::Obj);
   if (type->index() >= 0) {
-    bool is_series = type->base_type() == reflection::Vector ||
-                     type->base_type() == reflection::Array;
-    if (type->base_type() == reflection::Obj ||
-        (is_series && type->element() == reflection::Obj)) {
+    if (is_object) {
       if (static_cast<size_t>(type->index()) < parser.structs_.vec.size()) {
         struct_def = parser.structs_.vec[type->index()];
         struct_def->refcount++;
@@ -4433,6 +4435,10 @@ bool Type::Deserialize(const Parser& parser, const reflection::Type* type) {
         return false;
       }
     }
+  } else if (is_object) {
+    // An object type without an index cannot be resolved. Reject it here:
+    // struct padding computation dereferences the (null) StructDef.
+    return false;
   }
   return true;
 }

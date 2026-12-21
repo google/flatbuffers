@@ -1778,6 +1778,35 @@ void UnionVectorFieldCaseTest() {
   TEST_ASSERT(unpacked.allStats == response.allStats);
 }
 
+// A binary schema can pass reflection::VerifySchemaBuffer while one of its
+// field types still refers to an object (struct or table) with no resolved
+// index. Parser::Deserialize must reject that schema instead of dereferencing
+// a null StructDef while recomputing the padding of a struct.
+void UnresolvedStructTypeTest() {
+  flatbuffers::FlatBufferBuilder fbb;
+  const auto type =
+      reflection::CreateType(fbb, reflection::Obj, reflection::None, -1);
+  const auto field =
+      reflection::CreateField(fbb, fbb.CreateString("f"), type, 0, 0);
+  std::vector<flatbuffers::Offset<reflection::Field>> fields{field};
+  const auto object = reflection::CreateObject(
+      fbb, fbb.CreateString("Root"), fbb.CreateVector(fields),
+      /* is_struct */ true, /* minalign */ 4, /* bytesize */ 4);
+  std::vector<flatbuffers::Offset<reflection::Object>> objects{object};
+  std::vector<flatbuffers::Offset<reflection::Enum>> enums;
+  const auto schema = reflection::CreateSchema(
+      fbb, fbb.CreateVector(objects), fbb.CreateVector(enums),
+      fbb.CreateString(""), fbb.CreateString(""), 0, 0,
+      reflection::AdvancedFeatures(0), 0);
+  fbb.Finish(schema, reflection::SchemaIdentifier());
+
+  flatbuffers::Verifier verifier(fbb.GetBufferPointer(), fbb.GetSize());
+  TEST_EQ(reflection::VerifySchemaBuffer(verifier), true);
+
+  flatbuffers::Parser parser;
+  TEST_EQ(parser.Deserialize(fbb.GetBufferPointer(), fbb.GetSize()), false);
+}
+
 int FlatBufferTests(const std::string& tests_data_path) {
   // Run our various test suites:
 
@@ -1798,6 +1827,8 @@ int FlatBufferTests(const std::string& tests_data_path) {
   MiniReflectFixedLengthArrayTest();
 
   SizePrefixedTest();
+
+  UnresolvedStructTypeTest();
 
   AlignmentTest();
 
