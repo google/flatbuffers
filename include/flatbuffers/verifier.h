@@ -39,6 +39,9 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
     size_t max_size = FLATBUFFERS_MAX_BUFFER_SIZE;
     // Use assertions to check for errors.
     bool assert = false;
+    // Cumulative vector and string payload bytes, counting each visit.
+    // Excludes length prefixes and string terminators. Unlimited by default.
+    size_t max_vector_bytes = (std::numeric_limits<size_t>::max)();
   };
 
   explicit VerifierTemplate(const uint8_t* const buf, const size_t buf_len,
@@ -155,9 +158,17 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
     const auto max_elems = opts_.max_size / elem_size;
     if (!Check(size < max_elems))
       return false;  // Protect against byte_size overflowing.
-    const auto byte_size = sizeof(LenT) + elem_size * size;
+    const size_t payload_size = elem_size * static_cast<size_t>(size);
+    const auto byte_size = sizeof(LenT) + payload_size;
+    if (!Verify(vec_offset, byte_size)) return false;
+    // Shared vectors may be copied once per reference when unpacking.
+    // Subtract only after checking so the cumulative cost cannot wrap.
+    if (opts_.max_vector_bytes != (std::numeric_limits<size_t>::max)()) {
+      if (!Check(payload_size <= remaining_vector_bytes_)) return false;
+      remaining_vector_bytes_ -= payload_size;
+    }
     if (end) *end = vec_offset + byte_size;
-    return Verify(vec_offset, byte_size);
+    return true;
   }
 
   // Special case for string contents, after the above has been called.
@@ -238,7 +249,11 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
 
     VerifierTemplate<TrackVerifierBufferSize> nested_verifier(
         buf->data(), buf->size(), opts_);
-    return nested_verifier.VerifyBuffer<T>(identifier);
+    // A child has its own buffer coordinates, but shares the byte budget.
+    nested_verifier.remaining_vector_bytes_ = remaining_vector_bytes_;
+    const bool ok = nested_verifier.template VerifyBuffer<T>(identifier);
+    remaining_vector_bytes_ = nested_verifier.remaining_vector_bytes_;
+    return Check(ok);
   }
 
   // Verify this whole buffer, starting with root type T.
@@ -329,6 +344,7 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
   const size_t size_;
   const Options opts_;
 
+  mutable size_t remaining_vector_bytes_ = opts_.max_vector_bytes;
   mutable size_t upper_bound_ = 0;
 
   uoffset_t depth_ = 0;
