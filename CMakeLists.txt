@@ -21,6 +21,8 @@ option(FLATBUFFERS_BUILD_FLATC "Enable the build of the flatbuffers compiler"
        ON)
 option(FLATBUFFERS_STATIC_FLATC "Build flatbuffers compiler with -static flag"
        OFF)
+option(FLATBUFFERS_HARDEN_LINUX_FLATC
+       "Harden optimized static Linux flatc builds with glibc and libstdc++" OFF)
 option(FLATBUFFERS_BUILD_FLATHASH "Enable the build of flathash" OFF)
 option(FLATBUFFERS_BUILD_BENCHMARKS "Enable the build of flatbenchmark."
        OFF)
@@ -452,6 +454,10 @@ if(FLATBUFFERS_BUILD_FLATLIB)
   endif()
 endif()
 
+if(FLATBUFFERS_HARDEN_LINUX_FLATC AND NOT FLATBUFFERS_BUILD_FLATC)
+  message(FATAL_ERROR "Hardening flatc requires FLATBUFFERS_BUILD_FLATC=ON")
+endif()
+
 if(FLATBUFFERS_BUILD_FLATC)
   add_executable(flatc ${FlatBuffers_Compiler_SRCS})
   if(FLATBUFFERS_ENABLE_PCH)
@@ -472,7 +478,22 @@ if(FLATBUFFERS_BUILD_FLATC)
   if(NOT FLATBUFFERS_FLATC_EXECUTABLE)
     set(FLATBUFFERS_FLATC_EXECUTABLE $<TARGET_FILE:flatc>)
   endif()
-  if(FLATBUFFERS_STATIC_FLATC AND NOT MSVC)
+  if(FLATBUFFERS_HARDEN_LINUX_FLATC)
+    if(NOT FLATBUFFERS_STATIC_FLATC OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      message(FATAL_ERROR "Hardened flatc requires a static Linux build")
+    endif()
+    target_compile_definitions(flatc PRIVATE FLATBUFFERS_HARDEN_LINUX_FLATC)
+    # Keep these definitions after any flags inherited from the toolchain.
+    target_compile_options(flatc PRIVATE
+      -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3
+      -U_GLIBCXX_ASSERTIONS -D_GLIBCXX_ASSERTIONS
+      -fPIE -fstack-protector-strong)
+    if(COMMAND target_link_options)
+      target_link_options(flatc PRIVATE -static-pie)
+    else()
+      target_link_libraries(flatc PRIVATE -static-pie)
+    endif()
+  elseif(FLATBUFFERS_STATIC_FLATC AND NOT MSVC)
     target_link_libraries(flatc PRIVATE -static)
   endif()
 endif()

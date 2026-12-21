@@ -29,6 +29,19 @@
 #include "flatbuffers/idl.h"
 #include "flatbuffers/util.h"
 
+// Check the effective settings after the system headers select their features.
+#ifdef FLATBUFFERS_HARDEN_LINUX_FLATC
+#if !defined(__USE_FORTIFY_LEVEL) || __USE_FORTIFY_LEVEL < 3
+#error "Hardened flatc requires optimization and glibc Fortify level 3"
+#endif
+#if !defined(_GLIBCXX_ASSERTIONS) || !defined(__GLIBCXX__)
+#error "Hardened flatc requires libstdc++ assertions"
+#endif
+#if !defined(__SSP_STRONG__) && !defined(__SSP_ALL__)
+#error "Hardened flatc requires strong stack protection"
+#endif
+#endif
+
 namespace flatbuffers {
 
 static const char* FLATC_VERSION() { return FLATBUFFERS_VERSION(); }
