@@ -476,6 +476,31 @@ verifier may encounter before declaring the buffer malformed. The default is
 `Verifier(buf, len, 64 /* max depth */, 1000000, /* max tables */)` which
 should be sufficient for most uses.
 
+### Limiting vector and string payloads
+
+Several fields can reference one stored string or vector. Unpacking into
+native objects can copy that payload once per reference. To limit the
+combined payload before unpacking, set `Verifier::Options::max_vector_bytes`:
+
+```cpp
+flatbuffers::Verifier::Options options;
+options.max_vector_bytes = 16 * 1024 * 1024;  // Example application policy.
+flatbuffers::Verifier verifier(buf, len, options);
+bool ok = VerifyMonsterBuffer(verifier);
+```
+
+The limit defaults to unlimited. Each visit counts the vector's element
+bytes or the string's bytes. Vector elements include offsets and any padding
+inside structs. Length prefixes, alignment gaps between objects and string
+terminators are excluded. For example, a vector of two 32-bit offsets to the
+same 10-byte string costs 8 bytes for the offsets and 20 bytes for the two
+string visits. A nested FlatBuffer counts both its enclosing byte vector and
+the payloads visited inside it when nested verification is enabled.
+
+Use a fresh verifier for each message. The allowance lasts for the lifetime
+of the verifier. This policy complements the depth and table limits. It does
+not measure native object overhead or cap total memory use.
+
 ## Text & schema parsing
 
 Using binary buffers with the generated header provides a super low
