@@ -210,6 +210,16 @@ void Offset64CreateDirect() {
   TEST_EQ(root_table->big_vector()->size(), data.size());
   TEST_EQ_STR(root_table->far_string()->c_str(), "some far string");
   TEST_EQ_STR(root_table->near_string()->c_str(), "some near string");
+
+  // Both vector length widths and both string offset widths share one limit.
+  options.assert = false;
+  options.max_vector_bytes =
+      2 * data.size() + strlen("some far string") + strlen("some near string");
+  Verifier exact(fbb.GetBufferPointer(), fbb.GetSize(), options);
+  TEST_EQ(VerifyRootTableBuffer(exact), true);
+  options.max_vector_bytes--;
+  Verifier limited(fbb.GetBufferPointer(), fbb.GetSize(), options);
+  TEST_EQ(VerifyRootTableBuffer(limited), false);
 }
 
 void Offset64Evolution() {
