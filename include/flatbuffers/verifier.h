@@ -207,8 +207,10 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
     if (!Check(size_ >= FLATBUFFERS_MIN_BUFFER_SIZE)) return false;
 
     // If an identifier is provided, check that we have a buffer
-    if (identifier && !Check((size_ >= 2 * sizeof(flatbuffers::uoffset_t) &&
-                              BufferHasIdentifier(buf_ + start, identifier)))) {
+    if (identifier &&
+      !Check((start <= size_ &&
+                size_ - start >= 2 * sizeof(flatbuffers::uoffset_t) &&
+                  BufferHasIdentifier(buf_ + start, identifier)))) {
       return false;
     }
 
