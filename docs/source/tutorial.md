@@ -2994,3 +2994,51 @@ only stores a FlatBuffer `table`).
         let weaponDamage = monster.equipped(new MyGame.Sample.Weapon()).damage();
     }
     ```
+
+### Vectors of Unions
+
+What if a monster carries both a sword and a shield? A vector of unions lets
+you store both in one list. Support varies by language. This standalone
+example uses C++.
+
+```proto title="inventory.fbs"
+table Sword { damage:int; }
+table Shield { defense:int; }
+union Item { Sword, Shield }
+table Inventory { items:[Item]; }
+root_type Inventory;
+```
+
+Run `flatc --cpp inventory.fbs` to generate `inventory_generated.h`.
+FlatBuffers stores `items` as two vectors of the same length. Each tag in
+`items_type` identifies the type of the value at the same index in `items`.
+Keep the two vectors in the same order and check the tag before reading
+each value.
+
+```cpp
+#include <iostream>
+#include "inventory_generated.h"
+
+int main() {
+  flatbuffers::FlatBufferBuilder builder;
+  auto sword = CreateSword(builder, 5);
+  auto shield = CreateShield(builder, 3);
+  auto types = builder.CreateVector<uint8_t>({Item_Sword, Item_Shield});
+  auto offsets = builder.CreateVector<flatbuffers::Offset<void>>(
+      {sword.Union(), shield.Union()});
+  FinishInventoryBuffer(builder, CreateInventory(builder, types, offsets));
+
+  const auto* inventory = GetInventory(builder.GetBufferPointer());
+  const auto* items = inventory->items();
+  for (flatbuffers::uoffset_t i = 0; i < items->size(); ++i) {
+    switch (inventory->items_type()->Get(i)) {
+      case Item_Sword:
+        std::cout << items->GetAs<Sword>(i)->damage() << '\n';  // 5
+        break;
+      case Item_Shield:
+        std::cout << items->GetAs<Shield>(i)->defense() << '\n';  // 3
+        break;
+    }
+  }
+}
+```
