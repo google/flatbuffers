@@ -40,6 +40,7 @@
 #include "flatbuffers/flatbuffers.h"
 #include "flatbuffers/idl.h"
 #include "flatbuffers/minireflect.h"
+#include "flatbuffers/reflection.h"
 #include "flatbuffers/reflection_generated.h"
 #include "flatbuffers/registry.h"
 #include "flatbuffers/util.h"
@@ -1778,6 +1779,30 @@ void UnionVectorFieldCaseTest() {
   TEST_ASSERT(unpacked.allStats == response.allStats);
 }
 
+// A malformed binary schema can carry a field ID that is out of range for
+// the object's field count, and reflection::VerifySchemaBuffer() accepts it.
+// ForAllFields() must not use it to index the field ID map.
+void ReflectionForAllFieldsOutOfRangeIdTest() {
+  flatbuffers::FlatBufferBuilder fbb;
+  std::vector<flatbuffers::Offset<reflection::Field>> fields;
+  fields.push_back(reflection::CreateField(
+      fbb, fbb.CreateString("a"), reflection::CreateType(fbb, reflection::Int),
+      0, 0));
+  fields.push_back(reflection::CreateField(
+      fbb, fbb.CreateString("b"), reflection::CreateType(fbb, reflection::Int),
+      65535, 0));
+  const auto object = reflection::CreateObject(
+      fbb, fbb.CreateString("Root"), fbb.CreateVector(fields),
+      /* is_struct */ false, /* minalign */ 1, /* bytesize */ 0);
+  fbb.Finish(object);
+  const auto o =
+      flatbuffers::GetRoot<reflection::Object>(fbb.GetBufferPointer());
+  int count = 0;
+  flatbuffers::ForAllFields(o, false,
+                            [&](const reflection::Field*) { count++; });
+  TEST_EQ(count, 2);
+}
+
 int FlatBufferTests(const std::string& tests_data_path) {
   // Run our various test suites:
 
@@ -1807,6 +1832,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   FixedLengthArrayJsonTest(tests_data_path, false);
   FixedLengthArrayJsonTest(tests_data_path, true);
   ReflectionTest(tests_data_path, flatbuf.data(), flatbuf.size());
+  ReflectionForAllFieldsOutOfRangeIdTest();
   ForAllFieldsReverseTest(tests_data_path);
   ParseProtoTest(tests_data_path);
   EvolutionTest(tests_data_path);
