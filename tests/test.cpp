@@ -1778,6 +1778,34 @@ void UnionVectorFieldCaseTest() {
   TEST_ASSERT(unpacked.allStats == response.allStats);
 }
 
+// The verifier does not range-check enum values, and SizeOf() asserts on
+// unknown base types, so a field type with an invalid base type must be
+// rejected.
+void BinarySchemaInvalidBaseTypeTest() {
+  flatbuffers::FlatBufferBuilder fbb;
+  std::vector<flatbuffers::Offset<reflection::Field>> fields;
+  fields.push_back(reflection::CreateField(
+      fbb, fbb.CreateString("a"),
+      reflection::CreateType(fbb, static_cast<reflection::BaseType>(255)), 0,
+      0));
+  const auto object = reflection::CreateObject(
+      fbb, fbb.CreateString("Root"), fbb.CreateVector(fields),
+      /* is_struct */ true, /* minalign */ 4, /* bytesize */ 4);
+  std::vector<flatbuffers::Offset<reflection::Object>> objects{object};
+  std::vector<flatbuffers::Offset<reflection::Enum>> enums;
+  const auto schema = reflection::CreateSchema(
+      fbb, fbb.CreateVector(objects), fbb.CreateVector(enums),
+      fbb.CreateString(""), fbb.CreateString(""), 0, 0,
+      reflection::AdvancedFeatures(0), 0);
+  fbb.Finish(schema, reflection::SchemaIdentifier());
+
+  flatbuffers::Verifier verifier(fbb.GetBufferPointer(), fbb.GetSize());
+  TEST_EQ(reflection::VerifySchemaBuffer(verifier), true);
+
+  flatbuffers::Parser parser;
+  TEST_EQ(parser.Deserialize(fbb.GetBufferPointer(), fbb.GetSize()), false);
+}
+
 int FlatBufferTests(const std::string& tests_data_path) {
   // Run our various test suites:
 
@@ -1798,6 +1826,8 @@ int FlatBufferTests(const std::string& tests_data_path) {
   MiniReflectFixedLengthArrayTest();
 
   SizePrefixedTest();
+
+  BinarySchemaInvalidBaseTypeTest();
 
   AlignmentTest();
 
