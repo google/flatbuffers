@@ -4238,6 +4238,10 @@ bool FieldDef::Deserialize(Parser& parser, const reflection::Field* field) {
   } else if (IsFloat(value.type.base_type)) {
     value.constant = FloatToString(field->default_real(), 17);
   }
+  if (field->required() && field->optional()) {
+    parser.error_ = "Fields cannot be both optional and required.";
+    return false;
+  }
   presence = FieldDef::MakeFieldPresence(field->optional(), field->required());
   padding = field->padding();
   key = field->key();

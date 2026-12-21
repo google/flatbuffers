@@ -1778,6 +1778,39 @@ void UnionVectorFieldCaseTest() {
   TEST_ASSERT(unpacked.allStats == response.allStats);
 }
 
+// A field cannot be both required and optional, but the verifier does not
+// know that, so the binary schema deserializer must reject it (it used to
+// assert in MakeFieldPresence()).
+void BinarySchemaRequiredOptionalFieldTest() {
+  flatbuffers::FlatBufferBuilder fbb;
+  const auto name = fbb.CreateString("a");
+  const auto type = reflection::CreateType(fbb, reflection::Int);
+  reflection::FieldBuilder field_builder(fbb);
+  field_builder.add_name(name);
+  field_builder.add_type(type);
+  field_builder.add_offset(4);
+  field_builder.add_required(true);
+  field_builder.add_optional(true);
+  std::vector<flatbuffers::Offset<reflection::Field>> fields{
+      field_builder.Finish()};
+  const auto object = reflection::CreateObject(
+      fbb, fbb.CreateString("Root"), fbb.CreateVector(fields),
+      /* is_struct */ false, /* minalign */ 1, /* bytesize */ 0);
+  std::vector<flatbuffers::Offset<reflection::Object>> objects{object};
+  std::vector<flatbuffers::Offset<reflection::Enum>> enums;
+  const auto schema = reflection::CreateSchema(
+      fbb, fbb.CreateVector(objects), fbb.CreateVector(enums),
+      fbb.CreateString(""), fbb.CreateString(""), 0, 0,
+      reflection::AdvancedFeatures(0), 0);
+  fbb.Finish(schema, reflection::SchemaIdentifier());
+
+  flatbuffers::Verifier verifier(fbb.GetBufferPointer(), fbb.GetSize());
+  TEST_EQ(reflection::VerifySchemaBuffer(verifier), true);
+
+  flatbuffers::Parser parser;
+  TEST_EQ(parser.Deserialize(fbb.GetBufferPointer(), fbb.GetSize()), false);
+}
+
 int FlatBufferTests(const std::string& tests_data_path) {
   // Run our various test suites:
 
@@ -1798,6 +1831,8 @@ int FlatBufferTests(const std::string& tests_data_path) {
   MiniReflectFixedLengthArrayTest();
 
   SizePrefixedTest();
+
+  BinarySchemaRequiredOptionalFieldTest();
 
   AlignmentTest();
 
