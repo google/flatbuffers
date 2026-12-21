@@ -1778,6 +1778,29 @@ void UnionVectorFieldCaseTest() {
   TEST_ASSERT(unpacked.allStats == response.allStats);
 }
 
+// A verified buffer may carry a union type without a union value, and
+// UnPack() preserves that state.  Pack() must not dereference the null value.
+void UnionPackNullValueTest() {
+  flatbuffers::FlatBufferBuilder fbb;
+  const auto name = fbb.CreateString("monster");
+  MonsterBuilder mb(fbb);
+  mb.add_name(name);
+  mb.add_test_type(Any_Monster);  // type set, no value
+  FinishMonsterBuffer(fbb, mb.Finish());
+
+  flatbuffers::Verifier verifier(fbb.GetBufferPointer(), fbb.GetSize());
+  TEST_EQ(VerifyMonsterBuffer(verifier), true);
+
+  std::unique_ptr<MonsterT> native(
+      flatbuffers::GetRoot<Monster>(fbb.GetBufferPointer())->UnPack());
+  TEST_EQ(native->test.type, Any_Monster);
+  TEST_ASSERT(native->test.value == nullptr);
+
+  // Used to crash with an access violation in AnyUnion::Pack().
+  flatbuffers::FlatBufferBuilder fbb2;
+  fbb2.Finish(Monster::Pack(fbb2, native.get()));
+}
+
 int FlatBufferTests(const std::string& tests_data_path) {
   // Run our various test suites:
 
@@ -1901,6 +1924,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   DefaultVectorsStringsTest();
   CrossNamespacePackTest();
   UnionVectorFieldCaseTest();
+  UnionPackNullValueTest();
   return 0;
 }
 }  // namespace
