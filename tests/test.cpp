@@ -1876,6 +1876,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   NativeTypeTest();
   OptionalScalarsTest();
   ParseFlexbuffersFromJsonWithNullTest();
+  FlexBuffersStringTerminatorTest();
   FlatbuffersSpanTest();
   FixedLengthArrayConstructorTest();
   FixedLengthArrayOperatorEqualTest();

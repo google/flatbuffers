@@ -281,6 +281,73 @@ void FlexBuffersDeprecatedTest() {
   // FBT_VECTOR_KEY (call slb.Key above instead, read with AsKey or AsString).
 }
 
+void FlexBuffersStringTerminatorTest() {
+  // Regression test: the verifier must reject strings whose terminator byte
+  // is not '\0'. VerifyTerminator used to check only that the byte past the
+  // string data was in bounds, so a corrupted buffer passed verification
+  // and C-string use of String::c_str() (strlen/strcmp/printf %s) read out
+  // of bounds. This is the FBT_STRING counterpart of the FBT_KEY fix in
+  // VerifyKey().
+  auto corrupt_terminator = [](std::vector<uint8_t>* buf, const char* str) {
+    size_t len = strlen(str);
+    for (size_t i = 0; i + len < buf->size(); i++) {
+      if (memcmp(buf->data() + i, str, len) == 0 && (*buf)[i + len] == 0) {
+        (*buf)[i + len] = 'X';
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Root string.
+  {
+    flexbuffers::Builder slb;
+    slb.String("AB");
+    slb.Finish();
+    TEST_EQ(flexbuffers::VerifyBuffer(slb.GetBuffer().data(),
+                                      slb.GetBuffer().size(), nullptr),
+            true);
+    auto buf = slb.GetBuffer();
+    TEST_ASSERT(corrupt_terminator(&buf, "AB"));
+    TEST_EQ(flexbuffers::VerifyBuffer(buf.data(), buf.size(), nullptr),
+            false);
+    std::vector<uint8_t> reuse_tracker;
+    TEST_EQ(flexbuffers::VerifyBuffer(buf.data(), buf.size(), &reuse_tracker),
+            false);
+  }
+
+  // String nested in a vector.
+  {
+    flexbuffers::Builder slb;
+    slb.Vector([&] {
+      slb.String("nested");
+      slb.Int(42);
+    });
+    slb.Finish();
+    TEST_EQ(flexbuffers::VerifyBuffer(slb.GetBuffer().data(),
+                                      slb.GetBuffer().size(), nullptr),
+            true);
+    auto buf = slb.GetBuffer();
+    TEST_ASSERT(corrupt_terminator(&buf, "nested"));
+    TEST_EQ(flexbuffers::VerifyBuffer(buf.data(), buf.size(), nullptr),
+            false);
+  }
+
+  // Empty string: the single terminator byte is still required.
+  {
+    flexbuffers::Builder slb;
+    slb.String("");
+    slb.Finish();
+    auto buf = slb.GetBuffer();
+    // Layout: [size=0][0x00][offset][packed_type][byte_width]; the
+    // terminator is the byte right after the size prefix at offset 1.
+    TEST_EQ(buf[1], 0);
+    buf[1] = 'X';
+    TEST_EQ(flexbuffers::VerifyBuffer(buf.data(), buf.size(), nullptr),
+            false);
+  }
+}
+
 void ParseFlexbuffersFromJsonWithNullTest() {
   // Test nulls are handled appropriately through flexbuffers to exercise other
   // code paths of ParseSingleValue in the optional scalars change.
