@@ -1204,6 +1204,50 @@ void EmbeddedSchemaAccess() {
   EmbeddedSchemaAccessByType<StatT>();
 }
 
+void VectorByteBudgetTest() {
+  FlatBufferBuilder builder;
+  const auto shared = builder.CreateString("blue");
+  const auto labels =
+      builder.CreateVector(std::vector<Offset<String>>{shared, shared});
+  MonsterBuilder monster(builder);
+  monster.add_name(shared);
+  monster.add_testarrayofstring(labels);
+  FinishMonsterBuffer(builder, monster.Finish());
+
+  // Three visits to one string, plus the vector of two offsets.
+  const size_t cost = 3 * strlen("blue") + 2 * sizeof(uoffset_t);
+  const auto* data = builder.GetBufferPointer();
+  const size_t size = builder.GetSize();
+  Verifier::Options opts;
+  opts.max_vector_bytes = cost;
+  Verifier exact(data, size, opts);
+  TEST_EQ(VerifyMonsterBuffer(exact), true);
+  TEST_EQ(exact.VerifyString(GetMonster(data)->name()), false);
+
+  opts.max_vector_bytes = cost - 1;
+  Verifier short_budget(data, size, opts);
+  TEST_EQ(VerifyMonsterBuffer(short_budget), false);
+
+  // The computed buffer extent is independent of the vector budget.
+  SizeVerifier::Options tracking_opts;
+  tracking_opts.max_vector_bytes = cost;
+  SizeVerifier tracking(data, size, tracking_opts);
+  TEST_EQ(VerifyMonsterBuffer(tracking), true);
+  TEST_EQ(tracking.GetComputedSize(), size);
+  tracking_opts.max_vector_bytes = cost - 1;
+  SizeVerifier limited(data, size, tracking_opts);
+  TEST_EQ(VerifyMonsterBuffer(limited), false);
+  TEST_EQ(limited.GetComputedSize(), 0U);
+
+  // Empty strings consume no payload bytes.
+  builder.Clear();
+  const auto empty = builder.CreateString("");
+  FinishMonsterBuffer(builder, CreateMonster(builder, nullptr, 0, 0, empty));
+  opts.max_vector_bytes = 0;
+  Verifier zero(builder.GetBufferPointer(), builder.GetSize(), opts);
+  TEST_EQ(VerifyMonsterBuffer(zero), true);
+}
+
 void NestedVerifierTest() {
   // Create a nested monster.
   flatbuffers::FlatBufferBuilder nested_builder;
@@ -1232,10 +1276,36 @@ void NestedVerifierTest() {
     mon_builder.add_testnestedflatbuffer(nested_monster_bytes);
     FinishMonsterBuffer(builder, mon_builder.Finish());
 
-    // Verify the root monster, which includes verifing the nested monster
-    flatbuffers::Verifier verifier(builder.GetBufferPointer(),
-                                   builder.GetSize());
+    // Verify the root monster, including the nested monster.
+    const auto* data = builder.GetBufferPointer();
+    const size_t size = builder.GetSize();
+    Verifier verifier(data, size);
     TEST_EQ(true, VerifyMonsterBuffer(verifier));
+
+    // Count the byte vector itself and both strings. The child must inherit
+    // the parent's remaining budget and return what is left to its caller.
+    Verifier::Options opts;
+    const size_t outer_cost = nested_builder.GetSize() + strlen("OuterMonster");
+    opts.max_vector_bytes = outer_cost + strlen("NestedMonster");
+    Verifier exact(data, size, opts);
+    TEST_EQ(VerifyMonsterBuffer(exact), true);
+    TEST_EQ(exact.VerifyString(GetMonster(data)->name()), false);
+
+    opts.max_vector_bytes--;
+    Verifier limited(data, size, opts);
+    TEST_EQ(VerifyMonsterBuffer(limited), false);
+
+    // A nested failure must also clear the parent's tracked extent.
+    SizeVerifier::Options tracking_opts;
+    tracking_opts.max_vector_bytes = opts.max_vector_bytes;
+    SizeVerifier tracking(data, size, tracking_opts);
+    TEST_EQ(VerifyMonsterBuffer(tracking), false);
+    TEST_EQ(tracking.GetComputedSize(), 0U);
+
+    opts.check_nested_flatbuffers = false;
+    opts.max_vector_bytes = outer_cost;
+    Verifier skip(data, size, opts);
+    TEST_EQ(VerifyMonsterBuffer(skip), true);
   }
 
   {
@@ -1884,6 +1954,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   FlexBuffersFloatingPointTest();
   FlatbuffersIteratorsTest();
   WarningsAsErrorsTest();
+  VectorByteBudgetTest();
   NestedVerifierTest();
   SizeVerifierTest();
   PrivateAnnotationsLeaks();
