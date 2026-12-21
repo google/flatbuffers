@@ -4412,6 +4412,12 @@ Offset<reflection::Type> Type::Serialize(FlatBufferBuilder* builder) const {
 
 bool Type::Deserialize(const Parser& parser, const reflection::Type* type) {
   if (type == nullptr) return true;
+  // The verifier does not range-check enum values, and SizeOf() asserts on
+  // unknown base types.
+  if (type->base_type() < 0 || type->base_type() >= reflection::MaxBaseType ||
+      type->element() < 0 || type->element() >= reflection::MaxBaseType) {
+    return false;
+  }
   base_type = static_cast<BaseType>(type->base_type());
   element = static_cast<BaseType>(type->element());
   fixed_length = type->fixed_length();
