@@ -4056,10 +4056,9 @@ static bool DeserializeAttributesCommon(
     if (kv->value()) {
       value->constant = kv->value()->str();
     }
-    if (attributes.Add(kv->key()->str(), value)) {
-      delete value;
-      return false;
-    }
+    // Add() stores the value in its vector even when the key already
+    // exists, so the symbol table owns it in either case.
+    if (attributes.Add(kv->key()->str(), value)) return false;
     parser.known_attributes_[kv->key()->str()];
   }
   return true;
@@ -4177,15 +4176,16 @@ bool StructDef::Deserialize(Parser& parser, const reflection::Object* object) {
   for (size_t i = 0; i < indexes.size(); i++) {
     auto field = of.Get(indexes[i]);
     auto field_def = new FieldDef();
-    if (!field_def->Deserialize(parser, field) ||
-        fields.Add(field_def->name, field_def)) {
+    if (!field_def->Deserialize(parser, field)) {
       delete field_def;
       return false;
     }
+    // Add() stores the field in its vector even when the name already
+    // exists, so the symbol table owns it in either case.
+    if (fields.Add(field_def->name, field_def)) return false;
     if (field_def->key) {
       if (has_key) {
-        // only one field may be set as key
-        delete field_def;
+        // only one field may be set as key (the field is owned by fields)
         return false;
       }
       has_key = true;
@@ -4311,11 +4311,13 @@ bool ServiceDef::Deserialize(Parser& parser,
   if (service->calls()) {
     for (uoffset_t i = 0; i < service->calls()->size(); ++i) {
       auto call = new RPCCall();
-      if (!call->Deserialize(parser, service->calls()->Get(i)) ||
-          calls.Add(call->name, call)) {
+      if (!call->Deserialize(parser, service->calls()->Get(i))) {
         delete call;
         return false;
       }
+      // Add() stores the call in its vector even when the name already
+      // exists, so the symbol table owns it in either case.
+      if (calls.Add(call->name, call)) return false;
     }
   }
   if (!DeserializeAttributes(parser, service->attributes())) return false;
@@ -4347,11 +4349,13 @@ bool EnumDef::Deserialize(Parser& parser, const reflection::Enum* _enum) {
   name = parser.UnqualifiedName(_enum->name()->str());
   for (uoffset_t i = 0; i < _enum->values()->size(); ++i) {
     auto val = new EnumVal();
-    if (!val->Deserialize(parser, _enum->values()->Get(i)) ||
-        vals.Add(val->name, val)) {
+    if (!val->Deserialize(parser, _enum->values()->Get(i))) {
       delete val;
       return false;
     }
+    // Add() stores the value in its vector even when the name already
+    // exists, so the symbol table owns it in either case.
+    if (vals.Add(val->name, val)) return false;
   }
   is_union = _enum->is_union();
   if (!underlying_type.Deserialize(parser, _enum->underlying_type())) {
@@ -4486,27 +4490,17 @@ bool Parser::Deserialize(const reflection::Schema* schema) {
     struct_def->bytesize = it->bytesize();
     struct_def->fixed = it->is_struct();
     struct_def->minalign = it->minalign();
-    if (structs_.Add(it->name()->str(), struct_def)) {
-      delete struct_def;
-      return false;
-    }
+    // Add() stores the definition in its vector even when the name already
+    // exists, so the symbol table owns it in either case.
+    if (structs_.Add(it->name()->str(), struct_def)) return false;
     auto type = new Type(BASE_TYPE_STRUCT, struct_def, nullptr);
-    if (types_.Add(it->name()->str(), type)) {
-      delete type;
-      return false;
-    }
+    if (types_.Add(it->name()->str(), type)) return false;
   }
   for (auto it = schema->enums()->begin(); it != schema->enums()->end(); ++it) {
     auto enum_def = new EnumDef();
-    if (enums_.Add(it->name()->str(), enum_def)) {
-      delete enum_def;
-      return false;
-    }
+    if (enums_.Add(it->name()->str(), enum_def)) return false;
     auto type = new Type(BASE_TYPE_UNION, nullptr, enum_def);
-    if (types_.Add(it->name()->str(), type)) {
-      delete type;
-      return false;
-    }
+    if (types_.Add(it->name()->str(), type)) return false;
   }
 
   // Now fields can refer to structs and enums by index.
@@ -4540,11 +4534,13 @@ bool Parser::Deserialize(const reflection::Schema* schema) {
       auto service_def = new ServiceDef();
       service_def->defined_namespace =
           GetNamespace(qualified_name, namespaces_, namespaces_index);
-      if (!service_def->Deserialize(*this, *it) ||
-          services_.Add(qualified_name, service_def)) {
+      if (!service_def->Deserialize(*this, *it)) {
         delete service_def;
         return false;
       }
+      // Add() stores the service in its vector even when the name already
+      // exists, so the symbol table owns it in either case.
+      if (services_.Add(qualified_name, service_def)) return false;
     }
   }
   advanced_features_ = schema->advanced_features();
