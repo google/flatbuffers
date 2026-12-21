@@ -4202,7 +4202,14 @@ bool StructDef::Deserialize(Parser& parser, const reflection::Object* object) {
       tmp_struct_size += field_def->padding;
     }
   }
-  FLATBUFFERS_ASSERT(static_cast<int>(tmp_struct_size) == object->bytesize());
+  // The padding is recomputed from the field offsets, which are not
+  // validated by reflection::VerifySchemaBuffer(), so a malformed binary
+  // schema can end up with a struct size that does not match the one that was
+  // serialized.
+  if (fixed && static_cast<int>(tmp_struct_size) != object->bytesize()) {
+    parser.error_ = "Struct " + name + " has an invalid size";
+    return false;
+  }
   return true;
 }
 
