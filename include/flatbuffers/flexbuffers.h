@@ -1969,8 +1969,22 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
     auto key_byte_with =
         static_cast<uint8_t>(ReadUInt64(p + byte_width, byte_width));
     if (!VerifyByteWidth(key_byte_with)) return false;
-    return VerifyVector(Reference(p, byte_width, key_byte_with, FBT_VECTOR_KEY),
-                        p - off, FBT_KEY);
+    if (!VerifyVector(Reference(p, byte_width, key_byte_with, FBT_VECTOR_KEY),
+                      p - off, FBT_KEY)) {
+      return false;
+    }
+    // The builder sorts map keys and emits exactly one key per value, and
+    // Map lookup binary-searches the keys. Reject buffers that break these
+    // invariants instead of letting lookup silently miss present keys.
+    auto keys = TypedVector(p - off, key_byte_with, FBT_KEY);
+    auto values_size = ReadUInt64(p + 2 * byte_width, byte_width);
+    if (!Check(keys.size() == values_size)) return false;
+    for (size_t i = 1; i < keys.size(); i++) {
+      if (!Check(strcmp(keys[i - 1].AsKey(), keys[i].AsKey()) < 0)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   bool VerifyKey(const uint8_t* p) {
