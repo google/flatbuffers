@@ -1650,7 +1650,7 @@ class TestByteLayout(unittest.TestCase):
       self.skipTest("NumPy is not installed")
 
     b = flatbuffers.Builder(64)
-    b.Bytes[:] = bytes(range(64))
+    b.Bytes[:] = bytearray(range(64))
     x = np.frombuffer(b.Bytes, dtype=np.uint8, count=32, offset=24)
     b.CreateNumpyVector(x)
     self.assertBuilderEquals(b, [32, 0, 0, 0] + list(range(24, 56)))
