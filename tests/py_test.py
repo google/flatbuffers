@@ -2350,6 +2350,24 @@ class TestAllCodePathsOfExampleSchema(unittest.TestCase):
     mon2 = _MONSTER.Monster.GetRootAs(b.Bytes, b.Head())
     self.assertFalse(mon2.InventoryIsNone())
 
+  def test_generated_inventory_bytes_match_scalar_path(self):
+    if flatbuffers.compat.PY2:
+      return
+
+    def build(data):
+      b = flatbuffers.Builder(0)
+      o = _MONSTER.MonsterCreateInventoryVector(b, data)
+      _MONSTER.MonsterStart(b)
+      _MONSTER.MonsterAddInventory(b, o)
+      b.Finish(_MONSTER.MonsterEnd(b))
+      return b.Output()
+
+    payload = b'\x00\x7f\x80\xff'
+    expected = build(list(payload))
+    self.assertEqual(expected, build(payload))
+    self.assertEqual(expected, build(bytearray(payload)))
+    self.assertEqual(expected, build(iter(payload)))
+
   def test_default_monster_color(self):
     self.assertEqual(_COLOR.Color.Blue, self.mon.Color())
 
