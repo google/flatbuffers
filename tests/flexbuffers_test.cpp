@@ -21,7 +21,61 @@ static bool IsAligned(const void* ptr, std::size_t alignment) {
   return q != nullptr && p == ptr && space == 2 * alignment;
 }
 
+// Hand-encode a one-byte-wide FlexBuffers map with the given keys (in the
+// given order) and num_values int values, so tests can build maps the
+// builder would never emit (unsorted/duplicate keys, key/value count
+// mismatch).
+static std::vector<uint8_t> MakeFlexMapBuffer(
+    const std::vector<const char*> &keys, size_t num_values) {
+  std::vector<uint8_t> buf;
+  std::vector<size_t> key_offsets;
+  for (auto key : keys) {
+    key_offsets.push_back(buf.size());
+    for (auto p = key; *p; p++) buf.push_back(static_cast<uint8_t>(*p));
+    buf.push_back(0);
+  }
+  // Keys vector: size, then a backward offset to each key.
+  buf.push_back(static_cast<uint8_t>(keys.size()));
+  auto keys_data = buf.size();
+  for (auto key_offset : key_offsets) {
+    buf.push_back(static_cast<uint8_t>(buf.size() - key_offset));
+  }
+  // Map prefix: offset to keys, key byte width, number of values.
+  buf.push_back(static_cast<uint8_t>(buf.size() - keys_data));
+  buf.push_back(1);
+  buf.push_back(static_cast<uint8_t>(num_values));
+  auto values_data = buf.size();
+  for (size_t i = 0; i < num_values; i++) {
+    buf.push_back(static_cast<uint8_t>(i + 1));
+  }
+  for (size_t i = 0; i < num_values; i++) {
+    // Packed type: FBT_INT, one byte wide.
+    buf.push_back(static_cast<uint8_t>(flexbuffers::FBT_INT << 2));
+  }
+  // Root reference to the map.
+  buf.push_back(static_cast<uint8_t>(buf.size() - values_data));
+  buf.push_back(static_cast<uint8_t>(flexbuffers::FBT_MAP << 2));
+  buf.push_back(1);
+  return buf;
+}
+
+static void FlexBuffersMapKeyInvariantTest() {
+  auto verify = [](const std::vector<uint8_t> &buf) {
+    return flexbuffers::VerifyBuffer(buf.data(), buf.size());
+  };
+  // Positive control: sorted, unique keys, one value per key.
+  TEST_ASSERT(verify(MakeFlexMapBuffer({"a", "b"}, 2)));
+  // Unsorted keys: binary-search lookup could miss a present key.
+  TEST_ASSERT(!verify(MakeFlexMapBuffer({"b", "a"}, 2)));
+  // Duplicate keys.
+  TEST_ASSERT(!verify(MakeFlexMapBuffer({"a", "a"}, 2)));
+  // More keys than values, and more values than keys.
+  TEST_ASSERT(!verify(MakeFlexMapBuffer({"a", "b"}, 1)));
+  TEST_ASSERT(!verify(MakeFlexMapBuffer({"a"}, 2)));
+}
+
 void FlexBuffersTest() {
+  FlexBuffersMapKeyInvariantTest();
   flexbuffers::Builder slb(512,
                            flexbuffers::BUILDER_FLAG_SHARE_KEYS_AND_STRINGS);
 
