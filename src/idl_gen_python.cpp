@@ -1534,6 +1534,25 @@ class PythonGenerator : public BaseGenerator {
     if (is_scalar_vector || is_struct_vector) {
       auto alignment = InlineAlignment(vector_type);
       auto elem_size = InlineSize(vector_type);
+      if (vector_type.base_type == BASE_TYPE_UCHAR &&
+          vector_type.enum_def == nullptr) {
+        // A schema type can be named "bytes" or "type". Derive these builtin
+        // identities from a literal so generated module globals cannot shadow
+        // them. Use exact types to preserve custom builders and iterables.
+        code += Indent + "if not flatbuffers.compat.PY2:\n";
+        code += Indent + Indent + "bytes_type = b\"\".__class__\n";
+        code += Indent + Indent + "exact_type = bytes_type.__class__\n";
+        code += Indent + Indent + "if (exact_type(data) is bytes_type\n";
+        code += Indent + Indent + Indent +
+                "and exact_type(builder) is flatbuffers.builder.Builder\n";
+        // The ordinary builder exposes its buffer. Keep bytearray subclasses
+        // and custom backing buffers on the original per-element path.
+        code += Indent + Indent + Indent +
+                "and exact_type(builder.Bytes) is "
+                "flatbuffers.compat.binary_types[1]):\n";
+        code += Indent + Indent + Indent +
+                "return builder.CreateByteVector(data)\n";
+      }
       code += Indent + "data = list(data)\n";
       code += Indent + "builder.StartVector(" + NumToString(elem_size) +
               ", len(data), " + NumToString(alignment) + ")\n";

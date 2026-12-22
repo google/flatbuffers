@@ -1760,6 +1760,13 @@ def MonsterStartInventoryVector(builder, numElems):
     return builder.StartVector(1, numElems, 1)
 
 def MonsterCreateInventoryVector(builder, data):
+    if not flatbuffers.compat.PY2:
+        bytes_type = b"".__class__
+        exact_type = bytes_type.__class__
+        if (exact_type(data) is bytes_type
+            and exact_type(builder) is flatbuffers.builder.Builder
+            and exact_type(builder.Bytes) is flatbuffers.compat.binary_types[1]):
+            return builder.CreateByteVector(data)
     data = list(data)
     builder.StartVector(1, len(data), 1)
     for item in reversed(data):
@@ -1816,6 +1823,13 @@ def MonsterStartTestnestedflatbufferVector(builder, numElems):
     return builder.StartVector(1, numElems, 1)
 
 def MonsterCreateTestnestedflatbufferVector(builder, data):
+    if not flatbuffers.compat.PY2:
+        bytes_type = b"".__class__
+        exact_type = bytes_type.__class__
+        if (exact_type(data) is bytes_type
+            and exact_type(builder) is flatbuffers.builder.Builder
+            and exact_type(builder.Bytes) is flatbuffers.compat.binary_types[1]):
+            return builder.CreateByteVector(data)
     data = list(data)
     builder.StartVector(1, len(data), 1)
     for item in reversed(data):
@@ -1908,6 +1922,13 @@ def MonsterStartFlexVector(builder, numElems):
     return builder.StartVector(1, numElems, 1)
 
 def MonsterCreateFlexVector(builder, data):
+    if not flatbuffers.compat.PY2:
+        bytes_type = b"".__class__
+        exact_type = bytes_type.__class__
+        if (exact_type(data) is bytes_type
+            and exact_type(builder) is flatbuffers.builder.Builder
+            and exact_type(builder.Bytes) is flatbuffers.compat.binary_types[1]):
+            return builder.CreateByteVector(data)
     data = list(data)
     builder.StartVector(1, len(data), 1)
     for item in reversed(data):
@@ -2057,6 +2078,13 @@ def MonsterStartTestrequirednestedflatbufferVector(builder, numElems):
     return builder.StartVector(1, numElems, 1)
 
 def MonsterCreateTestrequirednestedflatbufferVector(builder, data):
+    if not flatbuffers.compat.PY2:
+        bytes_type = b"".__class__
+        exact_type = bytes_type.__class__
+        if (exact_type(data) is bytes_type
+            and exact_type(builder) is flatbuffers.builder.Builder
+            and exact_type(builder.Bytes) is flatbuffers.compat.binary_types[1]):
+            return builder.CreateByteVector(data)
     data = list(data)
     builder.StartVector(1, len(data), 1)
     for item in reversed(data):
