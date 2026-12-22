@@ -1643,6 +1643,33 @@ class TestByteLayout(unittest.TestCase):
           self, lambda: b.CreateNumpyVector(x), NumpyRequiredForThisFeature
       )
 
+  def test_create_numpy_vector_overlapping_builder_buffer(self):
+    try:
+      import numpy as np
+    except ImportError:
+      self.skipTest("NumPy is not installed")
+
+    b = flatbuffers.Builder(64)
+    b.Bytes[:] = bytearray(range(64))
+    x = np.frombuffer(b.Bytes, dtype=np.uint8, count=32, offset=24)
+    b.CreateNumpyVector(x)
+    self.assertBuilderEquals(b, [32, 0, 0, 0] + list(range(24, 56)))
+
+  def test_create_numpy_vector_contiguous_and_strided(self):
+    try:
+      import numpy as np
+    except ImportError:
+      self.skipTest("NumPy is not installed")
+
+    pattern = np.array([0x1234, 0xFEDC, 0x5678, 0x0123], dtype="<u2")
+    x = np.tile(pattern, 1024)[::2]
+    expected = [0, 8, 0, 0] + [0x34, 0x12, 0x78, 0x56] * 1024
+    for data in (x, x.copy()):
+      b = flatbuffers.Builder(0)
+      b.CreateNumpyVector(data)
+      self.assertBuilderEquals(b, expected)
+
+
   def test_empty_vtable(self):
     b = flatbuffers.Builder(0)
     b.StartObject(0)

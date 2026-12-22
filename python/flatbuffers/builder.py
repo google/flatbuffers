@@ -535,20 +535,32 @@ class Builder(object):
 
     self.StartVector(x.itemsize, x.size, x.dtype.alignment)
 
-    # Ensure little endian byte ordering
-    if x.dtype.str[0] == "<":
-      x_lend = x
+    byte_order = x.dtype.str[0]
+    if (
+        type(x) is np.ndarray
+        # One-byte arrays also avoid the existing no-op byteswap. For
+        # multi-byte arrays, keep the simple path below one copy page.
+        and (byte_order == "|" or (byte_order == "<" and x.nbytes >= 4096))
+        and x.flags.c_contiguous
+        and type(self.Bytes) is bytearray
+    ):
+      # StartVector has already reserved the space. Copy between byte views
+      # to avoid allocating a packed payload and a temporary bytearray.
+      new_head = self.head - x.nbytes
+      source = memoryview_type(x).cast("B")
+      memoryview_type(self.Bytes)[new_head : self.head] = source
+      self.head = new_head
     else:
-      x_lend = x.byteswap(inplace=False)
-
-    # tobytes ensures c_contiguous ordering
-    payload = x_lend.tobytes(order="C")
-
-    # Calculate total length
-    payload_len = len(payload)
-    new_head = self.head - payload_len
-    self.head = new_head
-    self.Bytes[new_head : new_head + payload_len] = payload
+      # Preserve little-endian C-order bytes for all other inputs.
+      if byte_order == "<":
+        x_lend = x
+      else:
+        x_lend = x.byteswap(inplace=False)
+      payload = x_lend.tobytes(order="C")
+      payload_len = len(payload)
+      new_head = self.head - payload_len
+      self.head = new_head
+      self.Bytes[new_head : new_head + payload_len] = payload
 
     self.vectorNumElems = x.size
     return self.EndVector()
