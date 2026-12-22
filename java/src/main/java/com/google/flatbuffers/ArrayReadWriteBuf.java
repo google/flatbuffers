@@ -153,6 +153,9 @@ public class ArrayReadWriteBuf implements ReadWriteBuf {
 
   @Override
   public void set(int index, byte[] toCopy, int start, int length) {
+    if (index < 0 || start < 0 || length < 0 || start > toCopy.length - length) {
+      throw new ArrayIndexOutOfBoundsException();
+    }
     requestCapacity(index + length);
     System.arraycopy(toCopy, start, buffer, index, length);
   }

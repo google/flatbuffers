@@ -591,7 +591,9 @@ public class JavaTest {
 
     buf.put(source, source.length, 0);
     assertThat(buf.writePosition()).isEqualTo(2);
-    org.junit.Assert.assertThrows(IndexOutOfBoundsException.class, () -> buf.put(source, 3, 2));
+    byte[] before = buf.data();
+    org.junit.Assert.assertThrows(IndexOutOfBoundsException.class, () -> buf.put(source, 1, 5));
+    assertThat(buf.data()).isSameInstanceAs(before);
     assertThat(buf.writePosition()).isEqualTo(2);
   }
 
