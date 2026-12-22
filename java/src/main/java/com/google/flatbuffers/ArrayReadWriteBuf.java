@@ -153,7 +153,7 @@ public class ArrayReadWriteBuf implements ReadWriteBuf {
 
   @Override
   public void set(int index, byte[] toCopy, int start, int length) {
-    requestCapacity(index + (length - start));
+    requestCapacity(index + length);
     System.arraycopy(toCopy, start, buffer, index, length);
   }
 

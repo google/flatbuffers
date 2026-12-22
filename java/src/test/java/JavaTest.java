@@ -580,6 +580,22 @@ public class JavaTest {
   }
 
   @org.junit.Test
+  public void testArrayReadWriteBufSliceGrowth() {
+    ArrayReadWriteBuf buf = new ArrayReadWriteBuf(1);
+    byte[] source = {9, 8, 7, 6};
+
+    buf.put(source, 2, 2);
+    buf.set(2, source, 1, 2);
+    assertThat(buf.writePosition()).isEqualTo(2);
+    assertThat(Arrays.copyOf(buf.data(), 4)).isEqualTo(new byte[] {7, 6, 8, 7});
+
+    buf.put(source, source.length, 0);
+    assertThat(buf.writePosition()).isEqualTo(2);
+    org.junit.Assert.assertThrows(IndexOutOfBoundsException.class, () -> buf.put(source, 3, 2));
+    assertThat(buf.writePosition()).isEqualTo(2);
+  }
+
+  @org.junit.Test
   public void testFlexBuffersTest() {
     FlexBuffersBuilder builder =
         new FlexBuffersBuilder(
