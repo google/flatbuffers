@@ -224,7 +224,7 @@ public open class Table {
 
     public fun offset(vtableOffset: Int, offset: Offset<*>, bb: ReadWriteBuffer): Int {
       val vtable: Int = bb.capacity - offset.value
-      return bb.getShort(vtable + vtableOffset - bb.getInt(vtable)) + vtable
+      return (bb.getShort(vtable + vtableOffset - bb.getInt(vtable)).toInt() and 0xFFFF) + vtable
     }
 
     /**
