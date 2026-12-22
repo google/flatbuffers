@@ -96,7 +96,7 @@ public open class Table {
    * @return Returns an offset into the object, or `0` if the field is not present.
    */
   public fun offset(vtableOffset: Int): Int =
-    if (vtableOffset < vtableSize) bb.getShort(vtableStart + vtableOffset).toInt() else 0
+    if (vtableOffset < vtableSize) bb.getShort(vtableStart + vtableOffset).toInt() and 0xFFFF else 0
 
   /**
    * Retrieve a relative offset.
@@ -202,7 +202,7 @@ public open class Table {
     if (bb != emptyBuffer) {
       bufferPos = i
       vtableStart = bufferPos - bb.getInt(bufferPos)
-      vtableSize = bb.getShort(vtableStart).toInt()
+      vtableSize = bb.getShort(vtableStart).toInt() and 0xFFFF
     } else {
       bufferPos = 0
       vtableStart = 0
