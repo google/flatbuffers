@@ -1983,8 +1983,12 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
 #undef FLEX_CHECK_VERIFIED
 
   bool VerifyTerminator(const String& s) {
+    // The byte past the string data must exist and be the '\0' terminator
+    // the format requires, so that C-string use of String::c_str() cannot
+    // read out of bounds on a buffer that passed verification.
     return VerifyFromPointer(reinterpret_cast<const uint8_t*>(s.c_str()),
-                             s.size() + 1);
+                             s.size() + 1) &&
+           Check(s.c_str()[s.size()] == '\0');
   }
 
   bool VerifyRef(Reference r) {
