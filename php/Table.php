@@ -51,7 +51,7 @@ abstract class Table
     protected function __offset($vtable_offset)
     {
         $vtable = $this->bb_pos - $this->bb->getInt($this->bb_pos);
-        return $vtable_offset < $this->bb->getShort($vtable) ? $this->bb->getShort($vtable + $vtable_offset) : 0;
+        return $vtable_offset < ($this->bb->getShort($vtable) & 0xFFFF) ? ($this->bb->getShort($vtable + $vtable_offset) & 0xFFFF) : 0;
     }
 
     /**

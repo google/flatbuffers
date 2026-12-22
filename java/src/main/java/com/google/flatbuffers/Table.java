@@ -64,12 +64,12 @@ public class Table {
    * @return Returns an offset into the object, or `0` if the field is not present.
    */
   protected int __offset(int vtable_offset) {
-    return vtable_offset < vtable_size ? bb.getShort(vtable_start + vtable_offset) : 0;
+    return vtable_offset < vtable_size ? bb.getShort(vtable_start + vtable_offset) & 0xFFFF : 0;
   }
 
   protected static int __offset(int vtable_offset, int offset, ByteBuffer bb) {
     int vtable = bb.capacity() - offset;
-    return bb.getShort(vtable + vtable_offset - bb.getInt(vtable)) + vtable;
+    return (bb.getShort(vtable + vtable_offset - bb.getInt(vtable)) & 0xFFFF) + vtable;
   }
 
   /**
@@ -315,7 +315,7 @@ public class Table {
     if (bb != null) {
       bb_pos = _i;
       vtable_start = bb_pos - bb.getInt(bb_pos);
-      vtable_size = bb.getShort(vtable_start);
+      vtable_size = bb.getShort(vtable_start) & 0xFFFF;
     } else {
       bb_pos = 0;
       vtable_start = 0;

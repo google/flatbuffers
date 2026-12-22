@@ -42,13 +42,13 @@ namespace Google.FlatBuffers
         public int __offset(int vtableOffset)
         {
             int vtable = bb_pos - bb.GetInt(bb_pos);
-            return vtableOffset < bb.GetShort(vtable) ? (int)bb.GetShort(vtable + vtableOffset) : 0;
+            return vtableOffset < (bb.GetShort(vtable) & 0xFFFF) ? bb.GetShort(vtable + vtableOffset) & 0xFFFF : 0;
         }
 
         public static int __offset(int vtableOffset, int offset, ByteBuffer bb)
         {
             int vtable = bb.Length - offset;
-            return (int)bb.GetShort(vtable + vtableOffset - bb.GetInt(vtable)) + vtable;
+            return (bb.GetShort(vtable + vtableOffset - bb.GetInt(vtable)) & 0xFFFF) + vtable;
         }
 
         // Retrieve the relative offset stored at "offset"
