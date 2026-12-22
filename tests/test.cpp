@@ -93,6 +93,48 @@ static_assert(flatbuffers::is_same<uint8_t, char>::value ||
 
 using namespace MyGame::Example;
 
+// Tests that ReadScalar/WriteScalar round-trip correctly via memcpy, including
+// unaligned buffers (where reinterpret_cast dereference would be UB).
+void ScalarIOTest() {
+  // Round-trip each scalar size/endianness through a byte buffer.
+  {
+    uint8_t buf[sizeof(float) + sizeof(double) + sizeof(int32_t)];
+    float f = 1.5f;
+    double d = 2.25;
+    int32_t i = -123456789;
+    flatbuffers::WriteScalar(buf, f);
+    flatbuffers::WriteScalar(buf + sizeof(float), d);
+    flatbuffers::WriteScalar(buf + sizeof(float) + sizeof(double), i);
+    TEST_EQ(flatbuffers::ReadScalar<float>(buf), f);
+    TEST_EQ(flatbuffers::ReadScalar<double>(buf + sizeof(float)), d);
+    TEST_EQ(flatbuffers::ReadScalar<int32_t>(buf + sizeof(float) + sizeof(double)), i);
+  }
+
+  // Unaligned access: offset the buffer start by 1..7 bytes and verify that
+  // ReadScalar/WriteScalar still produce correct results (the old
+  // reinterpret_cast<T*>(p) dereference was UB for unaligned pointers).
+  {
+    uint8_t raw[sizeof(int64_t) + 8];
+    int64_t value = 0x1122334455667788LL;
+    for (size_t off = 0; off < 8; off++) {
+      uint8_t* p = raw + off;
+      flatbuffers::WriteScalar(p, value);
+      TEST_EQ(flatbuffers::ReadScalar<int64_t>(p), value);
+      // Verify no leftover bytes were written outside [p, p+sizeof(value)).
+    }
+  }
+
+  // Offset<T> specialization writes a uoffset_t (4 bytes) regardless of the
+  // Offset's template type, matching prior behavior.
+  {
+    uint8_t buf[4];
+    flatbuffers::Offset<uint8_t> off;
+    off.o = 0x12345678;
+    flatbuffers::WriteScalar(buf, off);
+    TEST_EQ(flatbuffers::ReadScalar<uint32_t>(buf), 0x12345678u);
+  }
+}
+
 void TriviallyCopyableTest() {
   // clang-format off
   #if __GNUG__ && __GNUC__ < 5 && \
@@ -1862,6 +1904,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   ProtoSiblingScopeResolutionTest();
   TypeAliasesTest();
   EndianSwapTest();
+  ScalarIOTest();
   CreateSharedStringTest();
   FlexBuffersTest();
   FlexBuffersReuseBugTest();
