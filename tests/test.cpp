@@ -16,6 +16,7 @@
 #include <stdint.h>
 
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <string>
@@ -34,6 +35,7 @@
 #include "third_party/absl/container/flat_hash_set.h"
 #endif
 #include "alignment_test.h"
+#include "binary_annotator_test.h"
 #include "cross_namespace_pack_test_generated.h"
 #include "default_vectors_strings_test.h"
 #include "evolution_test.h"
@@ -211,6 +213,21 @@ void InvalidNestedFlatbufferTest(const std::string& tests_data_path) {
 }
 
 void UnionVectorTest(const std::string& tests_data_path) {
+  // Keep the historical pointer-based UnPack API unambiguous in C++11.
+  auto unpack = &CharacterUnion::UnPack;
+  const Rapunzel* typed_payload = nullptr;
+  (void)CharacterUnion::UnPack(typed_payload, Character_NONE, nullptr);
+  (void)CharacterUnion::UnPack(nullptr, Character_NONE, nullptr);
+  (void)unpack(typed_payload, Character_NONE, nullptr);
+  (void)unpack(nullptr, Character_NONE, nullptr);
+  int getter_calls = 0;
+  (void)CharacterUnion::UnPackLazy(
+      [&getter_calls]() -> const void* {
+        ++getter_calls;
+        return nullptr;
+      },
+      Character_NONE, nullptr);
+  TEST_EQ(getter_calls, 0);
   // load FlatBuffer fbs schema and json.
   std::string schemafile, jsonfile;
   TEST_EQ(flatbuffers::LoadFile(
@@ -252,6 +269,99 @@ void UnionVectorTest(const std::string& tests_data_path) {
                   fbb.CreateStruct(Rapunzel(/*hair_length=*/6)).Union(),
                   fbb.CreateVector(types), fbb.CreateVector(characters));
   FinishMovieBuffer(fbb, movie_offset);
+
+  parser.Serialize();
+  const auto* union_schema = reflection::GetSchema(parser.builder_.GetBufferPointer());
+  TEST_NOTNULL(union_schema);
+  TEST_EQ(flatbuffers::Verify(*union_schema, *union_schema->root_table(),
+                              fbb.GetBufferPointer(), fbb.GetSize()),
+          true);
+
+  // Unknown union tags are tolerated for forward compatibility, but the
+  // associated vector offset still has to point inside the verified buffer.
+  std::vector<uint8_t> unknown_tag_buffer(
+      fbb.GetBufferPointer(), fbb.GetBufferPointer() + fbb.GetSize());
+  auto* unknown_tag_movie = GetMutableMovie(unknown_tag_buffer.data());
+  unknown_tag_movie->mutable_characters_type()->Mutate(0, 255);
+  flatbuffers::Verifier unknown_tag_verifier(unknown_tag_buffer.data(),
+                                             unknown_tag_buffer.size());
+  TEST_EQ(VerifyMovieBuffer(unknown_tag_verifier), true);
+
+  // A recognized tag requires a non-null payload. NONE and unknown tags may
+  // have a zero offset, which must not be interpreted as a table at the slot.
+  std::vector<uint8_t> null_known_payload_buffer(
+      fbb.GetBufferPointer(), fbb.GetBufferPointer() + fbb.GetSize());
+  auto* null_known_payload_movie =
+      GetMutableMovie(null_known_payload_buffer.data());
+  flatbuffers::WriteScalar<flatbuffers::uoffset_t>(
+      const_cast<uint8_t*>(
+          null_known_payload_movie->mutable_characters()->Data()),
+      0);
+  flatbuffers::Verifier null_known_payload_verifier(
+      null_known_payload_buffer.data(), null_known_payload_buffer.size());
+  TEST_EQ(VerifyMovieBuffer(null_known_payload_verifier), false);
+
+  std::vector<uint8_t> null_none_payload_buffer = null_known_payload_buffer;
+  auto* null_none_payload_movie =
+      GetMutableMovie(null_none_payload_buffer.data());
+  null_none_payload_movie->mutable_characters_type()->Mutate(0, Character_NONE);
+  flatbuffers::Verifier null_none_payload_verifier(
+      null_none_payload_buffer.data(), null_none_payload_buffer.size());
+  TEST_EQ(VerifyMovieBuffer(null_none_payload_verifier), true);
+
+  std::vector<uint8_t> null_unknown_payload_buffer = unknown_tag_buffer;
+  auto* null_unknown_payload_movie =
+      GetMutableMovie(null_unknown_payload_buffer.data());
+  flatbuffers::WriteScalar<flatbuffers::uoffset_t>(
+      const_cast<uint8_t*>(
+          null_unknown_payload_movie->mutable_characters()->Data()),
+      0);
+  flatbuffers::Verifier null_unknown_payload_verifier(
+      null_unknown_payload_buffer.data(), null_unknown_payload_buffer.size());
+  TEST_EQ(VerifyMovieBuffer(null_unknown_payload_verifier), true);
+
+  std::vector<uint8_t> invalid_union_offset_buffer = unknown_tag_buffer;
+  auto* invalid_union_movie =
+      GetMutableMovie(invalid_union_offset_buffer.data());
+  auto* invalid_union_values = invalid_union_movie->mutable_characters();
+  flatbuffers::WriteScalar<flatbuffers::uoffset_t>(
+      const_cast<uint8_t*>(invalid_union_values->Data()), 0x7fffffffU);
+  flatbuffers::Verifier invalid_union_verifier(
+      invalid_union_offset_buffer.data(), invalid_union_offset_buffer.size());
+  TEST_EQ(VerifyMovieBuffer(invalid_union_verifier), false);
+
+  // Advance through the whole vector and reject a bad final slot.
+  std::vector<uint8_t> invalid_last_union_offset_buffer = unknown_tag_buffer;
+  auto* invalid_last_union_movie =
+      GetMutableMovie(invalid_last_union_offset_buffer.data());
+  auto* invalid_last_union_values =
+      invalid_last_union_movie->mutable_characters();
+  const auto last_union_index = invalid_last_union_values->size() - 1;
+  invalid_last_union_values->Mutate(
+      last_union_index, flatbuffers::Offset<void>(0x7fffffffU));
+  flatbuffers::Verifier invalid_last_union_verifier(
+      invalid_last_union_offset_buffer.data(),
+      invalid_last_union_offset_buffer.size());
+  TEST_EQ(VerifyMovieBuffer(invalid_last_union_verifier), false);
+
+  MovieT unpacked_invalid_union;
+  GetMovie(invalid_union_offset_buffer.data())
+      ->UnPackTo(&unpacked_invalid_union);
+  TEST_EQ(unpacked_invalid_union.characters[0].value == nullptr, true);
+
+  std::vector<uint8_t> invalid_none_offset_buffer = unknown_tag_buffer;
+  auto* invalid_none_movie = GetMutableMovie(invalid_none_offset_buffer.data());
+  invalid_none_movie->mutable_characters_type()->Mutate(0, 0);
+  auto* invalid_none_values = invalid_none_movie->mutable_characters();
+  flatbuffers::WriteScalar<flatbuffers::uoffset_t>(
+      const_cast<uint8_t*>(invalid_none_values->Data()), 0x7fffffffU);
+  flatbuffers::Verifier invalid_none_verifier(
+      invalid_none_offset_buffer.data(), invalid_none_offset_buffer.size());
+  TEST_EQ(VerifyMovieBuffer(invalid_none_verifier), false);
+  TEST_EQ(flatbuffers::Verify(*union_schema, *union_schema->root_table(),
+                              invalid_none_offset_buffer.data(),
+                              invalid_none_offset_buffer.size()),
+          false);
 
   flatbuffers::Verifier verifier(fbb.GetBufferPointer(), fbb.GetSize());
   TEST_EQ(VerifyMovieBuffer(verifier), true);
@@ -313,6 +423,25 @@ void UnionVectorTest(const std::string& tests_data_path) {
 
   TestMovie(repacked_movie);
 
+  // Reusing native output objects must release their previous union values.
+  {
+    MovieT reused;
+    repacked_movie->UnPackTo(&reused);
+    repacked_movie->UnPackTo(&reused);
+    TEST_EQ(reused.main_character.type, Character_Rapunzel);
+    TEST_NOTNULL(reused.main_character.AsRapunzel());
+    TEST_EQ(reused.characters.size(), 5);
+    TEST_EQ(reused.characters[0].AsBelle()->books_read(), 7);
+
+    flatbuffers::FlatBufferBuilder none_fbb;
+    const auto none_movie_offset =
+        CreateMovie(none_fbb, Character_NONE, 0, 0, 0);
+    FinishMovieBuffer(none_fbb, none_movie_offset);
+    GetMovie(none_fbb.GetBufferPointer())->UnPackTo(&reused);
+    TEST_EQ(reused.main_character.type, Character_NONE);
+    TEST_NULL(reused.main_character.value);
+    TEST_EQ(reused.characters.size(), 0);
+  }
   // Generate text using mini-reflection.
   auto s =
       flatbuffers::FlatBufferToString(fbb.GetBufferPointer(), MovieTypeTable());
@@ -439,6 +568,28 @@ void UninitializedVectorTest() {
   TEST_EQ(test_0->b(), 20);
   TEST_EQ(test_1->a(), 30);
   TEST_EQ(test_1->b(), 40);
+}
+
+void StringLessThanTest() {
+  const char prefix[] = {'a', '\0', 'b'};
+  const char longer[] = {'a', '\0', 'b', 'x'};
+  const char embedded_less[] = {'a', '\0', 'b'};
+  const char embedded_greater[] = {'a', '\0', 'c'};
+  const char high_byte[] = {static_cast<char>(0x80)};
+  const char ascii_byte[] = {'z'};
+  TEST_EQ(StringLessThan(prefix, sizeof(prefix), longer, sizeof(longer)), true);
+  TEST_EQ(StringLessThan(longer, sizeof(longer), prefix, sizeof(prefix)),
+          false);
+  TEST_EQ(StringLessThan(embedded_less, sizeof(embedded_less), embedded_greater,
+                         sizeof(embedded_greater)),
+          true);
+  TEST_EQ(StringLessThan(high_byte, sizeof(high_byte), ascii_byte,
+                         sizeof(ascii_byte)),
+          false);
+  TEST_EQ(StringLessThan(ascii_byte, sizeof(ascii_byte), high_byte,
+                         sizeof(high_byte)),
+          true);
+  TEST_EQ(StringLessThan(nullptr, 0, prefix, sizeof(prefix)), true);
 }
 
 void EqualOperatorTest() {
@@ -624,6 +775,9 @@ void FlatbuffersSpanTest() {
   span<char> c3;
   TEST_EQ(c3.size(), 0);
   TEST_ASSERT(c1.empty() && c2.empty() && c3.empty());
+  TEST_ASSERT(c1.begin() == c1.end());
+  TEST_ASSERT(c2.begin() == c2.end());
+  TEST_ASSERT(c3.begin() == c3.end());
 
   int i_data7[7] = {0, 1, 2, 3, 4, 5, 6};
   span<int, 7> i1(&i_data7[0], 7);
@@ -632,6 +786,7 @@ void FlatbuffersSpanTest() {
   TEST_EQ(i1.empty(), false);
   TEST_EQ(i1.size(), i2.size());
   TEST_EQ(i1.data(), i_data7);
+  TEST_ASSERT(i1.begin() != i1.end());
   TEST_EQ(i1[2], 2);
   // Make const span from a non-const one.
   span<const int, 7> i3(i1);
@@ -690,6 +845,17 @@ void FlatbuffersSpanTest() {}
 // VS10 does not support typed enums, exclude from tests
 #if !defined(_MSC_VER) || _MSC_VER >= 1700
 void FixedLengthArrayTest() {
+  // A fixed-extent span emulation can become empty if constructed with a
+  // mismatched count. CopyFromSpan must leave the destination untouched.
+  uint8_t short_copy_destination[3] = {1, 2, 3};
+  const uint8_t short_copy_source[1] = {9};
+  flatbuffers::span<const uint8_t, 3> short_copy_span(short_copy_source, 1);
+  flatbuffers::CastToArray(short_copy_destination)
+      .CopyFromSpan(short_copy_span);
+  TEST_EQ(short_copy_destination[0], 1);
+  TEST_EQ(short_copy_destination[1], 2);
+  TEST_EQ(short_copy_destination[2], 3);
+
   // Generate an ArrayTable containing one ArrayStruct.
   flatbuffers::FlatBufferBuilder fbb;
   MyGame::Example::NestedStruct nStruct0(MyGame::Example::TestEnum::B);
@@ -1318,6 +1484,42 @@ void SizeVerifierTest() {
 
   // Verify that the size verifier computed the correct size.
   TEST_EQ(length, size_verifier.GetComputedSize());
+
+  // A 64-bit size prefix may leave room for the root offset but not its file
+  // identifier. Reject it before reading the identifier past this buffer.
+  uint8_t truncated_size_prefixed[sizeof(flatbuffers::uoffset64_t) +
+                                  sizeof(flatbuffers::uoffset_t)] = {};
+  flatbuffers::WriteScalar<flatbuffers::uoffset64_t>(
+      truncated_size_prefixed, sizeof(flatbuffers::uoffset_t));
+  flatbuffers::Verifier truncated_verifier(truncated_size_prefixed,
+                                           sizeof(truncated_size_prefixed));
+  const bool accepts_truncated =
+      truncated_verifier
+          .VerifySizePrefixedBuffer<Monster, flatbuffers::uoffset64_t>(
+              MonsterIdentifier());
+  TEST_EQ(false, accepts_truncated);
+
+  // An oversized 64-bit prefix must not wrap when the prefix length is added
+  // to it, even when the following payload is otherwise valid.
+  flatbuffers::FlatBufferBuilder payload_builder;
+  FinishMonsterBuffer(
+      payload_builder,
+      CreateMonster(payload_builder, nullptr, 0, 0,
+                    payload_builder.CreateString("SizePrefixOverflow")));
+  std::vector<uint8_t> overflow_buffer(sizeof(flatbuffers::uoffset64_t) +
+                                       payload_builder.GetSize());
+  flatbuffers::WriteScalar<flatbuffers::uoffset64_t>(
+      overflow_buffer.data(),
+      flatbuffers::numeric_limits<flatbuffers::uoffset64_t>::max());
+  std::memcpy(overflow_buffer.data() + sizeof(flatbuffers::uoffset64_t),
+              payload_builder.GetBufferPointer(), payload_builder.GetSize());
+  flatbuffers::Verifier overflow_verifier(overflow_buffer.data(),
+                                          overflow_buffer.size());
+  const bool accepts_wrapped_prefix =
+      overflow_verifier
+          .VerifySizePrefixedBuffer<Monster, flatbuffers::uoffset64_t>(
+              MonsterIdentifier());
+  TEST_EQ(false, accepts_wrapped_prefix);
 }
 
 template <class T, class Container>
@@ -1728,11 +1930,11 @@ static void Offset64Tests() {
 void CrossNamespacePackTest() {
   // Build a Consumer with a cross-namespace TableWithNative reference.
   foo::ConsumerT consumer;
-  consumer.c1 = std::make_unique<native::TableWithNativeT>();
+  consumer.c1.reset(new native::TableWithNativeT());
   consumer.c1->value = 42;
 
   // Add a vector element too.
-  consumer.c2.push_back(std::make_unique<native::TableWithNativeT>());
+  consumer.c2.emplace_back(new native::TableWithNativeT());
   consumer.c2[0]->value = 99;
 
   // Pack and verify round-trip.
@@ -1740,7 +1942,7 @@ void CrossNamespacePackTest() {
   fbb.Finish(foo::Consumer::Pack(fbb, &consumer));
 
   auto* packed = flatbuffers::GetRoot<foo::Consumer>(fbb.GetBufferPointer());
-  auto unpacked = packed->UnPack();
+  std::unique_ptr<foo::ConsumerT> unpacked(packed->UnPack());
   TEST_EQ(unpacked->c1->value, 42);
   TEST_EQ(unpacked->c2.size(), 1);
   TEST_EQ(unpacked->c2[0]->value, 99);
@@ -1799,6 +2001,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
 
   SizePrefixedTest();
 
+  MisalignedVectorVerifierTest();
   AlignmentTest();
 
 #ifndef FLATBUFFERS_NO_FILE_TESTS
@@ -1868,8 +2071,10 @@ int FlatBufferTests(const std::string& tests_data_path) {
   FlexBuffersDeprecatedTest();
   UninitializedVectorTest();
   EqualOperatorTest();
+  StringLessThanTest();
   NumericUtilsTest();
   IsAsciiUtilsTest();
+  BoundedUTF8Test();
   ValidFloatTest();
   InvalidFloatTest();
   FixedLengthArrayTest();
@@ -1886,6 +2091,9 @@ int FlatBufferTests(const std::string& tests_data_path) {
   WarningsAsErrorsTest();
   NestedVerifierTest();
   SizeVerifierTest();
+  BinaryAnnotatorHandlesMissingUnionTypeTest();
+  BinaryAnnotatorRejectsInvalidTypeIndexTest();
+  BinaryAnnotatorRejectsMismatchedUnionEnumIndexTest();
   PrivateAnnotationsLeaks();
   JsonUnsortedArrayTest();
   VectorSpanTest();

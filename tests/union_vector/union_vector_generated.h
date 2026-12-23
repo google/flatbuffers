@@ -98,7 +98,7 @@ inline const char * const *EnumNamesCharacter() {
 inline const char *EnumNameCharacter(Character e) {
   if (::flatbuffers::IsOutRange(e, Character_NONE, Character_Unused)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesCharacter()[index];
+  return *std::next(EnumNamesCharacter(), index);
 }
 
 struct CharacterUnion {
@@ -119,6 +119,7 @@ struct CharacterUnion {
   void Reset();
 
   static void *UnPack(const void *obj, enum Character type, const ::flatbuffers::resolver_function_t *resolver);
+  template <typename T> static void *UnPackLazy(const T& getter, Character type, const ::flatbuffers::resolver_function_t *resolver);
   ::flatbuffers::Offset<void> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr) const;
 
   AttackerT *AsMuLan() {
@@ -247,7 +248,7 @@ inline const char * const *EnumNamesGadget() {
 inline const char *EnumNameGadget(Gadget e) {
   if (::flatbuffers::IsOutRange(e, Gadget_NONE, Gadget_HandFan)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesGadget()[index];
+  return *std::next(EnumNamesGadget(), index);
 }
 
 template<typename T> struct GadgetTraits {
@@ -302,6 +303,7 @@ struct GadgetUnion {
   }
 
   static void *UnPack(const void *obj, enum Gadget type, const ::flatbuffers::resolver_function_t *resolver);
+  template <typename T> static void *UnPackLazy(const T& getter, Gadget type, const ::flatbuffers::resolver_function_t *resolver);
   ::flatbuffers::Offset<void> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr) const;
 
   FallingTub *AsFallingTub() {
@@ -828,10 +830,10 @@ inline MovieT *Movie::UnPack(const ::flatbuffers::resolver_function_t *_resolver
 inline void Movie::UnPackTo(MovieT *_o, const ::flatbuffers::resolver_function_t *_resolver) const {
   (void)_o;
   (void)_resolver;
-  { auto _e = main_character_type(); _o->main_character.type = _e; }
-  { auto _e = main_character(); if (_e) _o->main_character.value = CharacterUnion::UnPack(_e, main_character_type(), _resolver); }
-  { auto _e = characters_type(); if (_e) { _o->characters.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { _o->characters[_i].type = static_cast<Character>(_e->Get(_i)); } } else { _o->characters.resize(0); } }
-  { auto _e = characters(); if (_e) { _o->characters.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { _o->characters[_i].value = CharacterUnion::UnPack(_e->Get(_i), characters_type()->GetEnum<Character>(_i), _resolver); } } else { _o->characters.resize(0); } }
+  { auto _e = main_character_type(); _o->main_character.Reset(); _o->main_character.type = _e; }
+  { auto _e = main_character(); if (_e) _o->main_character.value = CharacterUnion::UnPackLazy([&]() { return _e; }, main_character_type(), _resolver); }
+  { auto _e = characters_type(); if (_e) { _o->characters.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { _o->characters[_i].Reset(); _o->characters[_i].type = static_cast<Character>(_e->Get(_i)); } } else { _o->characters.resize(0); } }
+  { auto _e = characters(); if (_e) { _o->characters.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { _o->characters[_i].value = CharacterUnion::UnPackLazy([&]() { return _e->Get(_i); }, _o->characters[_i].type, _resolver); } } else { _o->characters.resize(0); } }
 }
 
 inline ::flatbuffers::Offset<Movie> CreateMovie(::flatbuffers::FlatBufferBuilder &_fbb, const MovieT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -861,23 +863,29 @@ inline bool VerifyCharacter(::flatbuffers::VerifierTemplate<B> &verifier, const 
       return true;
     }
     case Character_MuLan: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const Attacker *>(obj);
       return verifier.VerifyTable(ptr);
     }
     case Character_Rapunzel: {
+      if (!obj) return false;
       return verifier.template VerifyField<Rapunzel>(static_cast<const uint8_t *>(obj), 0, 4);
     }
     case Character_Belle: {
+      if (!obj) return false;
       return verifier.template VerifyField<BookReader>(static_cast<const uint8_t *>(obj), 0, 4);
     }
     case Character_BookFan: {
+      if (!obj) return false;
       return verifier.template VerifyField<BookReader>(static_cast<const uint8_t *>(obj), 0, 4);
     }
     case Character_Other: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const ::flatbuffers::String *>(obj);
       return verifier.VerifyString(ptr);
     }
     case Character_Unused: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const ::flatbuffers::String *>(obj);
       return verifier.VerifyString(ptr);
     }
@@ -889,40 +897,52 @@ template <bool B>
 inline bool VerifyCharacterVector(::flatbuffers::VerifierTemplate<B> &verifier, const ::flatbuffers::Vector<::flatbuffers::Offset<void>> *values, const ::flatbuffers::Vector<uint8_t> *types) {
   if (!values || !types) return !values && !types;
   if (values->size() != types->size()) return false;
+  if (!verifier.VerifyVector(values) ||
+      !verifier.VerifyVector(types)) return false;
+  auto values_data = values->Data();
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
-    if (!VerifyCharacter(
-        verifier,  values->Get(i), types->GetEnum<Character>(i))) {
+    const auto type = types->GetEnum<Character>(i);
+    const uint8_t *value = nullptr;
+    if (!verifier.GetOffsetPointerFromVerifiedSlot(
+        values_data, &value) ||
+        !VerifyCharacter(verifier, value, type)) {
       return false;
     }
+    values_data = ::std::next(
+        values_data, sizeof(::flatbuffers::uoffset_t));
   }
   return true;
 }
 
 inline void *CharacterUnion::UnPack(const void *obj, enum Character type, const ::flatbuffers::resolver_function_t *resolver) {
+  return UnPackLazy([&]() { return obj; }, type, resolver);
+}
+
+template <typename T> inline void *CharacterUnion::UnPackLazy(const T& getter, Character type, const ::flatbuffers::resolver_function_t *resolver) {
   (void)resolver;
   switch (type) {
     case Character_MuLan: {
-      auto ptr = reinterpret_cast<const Attacker *>(obj);
+      auto ptr = reinterpret_cast<const Attacker *>(getter());
       return ptr->UnPack(resolver);
     }
     case Character_Rapunzel: {
-      auto ptr = reinterpret_cast<const Rapunzel *>(obj);
+      auto ptr = reinterpret_cast<const Rapunzel *>(getter());
       return new Rapunzel(*ptr);
     }
     case Character_Belle: {
-      auto ptr = reinterpret_cast<const BookReader *>(obj);
+      auto ptr = reinterpret_cast<const BookReader *>(getter());
       return new BookReader(*ptr);
     }
     case Character_BookFan: {
-      auto ptr = reinterpret_cast<const BookReader *>(obj);
+      auto ptr = reinterpret_cast<const BookReader *>(getter());
       return new BookReader(*ptr);
     }
     case Character_Other: {
-      auto ptr = reinterpret_cast<const ::flatbuffers::String *>(obj);
+      auto ptr = reinterpret_cast<const ::flatbuffers::String *>(getter());
       return new std::string(ptr->c_str(), ptr->size());
     }
     case Character_Unused: {
-      auto ptr = reinterpret_cast<const ::flatbuffers::String *>(obj);
+      auto ptr = reinterpret_cast<const ::flatbuffers::String *>(getter());
       return new std::string(ptr->c_str(), ptr->size());
     }
     default: return nullptr;
@@ -1036,9 +1056,11 @@ inline bool VerifyGadget(::flatbuffers::VerifierTemplate<B> &verifier, const voi
       return true;
     }
     case Gadget_FallingTub: {
+      if (!obj) return false;
       return verifier.template VerifyField<FallingTub>(static_cast<const uint8_t *>(obj), 0, 4);
     }
     case Gadget_HandFan: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const HandFan *>(obj);
       return verifier.VerifyTable(ptr);
     }
@@ -1050,24 +1072,36 @@ template <bool B>
 inline bool VerifyGadgetVector(::flatbuffers::VerifierTemplate<B> &verifier, const ::flatbuffers::Vector<::flatbuffers::Offset<void>> *values, const ::flatbuffers::Vector<uint8_t> *types) {
   if (!values || !types) return !values && !types;
   if (values->size() != types->size()) return false;
+  if (!verifier.VerifyVector(values) ||
+      !verifier.VerifyVector(types)) return false;
+  auto values_data = values->Data();
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
-    if (!VerifyGadget(
-        verifier,  values->Get(i), types->GetEnum<Gadget>(i))) {
+    const auto type = types->GetEnum<Gadget>(i);
+    const uint8_t *value = nullptr;
+    if (!verifier.GetOffsetPointerFromVerifiedSlot(
+        values_data, &value) ||
+        !VerifyGadget(verifier, value, type)) {
       return false;
     }
+    values_data = ::std::next(
+        values_data, sizeof(::flatbuffers::uoffset_t));
   }
   return true;
 }
 
 inline void *GadgetUnion::UnPack(const void *obj, enum Gadget type, const ::flatbuffers::resolver_function_t *resolver) {
+  return UnPackLazy([&]() { return obj; }, type, resolver);
+}
+
+template <typename T> inline void *GadgetUnion::UnPackLazy(const T& getter, Gadget type, const ::flatbuffers::resolver_function_t *resolver) {
   (void)resolver;
   switch (type) {
     case Gadget_FallingTub: {
-      auto ptr = reinterpret_cast<const FallingTub *>(obj);
+      auto ptr = reinterpret_cast<const FallingTub *>(getter());
       return new FallingTub(*ptr);
     }
     case Gadget_HandFan: {
-      auto ptr = reinterpret_cast<const HandFan *>(obj);
+      auto ptr = reinterpret_cast<const HandFan *>(getter());
       return ptr->UnPack(resolver);
     }
     default: return nullptr;

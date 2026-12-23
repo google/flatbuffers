@@ -54,7 +54,7 @@ inline const char * const *EnumNamesEnum() {
 inline const char *EnumNameEnum(Enum e) {
   if (::flatbuffers::IsOutRange(e, Enum::King, Enum::Queen)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesEnum()[index];
+  return *std::next(EnumNamesEnum(), index);
 }
 
 enum class Union : uint8_t {
@@ -87,7 +87,7 @@ inline const char * const *EnumNamesUnion() {
 inline const char *EnumNameUnion(Union e) {
   if (::flatbuffers::IsOutRange(e, Union::NONE, Union::TableB)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesUnion()[index];
+  return *std::next(EnumNamesUnion(), index);
 }
 
 template<typename T> struct UnionTraits {
@@ -471,10 +471,12 @@ inline bool VerifyUnion(::flatbuffers::VerifierTemplate<B> &verifier, const void
       return true;
     }
     case Union::TableA: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const Evolution::V1::TableA *>(obj);
       return verifier.VerifyTable(ptr);
     }
     case Union::TableB: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const Evolution::V1::TableB *>(obj);
       return verifier.VerifyTable(ptr);
     }
@@ -486,11 +488,19 @@ template <bool B>
 inline bool VerifyUnionVector(::flatbuffers::VerifierTemplate<B> &verifier, const ::flatbuffers::Vector<::flatbuffers::Offset<void>> *values, const ::flatbuffers::Vector<Union> *types) {
   if (!values || !types) return !values && !types;
   if (values->size() != types->size()) return false;
+  if (!verifier.VerifyVector(values) ||
+      !verifier.VerifyVector(types)) return false;
+  auto values_data = values->Data();
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
-    if (!VerifyUnion(
-        verifier,  values->Get(i), types->GetEnum<Union>(i))) {
+    const auto type = types->GetEnum<Union>(i);
+    const uint8_t *value = nullptr;
+    if (!verifier.GetOffsetPointerFromVerifiedSlot(
+        values_data, &value) ||
+        !VerifyUnion(verifier, value, type)) {
       return false;
     }
+    values_data = ::std::next(
+        values_data, sizeof(::flatbuffers::uoffset_t));
   }
   return true;
 }

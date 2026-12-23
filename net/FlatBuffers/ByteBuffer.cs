@@ -41,10 +41,9 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
-#if ENABLE_SPAN_T && UNSAFE_BYTEBUFFER
-using System.Buffers.Binary;
-#else
 using System.IO;
+#if (ENABLE_SPAN_T && UNSAFE_BYTEBUFFER) || NETSTANDARD2_1_OR_GREATER || NET5_0_OR_GREATER
+using System.Buffers.Binary;
 #endif
 
 #if ENABLE_SPAN_T && !UNSAFE_BYTEBUFFER
@@ -369,6 +368,19 @@ namespace Google.FlatBuffers
         // Helper functions for the safe (but slower) version.
         protected void WriteLittleEndian(int offset, int count, ulong data)
         {
+#if NETSTANDARD2_1_OR_GREATER || NET5_0_OR_GREATER
+            if (BitConverter.IsLittleEndian)
+            {
+                var span = _buffer.Buffer.AsSpan(offset, count);
+                switch (count)
+                {
+                    case 1: span[0] = (byte)data; return;
+                    case 2: BinaryPrimitives.WriteUInt16LittleEndian(span, (ushort)data); return;
+                    case 4: BinaryPrimitives.WriteUInt32LittleEndian(span, (uint)data); return;
+                    case 8: BinaryPrimitives.WriteUInt64LittleEndian(span, data); return;
+                }
+            }
+#endif
             if (BitConverter.IsLittleEndian)
             {
                 for (int i = 0; i < count; i++)
@@ -388,6 +400,19 @@ namespace Google.FlatBuffers
         protected ulong ReadLittleEndian(int offset, int count)
         {
             AssertOffsetAndLength(offset, count);
+#if NETSTANDARD2_1_OR_GREATER || NET5_0_OR_GREATER
+            if (BitConverter.IsLittleEndian)
+            {
+                var span = _buffer.Buffer.AsSpan(offset, count);
+                switch (count)
+                {
+                    case 1: return span[0];
+                    case 2: return BinaryPrimitives.ReadUInt16LittleEndian(span);
+                    case 4: return BinaryPrimitives.ReadUInt32LittleEndian(span);
+                    case 8: return BinaryPrimitives.ReadUInt64LittleEndian(span);
+                }
+            }
+#endif
             ulong r = 0;
             if (BitConverter.IsLittleEndian)
             {

@@ -133,7 +133,7 @@ inline const char * const *EnumNamesColor() {
 inline const char *EnumNameColor(Color e) {
   if (::flatbuffers::IsOutRange(e, Color::Red, Color::Blue)) return "";
   const size_t index = static_cast<size_t>(e) - static_cast<size_t>(Color::Red);
-  return EnumNamesColor()[index];
+  return *std::next(EnumNamesColor(), index);
 }
 
 enum class Race : int8_t {
@@ -169,7 +169,7 @@ inline const char * const *EnumNamesRace() {
 inline const char *EnumNameRace(Race e) {
   if (::flatbuffers::IsOutRange(e, Race::None, Race::Elf)) return "";
   const size_t index = static_cast<size_t>(e) - static_cast<size_t>(Race::None);
-  return EnumNamesRace()[index];
+  return *std::next(EnumNamesRace(), index);
 }
 
 enum class LongEnum : uint64_t {
@@ -232,7 +232,7 @@ inline const char * const *EnumNamesAny() {
 inline const char *EnumNameAny(Any e) {
   if (::flatbuffers::IsOutRange(e, Any::NONE, Any::MyGame_Example2_Monster)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesAny()[index];
+  return *std::next(EnumNamesAny(), index);
 }
 
 template<typename T> struct AnyTraits {
@@ -295,6 +295,7 @@ struct AnyUnion {
   }
 
   static void *UnPack(const void *obj, enum Any type, const ::flatbuffers::resolver_function_t *resolver);
+  template <typename T> static void *UnPackLazy(const T& getter, Any type, const ::flatbuffers::resolver_function_t *resolver);
   ::flatbuffers::Offset<void> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr) const;
 
   MyGame::Example::MonsterT *AsMonster() {
@@ -361,7 +362,7 @@ inline const char * const *EnumNamesAnyUniqueAliases() {
 inline const char *EnumNameAnyUniqueAliases(AnyUniqueAliases e) {
   if (::flatbuffers::IsOutRange(e, AnyUniqueAliases::NONE, AnyUniqueAliases::M2)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesAnyUniqueAliases()[index];
+  return *std::next(EnumNamesAnyUniqueAliases(), index);
 }
 
 template<typename T> struct AnyUniqueAliasesTraits {
@@ -424,6 +425,7 @@ struct AnyUniqueAliasesUnion {
   }
 
   static void *UnPack(const void *obj, enum AnyUniqueAliases type, const ::flatbuffers::resolver_function_t *resolver);
+  template <typename T> static void *UnPackLazy(const T& getter, AnyUniqueAliases type, const ::flatbuffers::resolver_function_t *resolver);
   ::flatbuffers::Offset<void> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr) const;
 
   MyGame::Example::MonsterT *AsM() {
@@ -490,7 +492,7 @@ inline const char * const *EnumNamesAnyAmbiguousAliases() {
 inline const char *EnumNameAnyAmbiguousAliases(AnyAmbiguousAliases e) {
   if (::flatbuffers::IsOutRange(e, AnyAmbiguousAliases::NONE, AnyAmbiguousAliases::M3)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesAnyAmbiguousAliases()[index];
+  return *std::next(EnumNamesAnyAmbiguousAliases(), index);
 }
 
 struct AnyAmbiguousAliasesUnion {
@@ -511,6 +513,7 @@ struct AnyAmbiguousAliasesUnion {
   void Reset();
 
   static void *UnPack(const void *obj, enum AnyAmbiguousAliases type, const ::flatbuffers::resolver_function_t *resolver);
+  template <typename T> static void *UnPackLazy(const T& getter, AnyAmbiguousAliases type, const ::flatbuffers::resolver_function_t *resolver);
   ::flatbuffers::Offset<void> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr) const;
 
   MyGame::Example::MonsterT *AsM1() {
@@ -3201,8 +3204,8 @@ inline void Monster::UnPackTo(MonsterT *_o, const ::flatbuffers::resolver_functi
   { auto _e = name(); if (_e) _o->name = _e->str(); }
   { auto _e = inventory(); if (_e) { _o->inventory.resize(_e->size()); std::copy(_e->begin(), _e->end(), _o->inventory.begin()); } }
   { auto _e = color(); _o->color = _e; }
-  { auto _e = test_type(); _o->test.type = _e; }
-  { auto _e = test(); if (_e) _o->test.value = MyGame::Example::AnyUnion::UnPack(_e, test_type(), _resolver); }
+  { auto _e = test_type(); _o->test.Reset(); _o->test.type = _e; }
+  { auto _e = test(); if (_e) _o->test.value = MyGame::Example::AnyUnion::UnPackLazy([&]() { return _e; }, test_type(), _resolver); }
   { auto _e = test4(); if (_e) { _o->test4.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { _o->test4[_i] = *_e->Get(_i); } } else { _o->test4.resize(0); } }
   { auto _e = testarrayofstring(); if (_e) { _o->testarrayofstring.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { _o->testarrayofstring[_i] = _e->Get(_i)->str(); } } else { _o->testarrayofstring.resize(0); } }
   { auto _e = testarrayoftables(); if (_e) { _o->testarrayoftables.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { if(_o->testarrayoftables[_i]) { _e->Get(_i)->UnPackTo(_o->testarrayoftables[_i].get(), _resolver); } else { _o->testarrayoftables[_i] = std::unique_ptr<MyGame::Example::MonsterT>(_e->Get(_i)->UnPack(_resolver)); } } } else { _o->testarrayoftables.resize(0); } }
@@ -3237,10 +3240,10 @@ inline void Monster::UnPackTo(MonsterT *_o, const ::flatbuffers::resolver_functi
   { auto _e = vector_of_co_owning_references(); if (_e) { _o->vector_of_co_owning_references.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { /*vector resolver, default_ptr_type*/ if (_resolver) (*_resolver)(reinterpret_cast<void **>(&_o->vector_of_co_owning_references[_i]), static_cast<::flatbuffers::hash_value_t>(_e->Get(_i)));/* else do nothing */} } else { _o->vector_of_co_owning_references.resize(0); } }
   { auto _e = non_owning_reference(); /*scalar resolver, naked*/ if (_resolver) (*_resolver)(reinterpret_cast<void **>(&_o->non_owning_reference), static_cast<::flatbuffers::hash_value_t>(_e)); else _o->non_owning_reference = nullptr; }
   { auto _e = vector_of_non_owning_references(); if (_e) { _o->vector_of_non_owning_references.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { /*vector resolver, naked*/ if (_resolver) (*_resolver)(reinterpret_cast<void **>(&_o->vector_of_non_owning_references[_i]), static_cast<::flatbuffers::hash_value_t>(_e->Get(_i))); else _o->vector_of_non_owning_references[_i] = nullptr; } } else { _o->vector_of_non_owning_references.resize(0); } }
-  { auto _e = any_unique_type(); _o->any_unique.type = _e; }
-  { auto _e = any_unique(); if (_e) _o->any_unique.value = MyGame::Example::AnyUniqueAliasesUnion::UnPack(_e, any_unique_type(), _resolver); }
-  { auto _e = any_ambiguous_type(); _o->any_ambiguous.type = _e; }
-  { auto _e = any_ambiguous(); if (_e) _o->any_ambiguous.value = MyGame::Example::AnyAmbiguousAliasesUnion::UnPack(_e, any_ambiguous_type(), _resolver); }
+  { auto _e = any_unique_type(); _o->any_unique.Reset(); _o->any_unique.type = _e; }
+  { auto _e = any_unique(); if (_e) _o->any_unique.value = MyGame::Example::AnyUniqueAliasesUnion::UnPackLazy([&]() { return _e; }, any_unique_type(), _resolver); }
+  { auto _e = any_ambiguous_type(); _o->any_ambiguous.Reset(); _o->any_ambiguous.type = _e; }
+  { auto _e = any_ambiguous(); if (_e) _o->any_ambiguous.value = MyGame::Example::AnyAmbiguousAliasesUnion::UnPackLazy([&]() { return _e; }, any_ambiguous_type(), _resolver); }
   { auto _e = vector_of_enums(); if (_e) { _o->vector_of_enums.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { _o->vector_of_enums[_i] = static_cast<MyGame::Example::Color>(_e->Get(_i)); } } else { _o->vector_of_enums.resize(0); } }
   { auto _e = signed_enum(); _o->signed_enum = _e; }
   { auto _e = testrequirednestedflatbuffer(); if (_e) { _o->testrequirednestedflatbuffer.resize(_e->size()); std::copy(_e->begin(), _e->end(), _o->testrequirednestedflatbuffer.begin()); } }
@@ -3458,14 +3461,17 @@ inline bool VerifyAny(::flatbuffers::VerifierTemplate<B> &verifier, const void *
       return true;
     }
     case Any::Monster: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const MyGame::Example::Monster *>(obj);
       return verifier.VerifyTable(ptr);
     }
     case Any::TestSimpleTableWithEnum: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const MyGame::Example::TestSimpleTableWithEnum *>(obj);
       return verifier.VerifyTable(ptr);
     }
     case Any::MyGame_Example2_Monster: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const MyGame::Example2::Monster *>(obj);
       return verifier.VerifyTable(ptr);
     }
@@ -3477,28 +3483,40 @@ template <bool B>
 inline bool VerifyAnyVector(::flatbuffers::VerifierTemplate<B> &verifier, const ::flatbuffers::Vector<::flatbuffers::Offset<void>> *values, const ::flatbuffers::Vector<Any> *types) {
   if (!values || !types) return !values && !types;
   if (values->size() != types->size()) return false;
+  if (!verifier.VerifyVector(values) ||
+      !verifier.VerifyVector(types)) return false;
+  auto values_data = values->Data();
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
-    if (!VerifyAny(
-        verifier,  values->Get(i), types->GetEnum<Any>(i))) {
+    const auto type = types->GetEnum<Any>(i);
+    const uint8_t *value = nullptr;
+    if (!verifier.GetOffsetPointerFromVerifiedSlot(
+        values_data, &value) ||
+        !VerifyAny(verifier, value, type)) {
       return false;
     }
+    values_data = ::std::next(
+        values_data, sizeof(::flatbuffers::uoffset_t));
   }
   return true;
 }
 
 inline void *AnyUnion::UnPack(const void *obj, enum Any type, const ::flatbuffers::resolver_function_t *resolver) {
+  return UnPackLazy([&]() { return obj; }, type, resolver);
+}
+
+template <typename T> inline void *AnyUnion::UnPackLazy(const T& getter, Any type, const ::flatbuffers::resolver_function_t *resolver) {
   (void)resolver;
   switch (type) {
     case Any::Monster: {
-      auto ptr = reinterpret_cast<const MyGame::Example::Monster *>(obj);
+      auto ptr = reinterpret_cast<const MyGame::Example::Monster *>(getter());
       return ptr->UnPack(resolver);
     }
     case Any::TestSimpleTableWithEnum: {
-      auto ptr = reinterpret_cast<const MyGame::Example::TestSimpleTableWithEnum *>(obj);
+      auto ptr = reinterpret_cast<const MyGame::Example::TestSimpleTableWithEnum *>(getter());
       return ptr->UnPack(resolver);
     }
     case Any::MyGame_Example2_Monster: {
-      auto ptr = reinterpret_cast<const MyGame::Example2::Monster *>(obj);
+      auto ptr = reinterpret_cast<const MyGame::Example2::Monster *>(getter());
       return ptr->UnPack(resolver);
     }
     default: return nullptr;
@@ -3573,14 +3591,17 @@ inline bool VerifyAnyUniqueAliases(::flatbuffers::VerifierTemplate<B> &verifier,
       return true;
     }
     case AnyUniqueAliases::M: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const MyGame::Example::Monster *>(obj);
       return verifier.VerifyTable(ptr);
     }
     case AnyUniqueAliases::TS: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const MyGame::Example::TestSimpleTableWithEnum *>(obj);
       return verifier.VerifyTable(ptr);
     }
     case AnyUniqueAliases::M2: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const MyGame::Example2::Monster *>(obj);
       return verifier.VerifyTable(ptr);
     }
@@ -3592,28 +3613,40 @@ template <bool B>
 inline bool VerifyAnyUniqueAliasesVector(::flatbuffers::VerifierTemplate<B> &verifier, const ::flatbuffers::Vector<::flatbuffers::Offset<void>> *values, const ::flatbuffers::Vector<AnyUniqueAliases> *types) {
   if (!values || !types) return !values && !types;
   if (values->size() != types->size()) return false;
+  if (!verifier.VerifyVector(values) ||
+      !verifier.VerifyVector(types)) return false;
+  auto values_data = values->Data();
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
-    if (!VerifyAnyUniqueAliases(
-        verifier,  values->Get(i), types->GetEnum<AnyUniqueAliases>(i))) {
+    const auto type = types->GetEnum<AnyUniqueAliases>(i);
+    const uint8_t *value = nullptr;
+    if (!verifier.GetOffsetPointerFromVerifiedSlot(
+        values_data, &value) ||
+        !VerifyAnyUniqueAliases(verifier, value, type)) {
       return false;
     }
+    values_data = ::std::next(
+        values_data, sizeof(::flatbuffers::uoffset_t));
   }
   return true;
 }
 
 inline void *AnyUniqueAliasesUnion::UnPack(const void *obj, enum AnyUniqueAliases type, const ::flatbuffers::resolver_function_t *resolver) {
+  return UnPackLazy([&]() { return obj; }, type, resolver);
+}
+
+template <typename T> inline void *AnyUniqueAliasesUnion::UnPackLazy(const T& getter, AnyUniqueAliases type, const ::flatbuffers::resolver_function_t *resolver) {
   (void)resolver;
   switch (type) {
     case AnyUniqueAliases::M: {
-      auto ptr = reinterpret_cast<const MyGame::Example::Monster *>(obj);
+      auto ptr = reinterpret_cast<const MyGame::Example::Monster *>(getter());
       return ptr->UnPack(resolver);
     }
     case AnyUniqueAliases::TS: {
-      auto ptr = reinterpret_cast<const MyGame::Example::TestSimpleTableWithEnum *>(obj);
+      auto ptr = reinterpret_cast<const MyGame::Example::TestSimpleTableWithEnum *>(getter());
       return ptr->UnPack(resolver);
     }
     case AnyUniqueAliases::M2: {
-      auto ptr = reinterpret_cast<const MyGame::Example2::Monster *>(obj);
+      auto ptr = reinterpret_cast<const MyGame::Example2::Monster *>(getter());
       return ptr->UnPack(resolver);
     }
     default: return nullptr;
@@ -3688,14 +3721,17 @@ inline bool VerifyAnyAmbiguousAliases(::flatbuffers::VerifierTemplate<B> &verifi
       return true;
     }
     case AnyAmbiguousAliases::M1: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const MyGame::Example::Monster *>(obj);
       return verifier.VerifyTable(ptr);
     }
     case AnyAmbiguousAliases::M2: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const MyGame::Example::Monster *>(obj);
       return verifier.VerifyTable(ptr);
     }
     case AnyAmbiguousAliases::M3: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const MyGame::Example::Monster *>(obj);
       return verifier.VerifyTable(ptr);
     }
@@ -3707,28 +3743,40 @@ template <bool B>
 inline bool VerifyAnyAmbiguousAliasesVector(::flatbuffers::VerifierTemplate<B> &verifier, const ::flatbuffers::Vector<::flatbuffers::Offset<void>> *values, const ::flatbuffers::Vector<AnyAmbiguousAliases> *types) {
   if (!values || !types) return !values && !types;
   if (values->size() != types->size()) return false;
+  if (!verifier.VerifyVector(values) ||
+      !verifier.VerifyVector(types)) return false;
+  auto values_data = values->Data();
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
-    if (!VerifyAnyAmbiguousAliases(
-        verifier,  values->Get(i), types->GetEnum<AnyAmbiguousAliases>(i))) {
+    const auto type = types->GetEnum<AnyAmbiguousAliases>(i);
+    const uint8_t *value = nullptr;
+    if (!verifier.GetOffsetPointerFromVerifiedSlot(
+        values_data, &value) ||
+        !VerifyAnyAmbiguousAliases(verifier, value, type)) {
       return false;
     }
+    values_data = ::std::next(
+        values_data, sizeof(::flatbuffers::uoffset_t));
   }
   return true;
 }
 
 inline void *AnyAmbiguousAliasesUnion::UnPack(const void *obj, enum AnyAmbiguousAliases type, const ::flatbuffers::resolver_function_t *resolver) {
+  return UnPackLazy([&]() { return obj; }, type, resolver);
+}
+
+template <typename T> inline void *AnyAmbiguousAliasesUnion::UnPackLazy(const T& getter, AnyAmbiguousAliases type, const ::flatbuffers::resolver_function_t *resolver) {
   (void)resolver;
   switch (type) {
     case AnyAmbiguousAliases::M1: {
-      auto ptr = reinterpret_cast<const MyGame::Example::Monster *>(obj);
+      auto ptr = reinterpret_cast<const MyGame::Example::Monster *>(getter());
       return ptr->UnPack(resolver);
     }
     case AnyAmbiguousAliases::M2: {
-      auto ptr = reinterpret_cast<const MyGame::Example::Monster *>(obj);
+      auto ptr = reinterpret_cast<const MyGame::Example::Monster *>(getter());
       return ptr->UnPack(resolver);
     }
     case AnyAmbiguousAliases::M3: {
-      auto ptr = reinterpret_cast<const MyGame::Example::Monster *>(obj);
+      auto ptr = reinterpret_cast<const MyGame::Example::Monster *>(getter());
       return ptr->UnPack(resolver);
     }
     default: return nullptr;

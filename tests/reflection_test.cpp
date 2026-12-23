@@ -1,5 +1,7 @@
 #include "reflection_test.h"
 
+#include <limits>
+
 #include "flatbuffers/minireflect.h"
 #include "flatbuffers/reflection.h"
 #include "flatbuffers/reflection_generated.h"
@@ -14,8 +16,260 @@ namespace tests {
 
 using namespace MyGame::Example;
 
+template <typename T>
+static bool MutateReflectionScalar(const void* table_ptr, voffset_t field,
+                                   T value) {
+  auto* table = const_cast<Table*>(reinterpret_cast<const Table*>(table_ptr));
+  auto* address = table->GetAddressOf(field);
+  if (!address) return false;
+  WriteScalar<T>(address, value);
+  return true;
+}
+
+static void ReflectionMalformedIndexTest(const std::string& bfbsfile,
+                                         const uint8_t* flatbuf,
+                                         size_t flatbuf_size) {
+  // Invalid field IDs must not index beyond the field-to-ID mapping.
+  {
+    std::string malformed = bfbsfile;
+    auto* schema = GetMutableRoot<reflection::Schema>(&malformed[0]);
+    auto object = schema->objects()->LookupByKey("MyGame.Example.Stat");
+    TEST_NOTNULL(object);
+    auto field = object->fields()->Get(object->fields()->size() - 1);
+    TEST_ASSERT(MutateReflectionScalar<uint16_t>(
+        field, reflection::Field::VT_ID, 0xffff));
+    TEST_EQ(field->id(), 0xffff);
+
+    std::vector<uint32_t> mapping;
+    TEST_EQ(reflection_internal::BuildFieldIdMap(object, mapping), false);
+    TEST_EQ(mapping.size(), 0U);
+
+    std::vector<uint16_t> ids;
+    flatbuffers::ForAllFields(
+        object, false,
+        [&ids](const reflection::Field* item) { ids.push_back(item->id()); });
+    TEST_EQ(ids.size(), 0U);
+  }
+
+  // An invalid object index must reject reflection verification and produce a
+  // safe fallback when formatting a reflected value.
+  {
+    std::string malformed = bfbsfile;
+    auto* schema = GetMutableRoot<reflection::Schema>(&malformed[0]);
+    auto object = schema->root_table();
+    auto field = object->fields()->LookupByKey("pos");
+    TEST_NOTNULL(field);
+    TEST_EQ(field->type()->base_type(), reflection::Obj);
+    TEST_ASSERT(MutateReflectionScalar<int32_t>(
+        field->type(), reflection::Type::VT_INDEX,
+        (std::numeric_limits<int32_t>::max)()));
+
+    Verifier schema_verifier(reinterpret_cast<const uint8_t*>(malformed.data()),
+                             malformed.size());
+    TEST_ASSERT(reflection::VerifySchemaBuffer(schema_verifier));
+    TEST_EQ(flatbuffers::Verify(*schema, *schema->root_table(), flatbuf,
+                                flatbuf_size),
+            false);
+    TEST_EQ_STR(flatbuffers::GetAnyValueS(reflection::Obj, flatbuf, schema,
+                                          (std::numeric_limits<int32_t>::max)())
+                    .c_str(),
+                "(unknown object)");
+  }
+
+  // CopyTable must reject invalid encoded BaseType values before dispatching
+  // on the enum or using the value as a type-size index.
+  {
+    std::string malformed = bfbsfile;
+    auto* schema = GetMutableRoot<reflection::Schema>(&malformed[0]);
+    auto field = schema->root_table()->fields()->LookupByKey("hp");
+    TEST_NOTNULL(field);
+    TEST_ASSERT(MutateReflectionScalar<int8_t>(
+        field->type(), reflection::Type::VT_BASE_TYPE, 127));
+
+    Verifier schema_verifier(reinterpret_cast<const uint8_t*>(malformed.data()),
+                             malformed.size());
+    TEST_ASSERT(reflection::VerifySchemaBuffer(schema_verifier));
+    auto* malformed_schema = GetRoot<reflection::Schema>(malformed.data());
+    FlatBufferBuilder builder;
+    auto copied =
+        CopyTable(builder, *malformed_schema, *malformed_schema->root_table(),
+                  *GetAnyRoot(flatbuf), false);
+    TEST_EQ(copied.o, 0U);
+    TEST_EQ(builder.GetSize(), 0U);
+  }
+
+  // CopyTable must also reject invalid vector element types before
+  // interpreting them as reflection enums.
+  {
+    std::string malformed = bfbsfile;
+    auto* schema = GetMutableRoot<reflection::Schema>(&malformed[0]);
+    auto field =
+        schema->root_table()->fields()->LookupByKey("testarrayoftables");
+    TEST_NOTNULL(field);
+    TEST_ASSERT(MutateReflectionScalar<int8_t>(
+        field->type(), reflection::Type::VT_ELEMENT, 127));
+
+    Verifier schema_verifier(reinterpret_cast<const uint8_t*>(malformed.data()),
+                             malformed.size());
+    TEST_ASSERT(reflection::VerifySchemaBuffer(schema_verifier));
+    auto* malformed_schema = GetRoot<reflection::Schema>(malformed.data());
+    FlatBufferBuilder builder;
+    auto copied =
+        CopyTable(builder, *malformed_schema, *malformed_schema->root_table(),
+                  *GetAnyRoot(flatbuf), false);
+    TEST_EQ(copied.o, 0U);
+    TEST_EQ(builder.GetSize(), 0U);
+  }
+
+  // CopyTable must reject an invalid schema object index before any lookup.
+  {
+    std::string malformed = bfbsfile;
+    auto* schema = GetMutableRoot<reflection::Schema>(&malformed[0]);
+    auto field = schema->root_table()->fields()->LookupByKey("pos");
+    TEST_NOTNULL(field);
+    TEST_ASSERT(MutateReflectionScalar<int32_t>(
+        field->type(), reflection::Type::VT_INDEX,
+        (std::numeric_limits<int32_t>::max)()));
+
+    Verifier schema_verifier(reinterpret_cast<const uint8_t*>(malformed.data()),
+                             malformed.size());
+    TEST_ASSERT(reflection::VerifySchemaBuffer(schema_verifier));
+    auto* malformed_schema = GetRoot<reflection::Schema>(malformed.data());
+    FlatBufferBuilder builder;
+    auto copied =
+        CopyTable(builder, *malformed_schema, *malformed_schema->root_table(),
+                  *GetAnyRoot(flatbuf), false);
+    TEST_EQ(copied.o, 0U);
+    TEST_EQ(builder.GetSize(), 0U);
+  }
+
+  // The union verifier must reject an invalid enum index before lookup.
+  {
+    std::string malformed = bfbsfile;
+    auto* schema = GetMutableRoot<reflection::Schema>(&malformed[0]);
+    auto field = schema->root_table()->fields()->LookupByKey("test");
+    TEST_NOTNULL(field);
+    TEST_EQ(field->type()->base_type(), reflection::Union);
+    TEST_ASSERT(MutateReflectionScalar<int32_t>(
+        field->type(), reflection::Type::VT_INDEX,
+        (std::numeric_limits<int32_t>::max)()));
+
+    Verifier schema_verifier(reinterpret_cast<const uint8_t*>(malformed.data()),
+                             malformed.size());
+    TEST_ASSERT(reflection::VerifySchemaBuffer(schema_verifier));
+    TEST_EQ(flatbuffers::Verify(*schema, *schema->root_table(), flatbuf,
+                                flatbuf_size),
+            false);
+  }
+
+  // Optional union_type metadata must be present for a non-NONE union value.
+  {
+    std::string malformed = bfbsfile;
+    auto* schema = GetMutableRoot<reflection::Schema>(&malformed[0]);
+    const auto* union_field =
+        schema->root_table()->fields()->LookupByKey("test");
+    TEST_NOTNULL(union_field);
+    if (!union_field) return;
+    const auto* enum_def = schema->enums()->Get(union_field->type()->index());
+    TEST_NOTNULL(enum_def);
+    if (!enum_def) return;
+    const auto* monster = MyGame::Example::GetMonster(flatbuf);
+    const auto* enum_val =
+        enum_def->values()->Get(static_cast<uoffset_t>(monster->test_type()));
+    TEST_NOTNULL(enum_val);
+    if (!enum_val) return;
+    auto* enum_val_table =
+        reinterpret_cast<Table*>(const_cast<reflection::EnumVal*>(enum_val));
+    auto* vtable = const_cast<uint8_t*>(enum_val_table->GetVTable());
+    WriteScalar<voffset_t>(vtable + reflection::EnumVal::VT_UNION_TYPE, 0);
+
+    Verifier schema_verifier(reinterpret_cast<const uint8_t*>(malformed.data()),
+                             malformed.size());
+    TEST_ASSERT(reflection::VerifySchemaBuffer(schema_verifier));
+    TEST_EQ(flatbuffers::Verify(*schema, *schema->root_table(), flatbuf,
+                                flatbuf_size),
+            false);
+  }
+
+  // CopyTable rejects missing required reflection fields before dereferencing
+  // their types or mutating the builder.
+  {
+    std::string malformed = bfbsfile;
+    auto* schema = GetMutableRoot<reflection::Schema>(&malformed[0]);
+    const auto* field = schema->root_table()->fields()->LookupByKey("name");
+    TEST_NOTNULL(field);
+    if (!field) return;
+    auto* field_table =
+        reinterpret_cast<Table*>(const_cast<reflection::Field*>(field));
+    auto* vtable = const_cast<uint8_t*>(field_table->GetVTable());
+    WriteScalar<voffset_t>(vtable + reflection::Field::VT_TYPE, 0);
+
+    FlatBufferBuilder builder;
+    auto copied = CopyTable(builder, *schema, *schema->root_table(),
+                            *GetAnyRoot(flatbuf), false);
+    TEST_EQ(copied.o, 0U);
+    TEST_EQ(builder.GetSize(), 0U);
+  }
+
+  // CopyTable rejects an object with its required fields vector absent.
+  {
+    std::string malformed = bfbsfile;
+    auto* schema = GetMutableRoot<reflection::Schema>(&malformed[0]);
+    auto* object_table = reinterpret_cast<Table*>(
+        const_cast<reflection::Object*>(schema->root_table()));
+    auto* vtable = const_cast<uint8_t*>(object_table->GetVTable());
+    WriteScalar<voffset_t>(vtable + reflection::Object::VT_FIELDS, 0);
+
+    FlatBufferBuilder builder;
+    auto copied =
+        CopyTable(builder, *schema, *schema->root_table(), *GetAnyRoot(flatbuf),
+                  false);
+    TEST_EQ(copied.o, 0U);
+    TEST_EQ(builder.GetSize(), 0U);
+  }
+
+  // Object-vector verification must check its schema object index too.
+  {
+    std::string malformed = bfbsfile;
+    auto* schema = GetMutableRoot<reflection::Schema>(&malformed[0]);
+    auto field =
+        schema->root_table()->fields()->LookupByKey("testarrayoftables");
+    TEST_NOTNULL(field);
+    TEST_EQ(field->type()->element(), reflection::Obj);
+    TEST_ASSERT(MutateReflectionScalar<int32_t>(
+        field->type(), reflection::Type::VT_INDEX,
+        (std::numeric_limits<int32_t>::max)()));
+
+    Verifier schema_verifier(reinterpret_cast<const uint8_t*>(malformed.data()),
+                             malformed.size());
+    TEST_ASSERT(reflection::VerifySchemaBuffer(schema_verifier));
+    TEST_EQ(flatbuffers::Verify(*schema, *schema->root_table(), flatbuf,
+                                flatbuf_size),
+            false);
+  }
+}
+
 void ReflectionTest(const std::string& tests_data_path, uint8_t* flatbuf,
                     size_t length) {
+  // Invalid enum values must not index outside the type-size table.
+  static_assert(GetTypeSize(static_cast<reflection::BaseType>(
+                    reflection::MaxBaseType + 1)) == 0,
+                "Out-of-range base types have no serialized size");
+  volatile int out_of_range_base_type = reflection::MaxBaseType + 1;
+  TEST_EQ(
+      GetTypeSize(static_cast<reflection::BaseType>(out_of_range_base_type)),
+      0U);
+  TEST_EQ_STR(reflection::EnumNameBaseType(reflection::MaxBaseType),
+              "MaxBaseType");
+  TEST_EQ_STR(reflection::EnumNameBaseType(static_cast<reflection::BaseType>(
+                  reflection::MaxBaseType + 1)),
+              "");
+  TEST_EQ_STR(reflection::EnumNameAdvancedFeatures(
+                  reflection::DefaultVectorsAndStrings),
+              "DefaultVectorsAndStrings");
+  TEST_EQ_STR(reflection::EnumNameAdvancedFeatures(
+                  static_cast<reflection::AdvancedFeatures>(3)),
+              "");
   // Load a binary schema.
   std::string bfbsfile;
   TEST_EQ(flatbuffers::LoadFile((tests_data_path + "monster_test.bfbs").c_str(),
@@ -26,6 +280,7 @@ void ReflectionTest(const std::string& tests_data_path, uint8_t* flatbuf,
   flatbuffers::Verifier verifier(
       reinterpret_cast<const uint8_t*>(bfbsfile.c_str()), bfbsfile.length());
   TEST_EQ(reflection::VerifySchemaBuffer(verifier), true);
+  ReflectionMalformedIndexTest(bfbsfile, flatbuf, length);
 
   // Make sure the schema is what we expect it to be.
   auto& schema = *reflection::GetSchema(bfbsfile.c_str());
@@ -126,6 +381,60 @@ void ReflectionTest(const std::string& tests_data_path, uint8_t* flatbuf,
   auto hp_string = flatbuffers::GetAnyFieldS(root, hp_field, &schema);
   TEST_EQ_STR(hp_string.c_str(), "80");
 
+  // Generic vector access keeps valid values and rejects indexes past the
+  // vector extent without computing an out-of-range element address.
+  const auto any_inventory_field = fields->LookupByKey("inventory");
+  auto inventory = flatbuffers::GetFieldAnyV(root, *any_inventory_field);
+  const auto typed_inventory = GetMonster(flatbuf)->inventory();
+  TEST_NOTNULL(inventory);
+  TEST_EQ(inventory->size(), typed_inventory->size());
+  for (flatbuffers::uoffset_t i = 0; i < inventory->size(); ++i) {
+    TEST_EQ(flatbuffers::GetAnyVectorElemI(
+                inventory, any_inventory_field->type()->element(), i),
+            typed_inventory->Get(i));
+  }
+  const auto inventory_size = static_cast<size_t>(inventory->size());
+  const auto first_inventory_address =
+      flatbuffers::GetAnyVectorElemAddressOf<uint8_t>(inventory, 0, 1);
+  TEST_NOTNULL(first_inventory_address);
+  TEST_EQ(*first_inventory_address, typed_inventory->Get(0));
+  TEST_EQ(flatbuffers::GetAnyVectorElemAddressOf<uint8_t>(inventory,
+                                                          inventory_size, 1),
+          static_cast<uint8_t*>(nullptr));
+  TEST_EQ(
+      flatbuffers::GetAnyVectorElemI(
+          inventory, any_inventory_field->type()->element(), inventory_size),
+      0);
+  TEST_EQ(
+      flatbuffers::GetAnyVectorElemF(
+          inventory, any_inventory_field->type()->element(), inventory_size),
+      0.0);
+  TEST_EQ_STR(
+      flatbuffers::GetAnyVectorElemS(
+          inventory, any_inventory_field->type()->element(), inventory_size)
+          .c_str(),
+      "");
+  const auto any_strings_field = fields->LookupByKey("testarrayofstring");
+  const auto any_strings = flatbuffers::GetFieldAnyV(root, *any_strings_field);
+  const auto typed_strings = GetMonster(flatbuf)->testarrayofstring();
+  TEST_EQ(any_strings->size(), typed_strings->size());
+  for (flatbuffers::uoffset_t i = 0; i < any_strings->size(); ++i) {
+    const auto string_element =
+        flatbuffers::GetAnyVectorElemPointer<flatbuffers::String>(any_strings,
+                                                                  i);
+    TEST_NOTNULL(string_element);
+    TEST_EQ_STR(string_element->c_str(), typed_strings->Get(i)->c_str());
+  }
+  TEST_EQ(flatbuffers::GetAnyVectorElemPointer<flatbuffers::String>(
+              any_strings, static_cast<size_t>(any_strings->size())),
+          static_cast<flatbuffers::String*>(nullptr));
+
+  flatbuffers::SetAnyVectorElemI(
+      inventory, any_inventory_field->type()->element(), inventory_size, 99);
+  TEST_EQ(flatbuffers::GetAnyVectorElemI(
+              inventory, any_inventory_field->type()->element(), 0),
+          typed_inventory->Get(0));
+
   // Get struct field through reflection
   auto pos_struct = flatbuffers::GetFieldStruct(root, *pos_field_ptr);
   TEST_NOTNULL(pos_struct);
@@ -187,6 +496,10 @@ void ReflectionTest(const std::string& tests_data_path, uint8_t* flatbuf,
                                      &resizingbuf);
   // rinventory still valid, so lets read from it.
   TEST_EQ(rinventory->Get(10), 50);
+#ifdef NDEBUG
+  rinventory->Mutate(110, 100);
+  TEST_EQ(rinventory->Get(10), 50);
+#endif
 
   // For reflection uses not covered already, there is a more powerful way:
   // we can simply generate whatever object we want to add/modify in a
@@ -216,6 +529,11 @@ void ReflectionTest(const std::string& tests_data_path, uint8_t* flatbuf,
   rtestarrayofstring->MutateOffset(2, string_ptr);
   TEST_EQ_STR(rtestarrayofstring->Get(0)->c_str(), "bob");
   TEST_EQ_STR(rtestarrayofstring->Get(2)->c_str(), "hank");
+#ifdef NDEBUG
+  // Out-of-range mutable-vector operations are ignored in release builds.
+  rtestarrayofstring->MutateOffset(3, string_ptr);
+  TEST_EQ_STR(rtestarrayofstring->Get(2)->c_str(), "hank");
+#endif
   // Test integrity of all resize operations above.
   flatbuffers::Verifier resize_verifier(
       reinterpret_cast<const uint8_t*>(resizingbuf.data()), resizingbuf.size());
@@ -277,11 +595,10 @@ void ForAllFieldsReverseTest(const std::string& tests_data_path) {
   // Test forward iteration: fields should come in ascending ID order (0,1,2).
   {
     std::vector<uint16_t> forward_ids;
-    flatbuffers::ForAllFields(
-        stat_object, /*reverse=*/false,
-        [&forward_ids](const reflection::Field* field) {
-          forward_ids.push_back(field->id());
-        });
+    flatbuffers::ForAllFields(stat_object, /*reverse=*/false,
+                              [&forward_ids](const reflection::Field* field) {
+                                forward_ids.push_back(field->id());
+                              });
     TEST_EQ(forward_ids.size(), 3u);
     TEST_EQ(forward_ids[0], 0);  // id
     TEST_EQ(forward_ids[1], 1);  // val
@@ -293,11 +610,10 @@ void ForAllFieldsReverseTest(const std::string& tests_data_path) {
   // index 3 - 0 + 1 = 4, which is out of bounds for a size-3 vector.
   {
     std::vector<uint16_t> reverse_ids;
-    flatbuffers::ForAllFields(
-        stat_object, /*reverse=*/true,
-        [&reverse_ids](const reflection::Field* field) {
-          reverse_ids.push_back(field->id());
-        });
+    flatbuffers::ForAllFields(stat_object, /*reverse=*/true,
+                              [&reverse_ids](const reflection::Field* field) {
+                                reverse_ids.push_back(field->id());
+                              });
     TEST_EQ(reverse_ids.size(), 3u);
     TEST_EQ(reverse_ids[0], 2);  // count (highest ID first)
     TEST_EQ(reverse_ids[1], 1);  // val
@@ -311,11 +627,10 @@ void ForAllFieldsReverseTest(const std::string& tests_data_path) {
   TEST_NOTNULL(root_table);
   {
     std::vector<uint16_t> forward_ids;
-    flatbuffers::ForAllFields(
-        root_table, /*reverse=*/false,
-        [&forward_ids](const reflection::Field* field) {
-          forward_ids.push_back(field->id());
-        });
+    flatbuffers::ForAllFields(root_table, /*reverse=*/false,
+                              [&forward_ids](const reflection::Field* field) {
+                                forward_ids.push_back(field->id());
+                              });
     // Verify ascending order.
     for (size_t i = 1; i < forward_ids.size(); ++i) {
       TEST_ASSERT(forward_ids[i - 1] < forward_ids[i]);
@@ -323,11 +638,10 @@ void ForAllFieldsReverseTest(const std::string& tests_data_path) {
   }
   {
     std::vector<uint16_t> reverse_ids;
-    flatbuffers::ForAllFields(
-        root_table, /*reverse=*/true,
-        [&reverse_ids](const reflection::Field* field) {
-          reverse_ids.push_back(field->id());
-        });
+    flatbuffers::ForAllFields(root_table, /*reverse=*/true,
+                              [&reverse_ids](const reflection::Field* field) {
+                                reverse_ids.push_back(field->id());
+                              });
     // Verify descending order.
     for (size_t i = 1; i < reverse_ids.size(); ++i) {
       TEST_ASSERT(reverse_ids[i - 1] > reverse_ids[i]);

@@ -1146,6 +1146,16 @@ class CppGenerator : public BaseGenerator {
            " type, const ::flatbuffers::resolver_function_t *resolver)";
   }
 
+  std::string UnionUnPackLazySignature(const EnumDef& enum_def,
+                                       bool inclass) {
+    return (inclass ? "template <typename T> static "
+                    : "template <typename T> inline ") +
+           std::string("void *") +
+           (inclass ? "" : Name(enum_def) + "Union::") +
+           "UnPackLazy(const T& getter, " + Name(enum_def) +
+           " type, const ::flatbuffers::resolver_function_t *resolver)";
+  }
+
   std::string UnionPackSignature(const EnumDef& enum_def, bool inclass) {
     return "::flatbuffers::Offset<void> " +
            (inclass ? "" : Name(enum_def) + "Union::") + "Pack(" +
@@ -1499,6 +1509,7 @@ class CppGenerator : public BaseGenerator {
       code_ += "";
     }
     code_ += "  " + UnionUnPackSignature(enum_def, true) + ";";
+    code_ += "  " + UnionUnPackLazySignature(enum_def, true) + ";";
     code_ += "  " + UnionPackSignature(enum_def, true) + ";";
     code_ += "";
 
@@ -1634,7 +1645,7 @@ class CppGenerator : public BaseGenerator {
       }
       code_ += ";";
 
-      code_ += "  return EnumNames{{ENUM_NAME}}()[index];";
+      code_ += "  return *std::next(EnumNames{{ENUM_NAME}}(), index);";
       code_ += "}";
       code_ += "";
     } else {
@@ -1669,6 +1680,7 @@ class CppGenerator : public BaseGenerator {
       if (ev.IsNonZero()) {
         code_.SetValue("TYPE", GetUnionElement(ev, false, opts_));
         code_ += "    case {{LABEL}}: {";
+        code_ += "      if (!obj) return false;";
         auto getptr =
             "      auto ptr = reinterpret_cast<const {{TYPE}} *>(obj);";
         if (ev.union_type.base_type == BASE_TYPE_STRUCT) {
@@ -1704,13 +1716,20 @@ class CppGenerator : public BaseGenerator {
     code_ += "inline " + UnionVectorVerifySignature(enum_def) + " {";
     code_ += "  if (!values || !types) return !values && !types;";
     code_ += "  if (values->size() != types->size()) return false;";
+    code_ += "  if (!verifier.VerifyVector(values) ||";
+    code_ += "      !verifier.VerifyVector(types)) return false;";
+    code_ += "  auto values_data = values->Data();";
     code_ +=
         "  for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {";
-    code_ += "    if (!Verify" + Name(enum_def) + "(";
-    code_ += "        verifier,  values->Get(i), types->GetEnum<" +
-             Name(enum_def) + ">(i))) {";
+    code_ += "    const auto type = types->GetEnum<" + Name(enum_def) + ">(i);";
+    code_ += "    const uint8_t *value = nullptr;";
+    code_ += "    if (!verifier.GetOffsetPointerFromVerifiedSlot(";
+    code_ += "        values_data, &value) ||";
+    code_ += "        !Verify" + Name(enum_def) + "(verifier, value, type)) {";
     code_ += "      return false;";
     code_ += "    }";
+    code_ += "    values_data = ::std::next(";
+    code_ += "        values_data, sizeof(::flatbuffers::uoffset_t));";
     code_ += "  }";
     code_ += "  return true;";
     code_ += "}";
@@ -1719,19 +1738,21 @@ class CppGenerator : public BaseGenerator {
     if (opts_.generate_object_based_api) {
       // Generate union Unpack() and Pack() functions.
       code_ += "inline " + UnionUnPackSignature(enum_def, false) + " {";
+      code_ += "  return UnPackLazy([&]() { return obj; }, type, resolver);";
+      code_ += "}";
+      code_ += "";
+
+      code_ += UnionUnPackLazySignature(enum_def, false) + " {";
       code_ += "  (void)resolver;";
       code_ += "  switch (type) {";
-      for (auto it = enum_def.Vals().begin(); it != enum_def.Vals().end();
-           ++it) {
+      for (auto it = enum_def.Vals().begin(); it != enum_def.Vals().end(); ++it) {
         const auto& ev = **it;
-        if (ev.IsZero()) {
-          continue;
-        }
+        if (ev.IsZero()) continue;
 
         code_.SetValue("LABEL", GetEnumValUse(enum_def, ev));
         code_.SetValue("TYPE", GetUnionElement(ev, false, opts_));
         code_ += "    case {{LABEL}}: {";
-        code_ += "      auto ptr = reinterpret_cast<const {{TYPE}} *>(obj);";
+        code_ += "      auto ptr = reinterpret_cast<const {{TYPE}} *>(getter());";
         if (ev.union_type.base_type == BASE_TYPE_STRUCT) {
           if (ev.union_type.struct_def->fixed) {
             code_ += "      return new " +
@@ -3503,7 +3524,8 @@ class CppGenerator : public BaseGenerator {
                                 const char* vec_elem_access,
                                 const char* vec_type_access) {
     auto type_name = WrapInNameSpace(*afield.value.type.enum_def);
-    return type_name + "Union::UnPack(" + "_e" + vec_elem_access + ", " +
+    return type_name + "Union::UnPackLazy([&]() { return _e" +
+           vec_elem_access + "; }, " +
            EscapeKeyword(Name(afield) + UnionTypeFieldSuffix()) + "()" +
            vec_type_access + ", _resolver)";
   }
@@ -3614,6 +3636,9 @@ class CppGenerator : public BaseGenerator {
             code += "for (::flatbuffers::uoffset_t _i = 0;";
           }
           code += " _i < _e->size(); _i++) { ";
+          if (field.value.type.element == BASE_TYPE_UTYPE) {
+            code += "_o->" + name + "[_i].Reset(); ";
+          }
           auto cpp_type = field.attributes.Lookup("cpp_type");
           if (cpp_type) {
             // Generate code that resolves the cpp pointer type, of the form:
@@ -3637,6 +3662,14 @@ class CppGenerator : public BaseGenerator {
               // GenTypeNativePtr(cpp_type->constant, &field, true) + "();";
               code += "/* else do nothing */";
             }
+          } else if (field.value.type.element == BASE_TYPE_UNION) {
+            const auto& enum_def = *field.value.type.enum_def;
+            const auto type_name = WrapInNameSpace(enum_def);
+            const auto union_type = "_o->" + name + "[_i].type";
+            code += "_o->" + name + "[_i].value = ";
+            code += type_name +
+                    "Union::UnPackLazy([&]() { return _e->Get(_i); }, " +
+                    union_type + ", _resolver); ";
           } else {
             const bool is_pointer = IsVectorOfPointers(field);
             if (is_pointer) {
@@ -3662,6 +3695,7 @@ class CppGenerator : public BaseGenerator {
                            BASE_TYPE_UNION);
         // Generate code that sets the union type, of the form:
         //   _o->field.type = _e;
+        code += "_o->" + Name(*union_field) + ".Reset(); ";
         code += "_o->" + Name(*union_field) + ".type = _e;";
         break;
       }

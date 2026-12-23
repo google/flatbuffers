@@ -314,6 +314,8 @@ void AccessFlatBufferTest(const uint8_t* flatbuf, size_t length, bool pooled) {
   TEST_NOTNULL(vecoftables->LookupByKey("Barney"));
   TEST_NOTNULL(vecoftables->LookupByKey("Fred"));
   TEST_NOTNULL(vecoftables->LookupByKey("Wilma"));
+  TEST_NULL(vecoftables->LookupByKey("Aaron"));
+  TEST_NULL(vecoftables->LookupByKey("Zulu"));
 
   // Verify the same objects are returned for char*-based and string-based
   // lookups.
@@ -595,6 +597,38 @@ void CheckMonsterObject(MonsterT* monster2) {
   TEST_EQ(tests[0].b(), 20);
   TEST_EQ(tests[1].a(), 30);
   TEST_EQ(tests[1].b(), 40);
+}
+
+void MisalignedVectorVerifierTest() {
+  FlatBufferBuilder builder;
+  MonsterT native_monster;
+  native_monster.name = "12345678";
+  native_monster.vector_of_doubles.push_back(1.0);
+  auto root_offset = Monster::Pack(builder, &native_monster);
+  FinishMonsterBuffer(builder, root_offset);
+
+  std::vector<uint8_t> buffer(builder.GetBufferPointer(),
+                              builder.GetBufferPointer() + builder.GetSize());
+  auto* root = GetMutableRoot<Monster>(buffer.data());
+  auto* name = root->mutable_name();
+  auto* misaligned_data = const_cast<uint8_t*>(name->Data());
+  auto* table = reinterpret_cast<Table*>(root);
+  auto* vector_field = table->GetAddressOf(Monster::VT_VECTOR_OF_DOUBLES);
+  auto* vector_header = reinterpret_cast<uint8_t*>(name);
+
+  TEST_ASSERT((misaligned_data - buffer.data()) % AlignOf<double>() != 0);
+  WriteScalar<uoffset_t>(vector_field,
+                         static_cast<uoffset_t>(vector_header - vector_field));
+  WriteScalar<uoffset_t>(name, 1);
+  misaligned_data[1] = 0;
+
+  Verifier strict_verifier(buffer.data(), buffer.size());
+  TEST_ASSERT(!VerifyMonsterBuffer(strict_verifier));
+
+  Verifier::Options options;
+  options.check_alignment = false;
+  Verifier compatibility_verifier(buffer.data(), buffer.size(), options);
+  TEST_ASSERT(VerifyMonsterBuffer(compatibility_verifier));
 }
 
 // Prefix a FlatBuffer with a size field.

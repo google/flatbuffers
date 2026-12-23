@@ -58,7 +58,7 @@ inline const char * const *EnumNamesUnionInNestedNS() {
 inline const char *EnumNameUnionInNestedNS(UnionInNestedNS e) {
   if (::flatbuffers::IsOutRange(e, UnionInNestedNS_NONE, UnionInNestedNS_TableInNestedNS)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesUnionInNestedNS()[index];
+  return *std::next(EnumNamesUnionInNestedNS(), index);
 }
 
 template<typename T> struct UnionInNestedNSTraits {
@@ -105,6 +105,7 @@ struct UnionInNestedNSUnion {
   }
 
   static void *UnPack(const void *obj, enum UnionInNestedNS type, const ::flatbuffers::resolver_function_t *resolver);
+  template <typename T> static void *UnPackLazy(const T& getter, UnionInNestedNS type, const ::flatbuffers::resolver_function_t *resolver);
   ::flatbuffers::Offset<void> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr) const;
 
   NamespaceA::NamespaceB::TableInNestedNST *AsTableInNestedNS() {
@@ -173,7 +174,7 @@ inline const char * const *EnumNamesEnumInNestedNS() {
 inline const char *EnumNameEnumInNestedNS(EnumInNestedNS e) {
   if (::flatbuffers::IsOutRange(e, EnumInNestedNS_A, EnumInNestedNS_C)) return "";
   const size_t index = static_cast<size_t>(e);
-  return EnumNamesEnumInNestedNS()[index];
+  return *std::next(EnumNamesEnumInNestedNS(), index);
 }
 
 FLATBUFFERS_MANUALLY_ALIGNED_STRUCT(4) StructInNestedNS FLATBUFFERS_FINAL_CLASS {
@@ -331,6 +332,7 @@ inline bool VerifyUnionInNestedNS(::flatbuffers::VerifierTemplate<B> &verifier, 
       return true;
     }
     case UnionInNestedNS_TableInNestedNS: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const NamespaceA::NamespaceB::TableInNestedNS *>(obj);
       return verifier.VerifyTable(ptr);
     }
@@ -342,20 +344,32 @@ template <bool B>
 inline bool VerifyUnionInNestedNSVector(::flatbuffers::VerifierTemplate<B> &verifier, const ::flatbuffers::Vector<::flatbuffers::Offset<void>> *values, const ::flatbuffers::Vector<uint8_t> *types) {
   if (!values || !types) return !values && !types;
   if (values->size() != types->size()) return false;
+  if (!verifier.VerifyVector(values) ||
+      !verifier.VerifyVector(types)) return false;
+  auto values_data = values->Data();
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
-    if (!VerifyUnionInNestedNS(
-        verifier,  values->Get(i), types->GetEnum<UnionInNestedNS>(i))) {
+    const auto type = types->GetEnum<UnionInNestedNS>(i);
+    const uint8_t *value = nullptr;
+    if (!verifier.GetOffsetPointerFromVerifiedSlot(
+        values_data, &value) ||
+        !VerifyUnionInNestedNS(verifier, value, type)) {
       return false;
     }
+    values_data = ::std::next(
+        values_data, sizeof(::flatbuffers::uoffset_t));
   }
   return true;
 }
 
 inline void *UnionInNestedNSUnion::UnPack(const void *obj, enum UnionInNestedNS type, const ::flatbuffers::resolver_function_t *resolver) {
+  return UnPackLazy([&]() { return obj; }, type, resolver);
+}
+
+template <typename T> inline void *UnionInNestedNSUnion::UnPackLazy(const T& getter, UnionInNestedNS type, const ::flatbuffers::resolver_function_t *resolver) {
   (void)resolver;
   switch (type) {
     case UnionInNestedNS_TableInNestedNS: {
-      auto ptr = reinterpret_cast<const NamespaceA::NamespaceB::TableInNestedNS *>(obj);
+      auto ptr = reinterpret_cast<const NamespaceA::NamespaceB::TableInNestedNS *>(getter());
       return ptr->UnPack(resolver);
     }
     default: return nullptr;

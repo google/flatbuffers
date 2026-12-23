@@ -20,7 +20,7 @@
 #include <cstdint>
 
 #include "flatbuffers/code_generator.h"
-#include "flatbuffers/reflection_generated.h"
+#include "flatbuffers/reflection.h"
 
 namespace flatbuffers {
 
@@ -65,17 +65,9 @@ static void ForAllDocumentation(
 
 // Maps the field index into object->fields() to the field's ID (the ith element
 // in the return vector).
-static std::vector<uint32_t> FieldIdToIndex(const reflection::Object* object) {
-  std::vector<uint32_t> field_index_by_id;
-  field_index_by_id.resize(object->fields()->size());
-
-  // Create the mapping of field ID to the index into the vector.
-  for (uint32_t i = 0; i < object->fields()->size(); ++i) {
-    auto field = object->fields()->Get(i);
-    field_index_by_id[field->id()] = i;
-  }
-
-  return field_index_by_id;
+static bool FieldIdToIndex(const reflection::Object* object,
+                           std::vector<uint32_t>& field_index_by_id) {
+  return reflection_internal::BuildFieldIdMap(object, field_index_by_id);
 }
 
 static bool IsStructOrTable(const reflection::BaseType base_type) {
@@ -105,7 +97,7 @@ static bool IsVector(const reflection::BaseType base_type) {
 class BaseBfbsGenerator : public CodeGenerator {
  public:
   virtual ~BaseBfbsGenerator() {}
-  BaseBfbsGenerator() : schema_(nullptr) {}
+  BaseBfbsGenerator() : schema_(nullptr), schema_access_valid_(true) {}
 
   virtual Status GenerateFromSchema(const reflection::Schema* schema,
                                     const CodeGenOptions& options) = 0;
@@ -123,6 +115,7 @@ class BaseBfbsGenerator : public CodeGenerator {
 
     // Store the root schema since there are cases where leaf nodes refer to
     // things in the root schema (e.g., indexing the objects).
+    schema_access_valid_ = true;
     schema_ = reflection::GetSchema(buffer);
 
     const uint64_t advance_features = schema_->advanced_features();
@@ -131,7 +124,9 @@ class BaseBfbsGenerator : public CodeGenerator {
     }
 
     Status status = GenerateFromSchema(schema_, options);
+    if (!schema_access_valid_) status = FAILED_VERIFICATION;
     schema_ = nullptr;
+    schema_access_valid_ = true;
     return status;
   }
 
@@ -168,7 +163,7 @@ class BaseBfbsGenerator : public CodeGenerator {
   // reflection::Type::index). Returns nullptr if no object is available.
   const reflection::Object* GetObjectByIndex(int32_t index) const {
     if (!schema_ || index < 0 ||
-        index >= static_cast<int32_t>(schema_->objects()->size())) {
+        static_cast<size_t>(index) >= schema_->objects()->size()) {
       return nullptr;
     }
     return schema_->objects()->Get(index);
@@ -178,7 +173,7 @@ class BaseBfbsGenerator : public CodeGenerator {
   // reflection::Type::index). Returns nullptr if no enum is available.
   const reflection::Enum* GetEnumByIndex(int32_t index) const {
     if (!schema_ || index < 0 ||
-        index >= static_cast<int32_t>(schema_->enums()->size())) {
+        static_cast<size_t>(index) >= schema_->enums()->size()) {
       return nullptr;
     }
     return schema_->enums()->Get(index);
@@ -186,7 +181,11 @@ class BaseBfbsGenerator : public CodeGenerator {
 
   void ForAllFields(const reflection::Object* object, bool reverse,
                     std::function<void(const reflection::Field*)> func) const {
-    const std::vector<uint32_t> field_to_id_map = FieldIdToIndex(object);
+    std::vector<uint32_t> field_to_id_map;
+    if (!FieldIdToIndex(object, field_to_id_map)) {
+      schema_access_valid_ = false;
+      return;
+    }
     for (size_t i = 0; i < field_to_id_map.size(); ++i) {
       func(object->fields()->Get(
           field_to_id_map[reverse ? field_to_id_map.size() - (i + 1) : i]));
@@ -200,11 +199,13 @@ class BaseBfbsGenerator : public CodeGenerator {
   bool IsStruct(const reflection::Type* type, bool use_element = false) const {
     const reflection::BaseType base_type =
         use_element ? type->element() : type->base_type();
-    return IsStructOrTable(base_type) &&
-           GetObjectByIndex(type->index())->is_struct();
+    if (!IsStructOrTable(base_type)) return false;
+    const auto* object = GetObjectByIndex(type->index());
+    return object && object->is_struct();
   }
 
   const reflection::Schema* schema_;
+  mutable bool schema_access_valid_;
 };
 
 }  // namespace flatbuffers

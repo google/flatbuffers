@@ -38,9 +38,13 @@ class Table {
     auto vtable = GetVTable();
     // The first element is the size of the vtable (fields + type id + itself).
     auto vtsize = ReadScalar<voffset_t>(vtable);
-    // If the field we're accessing is outside the vtable, we're reading older
+    // If the complete field offset is outside the vtable, we're reading older
     // data, so it's the same as if the offset was 0 (not present).
-    return field < vtsize ? ReadScalar<voffset_t>(vtable + field) : 0;
+    if (field > vtsize ||
+        static_cast<size_t>(vtsize - field) < sizeof(voffset_t)) {
+      return 0;
+    }
+    return ReadScalar<voffset_t>(std::next(vtable, field));
   }
 
   template <typename T>
