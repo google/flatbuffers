@@ -94,7 +94,10 @@ FLATBUFFERS_CONSTEXPR size_t AlignOf() {
 static inline bool StringLessThan(const char* a_data, uoffset_t a_size,
                                   const char* b_data, uoffset_t b_size) {
   const size_t common_size = (std::min)(a_size, b_size);
-  const auto cmp = std::char_traits<char>::compare(a_data, b_data, common_size);
+  const int cmp = common_size == 0
+                      ? 0
+                      : std::char_traits<char>::compare(a_data, b_data,
+                                                        common_size);
   return cmp == 0 ? a_size < b_size : cmp < 0;
 }
 
