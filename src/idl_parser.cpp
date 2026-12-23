@@ -2656,8 +2656,8 @@ CheckedError Parser::ParseEnum(const bool is_union, EnumDef** dest,
       if (opts.proto_mode && Is('[')) {
         NEXT();
         // ignore attributes on enums.
-        while (token_ != ']') NEXT();
-        NEXT();
+        while (token_ != ']' && token_ != kTokenEof) NEXT();
+        EXPECT(']');
       } else {
         // parse attributes in fbs schema
         ECHECK(ParseMetaData(&ev.attributes));
@@ -3164,7 +3164,7 @@ CheckedError Parser::ParseProtoFields(StructDef* struct_def, bool isextend,
       bool range = false;
       voffset_t from = 0;
 
-      while (!Is(';')) {
+      while (!Is(';') && token_ != kTokenEof) {
         if (token_ == kTokenIntegerConstant) {
           voffset_t attribute = 0;
           bool done = StringToNumber(attribute_.c_str(), &attribute);
@@ -3190,7 +3190,7 @@ CheckedError Parser::ParseProtoFields(StructDef* struct_def, bool isextend,
         NEXT();
       }  // A variety of formats, just skip.
 
-      NEXT();
+      EXPECT(';');
     } else if (IsIdent("map")) {
       ECHECK(ParseProtoMapField(struct_def));
     } else {
@@ -3395,6 +3395,9 @@ CheckedError Parser::ParseProtoCurliesOrIdent() {
   if (Is('{')) {
     NEXT();
     for (int nesting = 1; nesting;) {
+      if (token_ == kTokenEof) {
+        return Expect('}');
+      }
       if (token_ == '{')
         nesting++;
       else if (token_ == '}')

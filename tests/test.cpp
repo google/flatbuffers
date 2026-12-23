@@ -1860,6 +1860,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   ProtoForwardEnumTest();
   ProtoForwardMessageTest();
   ProtoSiblingScopeResolutionTest();
+  ProtoTruncatedInputTest();
   TypeAliasesTest();
   EndianSwapTest();
   CreateSharedStringTest();
