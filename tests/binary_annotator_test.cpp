@@ -2,6 +2,7 @@
 
 #include <limits>
 
+#include "flatbuffers/idl.h"
 #include "binary_annotator_test.h"
 #include "monster_test_bfbs_generated.h"
 #include "monster_test_generated.h"
@@ -81,6 +82,66 @@ void BinaryAnnotatorRejectsInvalidTypeIndexTest() {
   BinaryAnnotator annotator(schema_bytes.data(), schema_bytes.size(),
                             builder.GetBufferPointer(), builder.GetSize(),
                             false);
+  TEST_ASSERT(annotator.Annotate().empty());
+}
+
+void BinaryAnnotatorRejectsMismatchedUnionEnumIndexTest() {
+  IDLOptions options;
+  options.lang_to_generate |= IDLOptions::kBinary;
+  Parser parser(options);
+  const bool schema_parsed = parser.Parse(
+      "enum Small:ubyte { Only = 0 } "
+      "table A { value:int; } table B { value:int; } "
+      "table C { value:int; } table D { value:int; } "
+      "union U { A, B, C, D } "
+      "table Root { items:[U]; } root_type Root;");
+  TEST_ASSERT(schema_parsed);
+  if (!schema_parsed) return;
+  const bool json_parsed =
+      parser.Parse("{ items_type:[\"D\"], items:[{ value:7 }] }");
+  TEST_ASSERT(json_parsed);
+  if (!json_parsed) return;
+
+  const std::vector<uint8_t> binary(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  std::vector<uint8_t> schema_bytes(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+
+  auto* schema = GetMutableRoot<reflection::Schema>(schema_bytes.data());
+  auto* root_table = const_cast<reflection::Object*>(schema->root_table());
+  const auto* items = root_table->fields()->LookupByKey("items");
+  const auto* items_type = root_table->fields()->LookupByKey("items_type");
+  TEST_NOTNULL(items);
+  TEST_NOTNULL(items_type);
+  if (!items || !items_type) return;
+
+  int32_t small_enum_index = -1;
+  for (uoffset_t i = 0; i < schema->enums()->size(); ++i) {
+    const auto* enum_def = schema->enums()->Get(i);
+    if (enum_def->name()->str() == "Small") {
+      small_enum_index = static_cast<int32_t>(i);
+      break;
+    }
+  }
+  TEST_ASSERT(small_enum_index >= 0);
+  if (small_enum_index < 0) return;
+  TEST_ASSERT(items_type->type()->index() != small_enum_index);
+
+  auto* type = const_cast<reflection::Type*>(items->type());
+  auto* index_address =
+      reinterpret_cast<Table*>(type)->GetAddressOf(reflection::Type::VT_INDEX);
+  TEST_NOTNULL(index_address);
+  if (!index_address) return;
+  WriteScalar<int32_t>(index_address, small_enum_index);
+
+  Verifier schema_verifier(schema_bytes.data(), schema_bytes.size());
+  TEST_ASSERT(reflection::VerifySchemaBuffer(schema_verifier));
+
+  BinaryAnnotator annotator(schema_bytes.data(), schema_bytes.size(),
+                            binary.data(), binary.size(), false);
   TEST_ASSERT(annotator.Annotate().empty());
 }
 

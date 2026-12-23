@@ -1424,6 +1424,15 @@ std::string BinaryAnnotator::BuildUnion(const uint64_t union_offset,
   const reflection::Enum* next_enum = GetEnumByIndex(field->type()->index());
   if (!next_enum || !next_enum->values()) return {};
 
+  // The union-vector discriminator field is validated before this call, but
+  // malformed BFBS can give it a different enum index from the union field.
+  // Validate against the enum used below before Vector::Get(), which is
+  // unchecked in release builds.
+  if (realized_type >= next_enum->values()->size()) {
+    invalid_schema_reference_ = true;
+    return {};
+  }
+
   const reflection::EnumVal* enum_val = next_enum->values()->Get(realized_type);
   if (!enum_val) {
     invalid_schema_reference_ = true;

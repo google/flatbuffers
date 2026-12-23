@@ -2079,6 +2079,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   SizeVerifierTest();
   BinaryAnnotatorHandlesMissingUnionTypeTest();
   BinaryAnnotatorRejectsInvalidTypeIndexTest();
+  BinaryAnnotatorRejectsMismatchedUnionEnumIndexTest();
   PrivateAnnotationsLeaks();
   JsonUnsortedArrayTest();
   VectorSpanTest();
