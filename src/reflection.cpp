@@ -194,16 +194,16 @@ static bool VerifyVector(flatbuffers::Verifier& v,
                                                          sizeof(voffset_t));
       if (!v.VerifyVector(type_vec)) return false;
       if (type_vec->size() != vec->size()) return false;
+      const uint8_t* value_data = vec->Data();
       for (uoffset_t j = 0; j < vec->size(); j++) {
         //  get union type from the prev field
         auto utype = type_vec->Get(j);
         const uint8_t* elem = nullptr;
-        if (!v.GetOffsetPointer(
-                vec->Data() + static_cast<size_t>(j) * sizeof(uoffset_t),
-                &elem) ||
+        if (!v.GetOffsetPointerFromVerifiedSlot(value_data, &elem) ||
             !VerifyUnion(v, schema, utype, elem, vec_field)) {
           return false;
         }
+        value_data = std::next(value_data, sizeof(uoffset_t));
       }
       return true;
     }

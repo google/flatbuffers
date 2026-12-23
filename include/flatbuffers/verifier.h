@@ -299,7 +299,16 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
                         const uint8_t** const value) const {
     const auto start = static_cast<size_t>(base - buf_);
     if (!Verify<OffsetT>(start)) return false;
-    const auto o = ReadScalar<OffsetT>(std::next(buf_, start));
+    return GetOffsetPointerFromVerifiedSlot<OffsetT, SOffsetT>(base, value);
+  }
+
+  // Resolve an offset in a slot whose extent and alignment were validated.
+  // The caller must verify the containing vector before calling this function.
+  template <typename OffsetT = uoffset_t, typename SOffsetT = soffset_t>
+  bool GetOffsetPointerFromVerifiedSlot(const uint8_t* const base,
+                                        const uint8_t** const value) const {
+    const auto start = static_cast<size_t>(base - buf_);
+    const auto o = ReadScalar<OffsetT>(base);
     if (o == 0) {
       *value = nullptr;
       return true;

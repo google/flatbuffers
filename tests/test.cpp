@@ -330,6 +330,20 @@ void UnionVectorTest(const std::string& tests_data_path) {
       invalid_union_offset_buffer.data(), invalid_union_offset_buffer.size());
   TEST_EQ(VerifyMovieBuffer(invalid_union_verifier), false);
 
+  // Advance through the whole vector and reject a bad final slot.
+  std::vector<uint8_t> invalid_last_union_offset_buffer = unknown_tag_buffer;
+  auto* invalid_last_union_movie =
+      GetMutableMovie(invalid_last_union_offset_buffer.data());
+  auto* invalid_last_union_values =
+      invalid_last_union_movie->mutable_characters();
+  const auto last_union_index = invalid_last_union_values->size() - 1;
+  invalid_last_union_values->Mutate(
+      last_union_index, flatbuffers::Offset<void>(0x7fffffffU));
+  flatbuffers::Verifier invalid_last_union_verifier(
+      invalid_last_union_offset_buffer.data(),
+      invalid_last_union_offset_buffer.size());
+  TEST_EQ(VerifyMovieBuffer(invalid_last_union_verifier), false);
+
   MovieT unpacked_invalid_union;
   GetMovie(invalid_union_offset_buffer.data())
       ->UnPackTo(&unpacked_invalid_union);

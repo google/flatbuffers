@@ -859,15 +859,19 @@ template <bool B>
 inline bool VerifyCharacterVector(::flatbuffers::VerifierTemplate<B> &verifier, const ::flatbuffers::Vector<::flatbuffers::Offset<void>> *values, const ::flatbuffers::Vector<Character> *types) {
   if (!values || !types) return !values && !types;
   if (values->size() != types->size()) return false;
+  if (!verifier.VerifyVector(values) ||
+      !verifier.VerifyVector(types)) return false;
+  auto values_data = values->Data();
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
     const auto type = types->GetEnum<Character>(i);
     const uint8_t *value = nullptr;
-    if (!verifier.GetOffsetPointer(
-        values->Data() + static_cast<::std::size_t>(i) *
-        sizeof(::flatbuffers::uoffset_t), &value) ||
+    if (!verifier.GetOffsetPointerFromVerifiedSlot(
+        values_data, &value) ||
         !VerifyCharacter(verifier, value, type)) {
       return false;
     }
+    values_data = ::std::next(
+        values_data, sizeof(::flatbuffers::uoffset_t));
   }
   return true;
 }
@@ -1030,15 +1034,19 @@ template <bool B>
 inline bool VerifyGadgetVector(::flatbuffers::VerifierTemplate<B> &verifier, const ::flatbuffers::Vector<::flatbuffers::Offset<void>> *values, const ::flatbuffers::Vector<Gadget> *types) {
   if (!values || !types) return !values && !types;
   if (values->size() != types->size()) return false;
+  if (!verifier.VerifyVector(values) ||
+      !verifier.VerifyVector(types)) return false;
+  auto values_data = values->Data();
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
     const auto type = types->GetEnum<Gadget>(i);
     const uint8_t *value = nullptr;
-    if (!verifier.GetOffsetPointer(
-        values->Data() + static_cast<::std::size_t>(i) *
-        sizeof(::flatbuffers::uoffset_t), &value) ||
+    if (!verifier.GetOffsetPointerFromVerifiedSlot(
+        values_data, &value) ||
         !VerifyGadget(verifier, value, type)) {
       return false;
     }
+    values_data = ::std::next(
+        values_data, sizeof(::flatbuffers::uoffset_t));
   }
   return true;
 }

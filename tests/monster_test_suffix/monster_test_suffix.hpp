@@ -3456,15 +3456,19 @@ template <bool B>
 inline bool VerifyAnyVector(::flatbuffers::VerifierTemplate<B> &verifier, const ::flatbuffers::Vector<::flatbuffers::Offset<void>> *values, const ::flatbuffers::Vector<uint8_t> *types) {
   if (!values || !types) return !values && !types;
   if (values->size() != types->size()) return false;
+  if (!verifier.VerifyVector(values) ||
+      !verifier.VerifyVector(types)) return false;
+  auto values_data = values->Data();
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
     const auto type = types->GetEnum<Any>(i);
     const uint8_t *value = nullptr;
-    if (!verifier.GetOffsetPointer(
-        values->Data() + static_cast<::std::size_t>(i) *
-        sizeof(::flatbuffers::uoffset_t), &value) ||
+    if (!verifier.GetOffsetPointerFromVerifiedSlot(
+        values_data, &value) ||
         !VerifyAny(verifier, value, type)) {
       return false;
     }
+    values_data = ::std::next(
+        values_data, sizeof(::flatbuffers::uoffset_t));
   }
   return true;
 }
@@ -3582,15 +3586,19 @@ template <bool B>
 inline bool VerifyAnyUniqueAliasesVector(::flatbuffers::VerifierTemplate<B> &verifier, const ::flatbuffers::Vector<::flatbuffers::Offset<void>> *values, const ::flatbuffers::Vector<uint8_t> *types) {
   if (!values || !types) return !values && !types;
   if (values->size() != types->size()) return false;
+  if (!verifier.VerifyVector(values) ||
+      !verifier.VerifyVector(types)) return false;
+  auto values_data = values->Data();
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
     const auto type = types->GetEnum<AnyUniqueAliases>(i);
     const uint8_t *value = nullptr;
-    if (!verifier.GetOffsetPointer(
-        values->Data() + static_cast<::std::size_t>(i) *
-        sizeof(::flatbuffers::uoffset_t), &value) ||
+    if (!verifier.GetOffsetPointerFromVerifiedSlot(
+        values_data, &value) ||
         !VerifyAnyUniqueAliases(verifier, value, type)) {
       return false;
     }
+    values_data = ::std::next(
+        values_data, sizeof(::flatbuffers::uoffset_t));
   }
   return true;
 }
@@ -3708,15 +3716,19 @@ template <bool B>
 inline bool VerifyAnyAmbiguousAliasesVector(::flatbuffers::VerifierTemplate<B> &verifier, const ::flatbuffers::Vector<::flatbuffers::Offset<void>> *values, const ::flatbuffers::Vector<uint8_t> *types) {
   if (!values || !types) return !values && !types;
   if (values->size() != types->size()) return false;
+  if (!verifier.VerifyVector(values) ||
+      !verifier.VerifyVector(types)) return false;
+  auto values_data = values->Data();
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
     const auto type = types->GetEnum<AnyAmbiguousAliases>(i);
     const uint8_t *value = nullptr;
-    if (!verifier.GetOffsetPointer(
-        values->Data() + static_cast<::std::size_t>(i) *
-        sizeof(::flatbuffers::uoffset_t), &value) ||
+    if (!verifier.GetOffsetPointerFromVerifiedSlot(
+        values_data, &value) ||
         !VerifyAnyAmbiguousAliases(verifier, value, type)) {
       return false;
     }
+    values_data = ::std::next(
+        values_data, sizeof(::flatbuffers::uoffset_t));
   }
   return true;
 }

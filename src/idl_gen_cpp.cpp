@@ -1716,16 +1716,20 @@ class CppGenerator : public BaseGenerator {
     code_ += "inline " + UnionVectorVerifySignature(enum_def) + " {";
     code_ += "  if (!values || !types) return !values && !types;";
     code_ += "  if (values->size() != types->size()) return false;";
+    code_ += "  if (!verifier.VerifyVector(values) ||";
+    code_ += "      !verifier.VerifyVector(types)) return false;";
+    code_ += "  auto values_data = values->Data();";
     code_ +=
         "  for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {";
     code_ += "    const auto type = types->GetEnum<" + Name(enum_def) + ">(i);";
     code_ += "    const uint8_t *value = nullptr;";
-    code_ += "    if (!verifier.GetOffsetPointer(";
-    code_ += "        values->Data() + static_cast<::std::size_t>(i) *";
-    code_ += "        sizeof(::flatbuffers::uoffset_t), &value) ||";
+    code_ += "    if (!verifier.GetOffsetPointerFromVerifiedSlot(";
+    code_ += "        values_data, &value) ||";
     code_ += "        !Verify" + Name(enum_def) + "(verifier, value, type)) {";
     code_ += "      return false;";
     code_ += "    }";
+    code_ += "    values_data = ::std::next(";
+    code_ += "        values_data, sizeof(::flatbuffers::uoffset_t));";
     code_ += "  }";
     code_ += "  return true;";
     code_ += "}";
