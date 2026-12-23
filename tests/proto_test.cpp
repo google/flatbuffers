@@ -400,5 +400,25 @@ void ProtoSiblingScopeResolutionTest() {
   TEST_EQ_STR("SiblingMessage", f_m->value.type.struct_def->name.c_str());
 }
 
+void ProtoTruncatedInputTest() {
+  const char* truncated_protos[] = {
+      "service S {",
+      "service S { rpc Foo() {}",
+      "option foo = {",
+      "message M { int32 a = 1 [opt = {",
+      "enum E { A = 0 [",
+      "enum E { A = 0 [deprecated = true",
+      "message M { reserved 1",
+      "message M { reserved \"foo\"",
+  };
+  for (const char* proto : truncated_protos) {
+    flatbuffers::IDLOptions opts;
+    opts.proto_mode = true;
+    flatbuffers::Parser parser(opts);
+    TEST_EQ(false, parser.Parse(proto));
+    TEST_ASSERT(!parser.error_.empty());
+  }
+}
+
 }  // namespace tests
 }  // namespace flatbuffers
