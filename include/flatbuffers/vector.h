@@ -259,8 +259,8 @@ class Vector {
   }
 
   // Change an element of a vector of tables (or strings).
-  // "val" points to the new table/string, as you can obtain from
-  // e.g. reflection::AddFlatBuffer().
+  // val must point to a table/string appended after this vector in the
+  // same FlatBuffer, as returned by reflection::AddFlatBuffer().
   void MutateOffset(SizeT i, const uint8_t* val) {
     FLATBUFFERS_ASSERT(i < size());
     if (i >= size() ||
@@ -270,7 +270,7 @@ class Vector {
     static_assert(sizeof(T) == sizeof(SizeT), "Unrelated types");
     auto* const element = std::next(data(), static_cast<ptrdiff_t>(i));
     const auto* const element_bytes = reinterpret_cast<const uint8_t*>(element);
-    WriteScalar(element, static_cast<SizeT>(std::distance(element_bytes, val)));
+    WriteScalar(element, static_cast<SizeT>(val - element_bytes));
   }
 
   // Get a mutable pointer to tables/strings inside this vector.
