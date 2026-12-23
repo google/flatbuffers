@@ -17,7 +17,7 @@ maximum memory efficiency. It allows you to directly access serialized data with
 
     Use `cmake` to create the build files for your platform and then perform the compilation (Linux example).
 
-    ```
+    ```sh
     cmake -G "Unix Makefiles"
     make -j
     ```
@@ -30,7 +30,7 @@ maximum memory efficiency. It allows you to directly access serialized data with
 
     Use the `flatc` compiler to take your schema and generate language-specific code:
 
-    ```
+    ```sh
     ./flatc --cpp --rust monster.fbs
     ```
 
