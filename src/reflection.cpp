@@ -101,7 +101,11 @@ static bool VerifyUnion(flatbuffers::Verifier& v,
       GetSchemaDefinitionByIndex(schema.enums(), union_field.type()->index());
   if (!fb_enum || !fb_enum->values() || utype >= fb_enum->values()->size())
     return false;
-  auto elem_type = fb_enum->values()->Get(utype)->union_type();
+  if (!elem) return false;
+  const auto* enum_val = fb_enum->values()->Get(utype);
+  if (!enum_val) return false;
+  const auto* elem_type = enum_val->union_type();
+  if (!elem_type) return false;
   switch (elem_type->base_type()) {
     case reflection::Obj: {
       auto elem_obj =
@@ -193,9 +197,11 @@ static bool VerifyVector(flatbuffers::Verifier& v,
       for (uoffset_t j = 0; j < vec->size(); j++) {
         //  get union type from the prev field
         auto utype = type_vec->Get(j);
-        const auto* elem = v.GetOffsetPointer(
-            vec->Data() + static_cast<size_t>(j) * sizeof(uoffset_t));
-        if (!elem || !VerifyUnion(v, schema, utype, elem, vec_field)) {
+        const uint8_t* elem = nullptr;
+        if (!v.GetOffsetPointer(
+                vec->Data() + static_cast<size_t>(j) * sizeof(uoffset_t),
+                &elem) ||
+            !VerifyUnion(v, schema, utype, elem, vec_field)) {
           return false;
         }
       }
@@ -698,13 +704,17 @@ Offset<const Table*> CopyTable(FlatBufferBuilder& fbb,
   // subobjects, and collect their offsets.
   std::vector<uoffset_t> offsets;
   auto fielddefs = objectdef.fields();
+  if (!fielddefs) return Offset<const Table*>();
 
   // Validate reflection types and indexes before touching the builder. A
   // structurally valid BFBS can still contain out-of-range enum values or
   // schema indexes.
   for (auto it = fielddefs->begin(); it != fielddefs->end(); ++it) {
-    const auto& fielddef = **it;
+    const auto* fielddef_ptr = *it;
+    if (!fielddef_ptr) return Offset<const Table*>();
+    const auto& fielddef = *fielddef_ptr;
     const auto* type = fielddef.type();
+    if (!type) return Offset<const Table*>();
     const auto base_type =
         GetRawReflectionTypeValue(*type, reflection::Type::VT_BASE_TYPE);
     if (!IsValidReflectionBaseType(base_type)) {
@@ -738,6 +748,8 @@ Offset<const Table*> CopyTable(FlatBufferBuilder& fbb,
     }
   }
 
+  // The preflight pass above checked every required field reference and type;
+  // the schema is const, so the second pass uses that validated metadata.
   for (auto it = fielddefs->begin(); it != fielddefs->end(); ++it) {
     auto& fielddef = **it;
     // Skip if field is not present in the source.

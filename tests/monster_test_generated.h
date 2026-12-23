@@ -3444,14 +3444,17 @@ inline bool VerifyAny(::flatbuffers::VerifierTemplate<B> &verifier, const void *
       return true;
     }
     case Any_Monster: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const MyGame::Example::Monster *>(obj);
       return verifier.VerifyTable(ptr);
     }
     case Any_TestSimpleTableWithEnum: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const MyGame::Example::TestSimpleTableWithEnum *>(obj);
       return verifier.VerifyTable(ptr);
     }
     case Any_MyGame_Example2_Monster: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const MyGame::Example2::Monster *>(obj);
       return verifier.VerifyTable(ptr);
     }
@@ -3465,10 +3468,11 @@ inline bool VerifyAnyVector(::flatbuffers::VerifierTemplate<B> &verifier, const 
   if (values->size() != types->size()) return false;
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
     const auto type = types->GetEnum<Any>(i);
-    const auto value = verifier.GetOffsetPointer(
+    const uint8_t *value = nullptr;
+    if (!verifier.GetOffsetPointer(
         values->Data() + static_cast<::std::size_t>(i) *
-        sizeof(::flatbuffers::uoffset_t));
-    if (!value || !VerifyAny(verifier, value, type)) {
+        sizeof(::flatbuffers::uoffset_t), &value) ||
+        !VerifyAny(verifier, value, type)) {
       return false;
     }
   }
@@ -3566,14 +3570,17 @@ inline bool VerifyAnyUniqueAliases(::flatbuffers::VerifierTemplate<B> &verifier,
       return true;
     }
     case AnyUniqueAliases_M: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const MyGame::Example::Monster *>(obj);
       return verifier.VerifyTable(ptr);
     }
     case AnyUniqueAliases_TS: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const MyGame::Example::TestSimpleTableWithEnum *>(obj);
       return verifier.VerifyTable(ptr);
     }
     case AnyUniqueAliases_M2: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const MyGame::Example2::Monster *>(obj);
       return verifier.VerifyTable(ptr);
     }
@@ -3587,10 +3594,11 @@ inline bool VerifyAnyUniqueAliasesVector(::flatbuffers::VerifierTemplate<B> &ver
   if (values->size() != types->size()) return false;
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
     const auto type = types->GetEnum<AnyUniqueAliases>(i);
-    const auto value = verifier.GetOffsetPointer(
+    const uint8_t *value = nullptr;
+    if (!verifier.GetOffsetPointer(
         values->Data() + static_cast<::std::size_t>(i) *
-        sizeof(::flatbuffers::uoffset_t));
-    if (!value || !VerifyAnyUniqueAliases(verifier, value, type)) {
+        sizeof(::flatbuffers::uoffset_t), &value) ||
+        !VerifyAnyUniqueAliases(verifier, value, type)) {
       return false;
     }
   }
@@ -3688,14 +3696,17 @@ inline bool VerifyAnyAmbiguousAliases(::flatbuffers::VerifierTemplate<B> &verifi
       return true;
     }
     case AnyAmbiguousAliases_M1: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const MyGame::Example::Monster *>(obj);
       return verifier.VerifyTable(ptr);
     }
     case AnyAmbiguousAliases_M2: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const MyGame::Example::Monster *>(obj);
       return verifier.VerifyTable(ptr);
     }
     case AnyAmbiguousAliases_M3: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const MyGame::Example::Monster *>(obj);
       return verifier.VerifyTable(ptr);
     }
@@ -3709,10 +3720,11 @@ inline bool VerifyAnyAmbiguousAliasesVector(::flatbuffers::VerifierTemplate<B> &
   if (values->size() != types->size()) return false;
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
     const auto type = types->GetEnum<AnyAmbiguousAliases>(i);
-    const auto value = verifier.GetOffsetPointer(
+    const uint8_t *value = nullptr;
+    if (!verifier.GetOffsetPointer(
         values->Data() + static_cast<::std::size_t>(i) *
-        sizeof(::flatbuffers::uoffset_t));
-    if (!value || !VerifyAnyAmbiguousAliases(verifier, value, type)) {
+        sizeof(::flatbuffers::uoffset_t), &value) ||
+        !VerifyAnyAmbiguousAliases(verifier, value, type)) {
       return false;
     }
   }

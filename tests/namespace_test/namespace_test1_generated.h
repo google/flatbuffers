@@ -332,6 +332,7 @@ inline bool VerifyUnionInNestedNS(::flatbuffers::VerifierTemplate<B> &verifier, 
       return true;
     }
     case UnionInNestedNS_TableInNestedNS: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const NamespaceA::NamespaceB::TableInNestedNS *>(obj);
       return verifier.VerifyTable(ptr);
     }
@@ -345,10 +346,11 @@ inline bool VerifyUnionInNestedNSVector(::flatbuffers::VerifierTemplate<B> &veri
   if (values->size() != types->size()) return false;
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
     const auto type = types->GetEnum<UnionInNestedNS>(i);
-    const auto value = verifier.GetOffsetPointer(
+    const uint8_t *value = nullptr;
+    if (!verifier.GetOffsetPointer(
         values->Data() + static_cast<::std::size_t>(i) *
-        sizeof(::flatbuffers::uoffset_t));
-    if (!value || !VerifyUnionInNestedNS(verifier, value, type)) {
+        sizeof(::flatbuffers::uoffset_t), &value) ||
+        !VerifyUnionInNestedNS(verifier, value, type)) {
       return false;
     }
   }

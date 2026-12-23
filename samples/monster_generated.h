@@ -710,6 +710,7 @@ inline bool VerifyEquipment(::flatbuffers::VerifierTemplate<B> &verifier, const 
       return true;
     }
     case Equipment_Weapon: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const MyGame::Sample::Weapon *>(obj);
       return verifier.VerifyTable(ptr);
     }
@@ -723,10 +724,11 @@ inline bool VerifyEquipmentVector(::flatbuffers::VerifierTemplate<B> &verifier, 
   if (values->size() != types->size()) return false;
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
     const auto type = types->GetEnum<Equipment>(i);
-    const auto value = verifier.GetOffsetPointer(
+    const uint8_t *value = nullptr;
+    if (!verifier.GetOffsetPointer(
         values->Data() + static_cast<::std::size_t>(i) *
-        sizeof(::flatbuffers::uoffset_t));
-    if (!value || !VerifyEquipment(verifier, value, type)) {
+        sizeof(::flatbuffers::uoffset_t), &value) ||
+        !VerifyEquipment(verifier, value, type)) {
       return false;
     }
   }

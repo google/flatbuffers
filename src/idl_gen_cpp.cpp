@@ -1680,6 +1680,7 @@ class CppGenerator : public BaseGenerator {
       if (ev.IsNonZero()) {
         code_.SetValue("TYPE", GetUnionElement(ev, false, opts_));
         code_ += "    case {{LABEL}}: {";
+        code_ += "      if (!obj) return false;";
         auto getptr =
             "      auto ptr = reinterpret_cast<const {{TYPE}} *>(obj);";
         if (ev.union_type.base_type == BASE_TYPE_STRUCT) {
@@ -1717,13 +1718,12 @@ class CppGenerator : public BaseGenerator {
     code_ += "  if (values->size() != types->size()) return false;";
     code_ +=
         "  for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {";
-    code_ += "    const auto type = types->GetEnum<" + Name(enum_def) +
-             ">(i);";
-    code_ += "    const auto value = verifier.GetOffsetPointer(";
+    code_ += "    const auto type = types->GetEnum<" + Name(enum_def) + ">(i);";
+    code_ += "    const uint8_t *value = nullptr;";
+    code_ += "    if (!verifier.GetOffsetPointer(";
     code_ += "        values->Data() + static_cast<::std::size_t>(i) *";
-    code_ += "        sizeof(::flatbuffers::uoffset_t));";
-    code_ += "    if (!value || !Verify" + Name(enum_def) +
-             "(verifier, value, type)) {";
+    code_ += "        sizeof(::flatbuffers::uoffset_t), &value) ||";
+    code_ += "        !Verify" + Name(enum_def) + "(verifier, value, type)) {";
     code_ += "      return false;";
     code_ += "    }";
     code_ += "  }";

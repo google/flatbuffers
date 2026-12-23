@@ -825,23 +825,29 @@ inline bool VerifyCharacter(::flatbuffers::VerifierTemplate<B> &verifier, const 
       return true;
     }
     case Character::MuLan: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const Attacker *>(obj);
       return verifier.VerifyTable(ptr);
     }
     case Character::Rapunzel: {
+      if (!obj) return false;
       return verifier.template VerifyField<Rapunzel>(static_cast<const uint8_t *>(obj), 0, 4);
     }
     case Character::Belle: {
+      if (!obj) return false;
       return verifier.template VerifyField<BookReader>(static_cast<const uint8_t *>(obj), 0, 4);
     }
     case Character::BookFan: {
+      if (!obj) return false;
       return verifier.template VerifyField<BookReader>(static_cast<const uint8_t *>(obj), 0, 4);
     }
     case Character::Other: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const ::flatbuffers::String *>(obj);
       return verifier.VerifyString(ptr);
     }
     case Character::Unused: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const ::flatbuffers::String *>(obj);
       return verifier.VerifyString(ptr);
     }
@@ -855,10 +861,11 @@ inline bool VerifyCharacterVector(::flatbuffers::VerifierTemplate<B> &verifier, 
   if (values->size() != types->size()) return false;
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
     const auto type = types->GetEnum<Character>(i);
-    const auto value = verifier.GetOffsetPointer(
+    const uint8_t *value = nullptr;
+    if (!verifier.GetOffsetPointer(
         values->Data() + static_cast<::std::size_t>(i) *
-        sizeof(::flatbuffers::uoffset_t));
-    if (!value || !VerifyCharacter(verifier, value, type)) {
+        sizeof(::flatbuffers::uoffset_t), &value) ||
+        !VerifyCharacter(verifier, value, type)) {
       return false;
     }
   }
@@ -1007,9 +1014,11 @@ inline bool VerifyGadget(::flatbuffers::VerifierTemplate<B> &verifier, const voi
       return true;
     }
     case Gadget::FallingTub: {
+      if (!obj) return false;
       return verifier.template VerifyField<FallingTub>(static_cast<const uint8_t *>(obj), 0, 4);
     }
     case Gadget::HandFan: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const HandFan *>(obj);
       return verifier.VerifyTable(ptr);
     }
@@ -1023,10 +1032,11 @@ inline bool VerifyGadgetVector(::flatbuffers::VerifierTemplate<B> &verifier, con
   if (values->size() != types->size()) return false;
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
     const auto type = types->GetEnum<Gadget>(i);
-    const auto value = verifier.GetOffsetPointer(
+    const uint8_t *value = nullptr;
+    if (!verifier.GetOffsetPointer(
         values->Data() + static_cast<::std::size_t>(i) *
-        sizeof(::flatbuffers::uoffset_t));
-    if (!value || !VerifyGadget(verifier, value, type)) {
+        sizeof(::flatbuffers::uoffset_t), &value) ||
+        !VerifyGadget(verifier, value, type)) {
       return false;
     }
   }

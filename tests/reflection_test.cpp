@@ -162,6 +162,72 @@ static void ReflectionMalformedIndexTest(const std::string& bfbsfile,
             false);
   }
 
+  // Optional union_type metadata must be present for a non-NONE union value.
+  {
+    std::string malformed = bfbsfile;
+    auto* schema = GetMutableRoot<reflection::Schema>(&malformed[0]);
+    const auto* union_field =
+        schema->root_table()->fields()->LookupByKey("test");
+    TEST_NOTNULL(union_field);
+    if (!union_field) return;
+    const auto* enum_def = schema->enums()->Get(union_field->type()->index());
+    TEST_NOTNULL(enum_def);
+    if (!enum_def) return;
+    const auto* monster = MyGame::Example::GetMonster(flatbuf);
+    const auto* enum_val =
+        enum_def->values()->Get(static_cast<uoffset_t>(monster->test_type()));
+    TEST_NOTNULL(enum_val);
+    if (!enum_val) return;
+    auto* enum_val_table =
+        reinterpret_cast<Table*>(const_cast<reflection::EnumVal*>(enum_val));
+    auto* vtable = const_cast<uint8_t*>(enum_val_table->GetVTable());
+    WriteScalar<voffset_t>(vtable + reflection::EnumVal::VT_UNION_TYPE, 0);
+
+    Verifier schema_verifier(reinterpret_cast<const uint8_t*>(malformed.data()),
+                             malformed.size());
+    TEST_ASSERT(reflection::VerifySchemaBuffer(schema_verifier));
+    TEST_EQ(flatbuffers::Verify(*schema, *schema->root_table(), flatbuf,
+                                flatbuf_size),
+            false);
+  }
+
+  // CopyTable rejects missing required reflection fields before dereferencing
+  // their types or mutating the builder.
+  {
+    std::string malformed = bfbsfile;
+    auto* schema = GetMutableRoot<reflection::Schema>(&malformed[0]);
+    const auto* field = schema->root_table()->fields()->LookupByKey("name");
+    TEST_NOTNULL(field);
+    if (!field) return;
+    auto* field_table =
+        reinterpret_cast<Table*>(const_cast<reflection::Field*>(field));
+    auto* vtable = const_cast<uint8_t*>(field_table->GetVTable());
+    WriteScalar<voffset_t>(vtable + reflection::Field::VT_TYPE, 0);
+
+    FlatBufferBuilder builder;
+    auto copied = CopyTable(builder, *schema, *schema->root_table(),
+                            *GetAnyRoot(flatbuf), false);
+    TEST_EQ(copied.o, 0U);
+    TEST_EQ(builder.GetSize(), 0U);
+  }
+
+  // CopyTable rejects an object with its required fields vector absent.
+  {
+    std::string malformed = bfbsfile;
+    auto* schema = GetMutableRoot<reflection::Schema>(&malformed[0]);
+    auto* object_table = reinterpret_cast<Table*>(
+        const_cast<reflection::Object*>(schema->root_table()));
+    auto* vtable = const_cast<uint8_t*>(object_table->GetVTable());
+    WriteScalar<voffset_t>(vtable + reflection::Object::VT_FIELDS, 0);
+
+    FlatBufferBuilder builder;
+    auto copied =
+        CopyTable(builder, *schema, *schema->root_table(), *GetAnyRoot(flatbuf),
+                  false);
+    TEST_EQ(copied.o, 0U);
+    TEST_EQ(builder.GetSize(), 0U);
+  }
+
   // Object-vector verification must check its schema object index too.
   {
     std::string malformed = bfbsfile;

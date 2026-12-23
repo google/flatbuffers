@@ -284,11 +284,45 @@ void UnionVectorTest(const std::string& tests_data_path) {
   auto* unknown_tag_movie = GetMutableMovie(unknown_tag_buffer.data());
   unknown_tag_movie->mutable_characters_type()->Mutate(0, 255);
   flatbuffers::Verifier unknown_tag_verifier(unknown_tag_buffer.data(),
-                                               unknown_tag_buffer.size());
+                                             unknown_tag_buffer.size());
   TEST_EQ(VerifyMovieBuffer(unknown_tag_verifier), true);
 
+  // A recognized tag requires a non-null payload. NONE and unknown tags may
+  // have a zero offset, which must not be interpreted as a table at the slot.
+  std::vector<uint8_t> null_known_payload_buffer(
+      fbb.GetBufferPointer(), fbb.GetBufferPointer() + fbb.GetSize());
+  auto* null_known_payload_movie =
+      GetMutableMovie(null_known_payload_buffer.data());
+  flatbuffers::WriteScalar<flatbuffers::uoffset_t>(
+      const_cast<uint8_t*>(
+          null_known_payload_movie->mutable_characters()->Data()),
+      0);
+  flatbuffers::Verifier null_known_payload_verifier(
+      null_known_payload_buffer.data(), null_known_payload_buffer.size());
+  TEST_EQ(VerifyMovieBuffer(null_known_payload_verifier), false);
+
+  std::vector<uint8_t> null_none_payload_buffer = null_known_payload_buffer;
+  auto* null_none_payload_movie =
+      GetMutableMovie(null_none_payload_buffer.data());
+  null_none_payload_movie->mutable_characters_type()->Mutate(0, Character_NONE);
+  flatbuffers::Verifier null_none_payload_verifier(
+      null_none_payload_buffer.data(), null_none_payload_buffer.size());
+  TEST_EQ(VerifyMovieBuffer(null_none_payload_verifier), true);
+
+  std::vector<uint8_t> null_unknown_payload_buffer = unknown_tag_buffer;
+  auto* null_unknown_payload_movie =
+      GetMutableMovie(null_unknown_payload_buffer.data());
+  flatbuffers::WriteScalar<flatbuffers::uoffset_t>(
+      const_cast<uint8_t*>(
+          null_unknown_payload_movie->mutable_characters()->Data()),
+      0);
+  flatbuffers::Verifier null_unknown_payload_verifier(
+      null_unknown_payload_buffer.data(), null_unknown_payload_buffer.size());
+  TEST_EQ(VerifyMovieBuffer(null_unknown_payload_verifier), true);
+
   std::vector<uint8_t> invalid_union_offset_buffer = unknown_tag_buffer;
-  auto* invalid_union_movie = GetMutableMovie(invalid_union_offset_buffer.data());
+  auto* invalid_union_movie =
+      GetMutableMovie(invalid_union_offset_buffer.data());
   auto* invalid_union_values = invalid_union_movie->mutable_characters();
   flatbuffers::WriteScalar<flatbuffers::uoffset_t>(
       const_cast<uint8_t*>(invalid_union_values->Data()), 0x7fffffffU);

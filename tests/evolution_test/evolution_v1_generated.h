@@ -471,10 +471,12 @@ inline bool VerifyUnion(::flatbuffers::VerifierTemplate<B> &verifier, const void
       return true;
     }
     case Union::TableA: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const Evolution::V1::TableA *>(obj);
       return verifier.VerifyTable(ptr);
     }
     case Union::TableB: {
+      if (!obj) return false;
       auto ptr = reinterpret_cast<const Evolution::V1::TableB *>(obj);
       return verifier.VerifyTable(ptr);
     }
@@ -488,10 +490,11 @@ inline bool VerifyUnionVector(::flatbuffers::VerifierTemplate<B> &verifier, cons
   if (values->size() != types->size()) return false;
   for (::flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
     const auto type = types->GetEnum<Union>(i);
-    const auto value = verifier.GetOffsetPointer(
+    const uint8_t *value = nullptr;
+    if (!verifier.GetOffsetPointer(
         values->Data() + static_cast<::std::size_t>(i) *
-        sizeof(::flatbuffers::uoffset_t));
-    if (!value || !VerifyUnion(verifier, value, type)) {
+        sizeof(::flatbuffers::uoffset_t), &value) ||
+        !VerifyUnion(verifier, value, type)) {
       return false;
     }
   }

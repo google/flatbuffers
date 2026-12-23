@@ -192,7 +192,13 @@ enum {
 };
 
 static std::string TokenToString(int t) {
-  static const std::vector<const char*> tokens = {
+  enum {
+    kTokenStringCount = kTokenIdentifier - 255
+    #define FLATBUFFERS_TD(ENUM, IDLTYPE, ...) + 1
+        FLATBUFFERS_GEN_TYPES(FLATBUFFERS_TD)
+    #undef FLATBUFFERS_TD
+  };
+  static const std::array<const char*, kTokenStringCount> tokens = {{
     #define FLATBUFFERS_TOKEN(NAME, VALUE, STRING) STRING,
       FLATBUFFERS_GEN_TOKENS(FLATBUFFERS_TOKEN)
     #undef FLATBUFFERS_TOKEN
@@ -200,7 +206,7 @@ static std::string TokenToString(int t) {
       IDLTYPE,
       FLATBUFFERS_GEN_TYPES(FLATBUFFERS_TD)
     #undef FLATBUFFERS_TD
-  };
+  }};
   if (t < 256) {  // A single ascii char token.
     std::string s;
     s.append(1, static_cast<char>(t));
