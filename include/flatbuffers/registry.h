@@ -19,6 +19,7 @@
 
 #include "flatbuffers/base.h"
 #include "flatbuffers/idl.h"
+#include "flatbuffers/stl_emulation.h"
 
 namespace flatbuffers {
 
@@ -31,6 +32,7 @@ class Registry {
   // Call this for all schemas that may be in use. The identifier has
   // a function in the generated code, e.g. MonsterIdentifier().
   void Register(const char* file_identifier, const char* schema_path) {
+    if (!file_identifier || !schema_path) return;
     Schema schema;
     schema.path_ = schema_path;
     schemas_[file_identifier] = schema;
@@ -41,13 +43,16 @@ class Registry {
   bool FlatBufferToText(const uint8_t* flatbuf, size_t len, std::string* dest) {
     // Get the identifier out of the buffer.
     // If the buffer is truncated, exit.
-    if (len < sizeof(uoffset_t) + kFileIdentifierLength) {
+    if (!flatbuf || !dest || len < sizeof(uoffset_t) + kFileIdentifierLength) {
       lasterror_ = "buffer truncated";
       return false;
     }
-    std::string ident(
-        reinterpret_cast<const char*>(flatbuf) + sizeof(uoffset_t),
-        kFileIdentifierLength);
+    const flatbuffers::span<const uint8_t> buf(flatbuf, len);
+    std::string ident;
+    ident.reserve(kFileIdentifierLength);
+    for (size_t i = 0; i < kFileIdentifierLength; ++i) {
+      ident.push_back(static_cast<char>(buf[sizeof(uoffset_t) + i]));
+    }
     // Load and parse the schema.
     Parser parser;
     if (!LoadSchema(ident, &parser)) return false;
@@ -66,6 +71,10 @@ class Registry {
   // If DetachedBuffer::data() is null then parsing failed.
   DetachedBuffer TextToFlatBuffer(const char* text,
                                   const char* file_identifier) {
+    if (!text || !file_identifier) {
+      lasterror_ = "invalid null input";
+      return DetachedBuffer();
+    }
     // Load and parse the schema.
     Parser parser;
     if (!LoadSchema(file_identifier, &parser)) return DetachedBuffer();
@@ -83,7 +92,9 @@ class Registry {
 
   // If schemas used contain include statements, call this function for every
   // directory the parser should search them for.
-  void AddIncludeDirectory(const char* path) { include_paths_.push_back(path); }
+  void AddIncludeDirectory(const char* path) {
+    if (path) include_paths_.push_back(path);
+  }
 
   // Returns a human readable error if any of the above functions fail.
   const std::string& GetLastError() { return lasterror_; }
@@ -104,9 +115,14 @@ class Registry {
       lasterror_ = "could not load schema: " + schema.path_;
       return false;
     }
-    // Parse schema.
+    // Parse schema with a nullptr-terminated include_paths array as required by
+    // Parser::Parse().
     parser->opts = opts_;
-    if (!parser->Parse(schematext.c_str(), include_paths_.data(),
+    std::vector<const char*> terminated_include_paths = include_paths_;
+    terminated_include_paths.push_back(nullptr);
+    const char** include_paths_ptr =
+        include_paths_.empty() ? nullptr : terminated_include_paths.data();
+    if (!parser->Parse(schematext.c_str(), include_paths_ptr,
                        schema.path_.c_str())) {
       lasterror_ = parser->error_;
       return false;

@@ -888,34 +888,34 @@ struct IDLOptions {
 // This encapsulates where the parser is in the current source file.
 struct ParserState {
   ParserState()
-      : prev_cursor_(nullptr),
-        cursor_(nullptr),
-        line_start_(nullptr),
+      : prev_cursor_offset_(0),
+        cursor_offset_(0),
+        line_start_offset_(0),
         line_(0),
         token_(-1),
         attr_is_trivial_ascii_string_(true) {}
 
  protected:
-  void ResetState(const char* source) {
-    prev_cursor_ = source;
-    cursor_ = source;
+  void ResetState() {
+    prev_cursor_offset_ = 0;
+    cursor_offset_ = 0;
     line_ = 0;
     MarkNewLine();
   }
 
   void MarkNewLine() {
-    line_start_ = cursor_;
+    line_start_offset_ = cursor_offset_;
     line_ += 1;
   }
 
   int64_t CursorPosition() const {
-    FLATBUFFERS_ASSERT(cursor_ && line_start_ && cursor_ >= line_start_);
-    return static_cast<int64_t>(cursor_ - line_start_);
+    FLATBUFFERS_ASSERT(cursor_offset_ >= line_start_offset_);
+    return static_cast<int64_t>(cursor_offset_ - line_start_offset_);
   }
 
-  const char* prev_cursor_;
-  const char* cursor_;
-  const char* line_start_;
+  size_t prev_cursor_offset_;
+  size_t cursor_offset_;
+  size_t line_start_offset_;
   int line_;  // the current line being parsed
   int token_;
 
@@ -985,6 +985,7 @@ class Parser : public ParserState {
         has_warning_(false),
         advanced_features_(0),
         source_(nullptr),
+        source_length_(0),
         anonymous_counter_(0),
         parse_depth_counter_(0) {
     if (opts.force_defaults) {
@@ -1115,6 +1116,13 @@ class Parser : public ParserState {
  private:
   class ParseDepthGuard;
 
+  flatbuffers::span<const char> SourceSpan() const;
+  char Peek(size_t offset = 0) const;
+  char Advance();
+  void AdvanceBy(size_t count);
+  std::string SliceSource(size_t begin, size_t end) const;
+  void AppendSourceSlice(std::string* out, size_t begin, size_t end) const;
+  bool MatchesAtCursor(flatbuffers::span<const char> literal) const;
   void Message(const std::string& msg);
   void Warning(const std::string& msg);
   FLATBUFFERS_CHECKED_ERROR ParseHexNum(int nibbles, uint64_t* val);
@@ -1146,9 +1154,11 @@ class Parser : public ParserState {
                                                  F body);
   FLATBUFFERS_CHECKED_ERROR ParseTable(const StructDef& struct_def,
                                        std::string* value, uoffset_t* ovalue);
-  void SerializeStruct(const StructDef& struct_def, const Value& val);
-  void SerializeStruct(FlatBufferBuilder& builder, const StructDef& struct_def,
-                       const Value& val);
+  FLATBUFFERS_CHECKED_ERROR SerializeStruct(const StructDef& struct_def,
+                                            const Value& val);
+  FLATBUFFERS_CHECKED_ERROR SerializeStruct(FlatBufferBuilder& builder,
+                                            const StructDef& struct_def,
+                                            const Value& val);
   template <typename F>
   FLATBUFFERS_CHECKED_ERROR ParseVectorDelimiters(size_t& count, F body);
   FLATBUFFERS_CHECKED_ERROR ParseVector(const Type& type, uoffset_t* ovalue,
@@ -1258,6 +1268,7 @@ class Parser : public ParserState {
 
  private:
   const char* source_;
+  size_t source_length_;
 
   std::vector<std::pair<Value, FieldDef*>> field_stack_;
 

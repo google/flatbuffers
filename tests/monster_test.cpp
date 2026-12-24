@@ -852,6 +852,17 @@ void ParseAndGenerateTextTest(const std::string& tests_data_path, bool binary) {
   TEST_EQ(ok, true);
   TEST_EQ_STR(text.c_str(), jsonfile.c_str());
 
+  // Regression test: Registry::LoadSchema must pass a nullptr-terminated
+  // include_paths array even when an included schema is not found.
+  flatbuffers::Registry missing_inc_registry;
+  missing_inc_registry.AddIncludeDirectory(tests_data_path.c_str());
+  missing_inc_registry.Register(MonsterIdentifier(),
+                                (tests_data_path + "monster_test.fbs").c_str());
+  auto failed_buf = missing_inc_registry.TextToFlatBuffer(jsonfile.c_str(),
+                                                          MonsterIdentifier());
+  TEST_EQ(failed_buf.data(), static_cast<uint8_t*>(nullptr));
+  TEST_ASSERT(!missing_inc_registry.GetLastError().empty());
+
   // Generate text for UTF-8 strings without escapes.
   std::string jsonfile_utf8;
   TEST_EQ(flatbuffers::LoadFile((tests_data_path + "unicode_test.json").c_str(),
