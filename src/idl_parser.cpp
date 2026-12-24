@@ -15,16 +15,22 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstring>
 #include <iostream>
+#include <iterator>
+#include <limits>
 #include <list>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "flatbuffers/base.h"
 #include "flatbuffers/buffer.h"
 #include "flatbuffers/idl.h"
 #include "flatbuffers/reflection_generated.h"
+#include "flatbuffers/stl_emulation.h"
 #include "flatbuffers/util.h"
 
 namespace flatbuffers {
@@ -63,13 +69,113 @@ static_assert(BASE_TYPE_VECTOR64 ==
 #define NEXT() ECHECK(Next())
 #define EXPECT(tok) ECHECK(Expect(tok))
 
+// Maximum number of fields a FlatBuffers table can have while keeping both
+// FieldIndexToOffset(field_id) and the resulting vtable byte size within
+// voffset_t (uint16_t) without wraparound:
+//   fixed header = 2 * sizeof(voffset_t), each field = sizeof(voffset_t).
+static const size_t kMaxTableFieldCount =
+    (static_cast<size_t>((flatbuffers::numeric_limits<voffset_t>::max)()) /
+     sizeof(voffset_t)) -
+    2;
+
+static bool CheckedAdd(size_t a, size_t b, size_t* out) {
+  if (b > (flatbuffers::numeric_limits<size_t>::max)() - a) return false;
+  *out = a + b;
+  return true;
+}
+
+static bool CheckedMul(size_t a, size_t b, size_t* out) {
+  if (a != 0 && b > (flatbuffers::numeric_limits<size_t>::max)() / a) {
+    return false;
+  }
+  *out = a * b;
+  return true;
+}
+
+template <typename T>
+static bool ReadScalarFromSpan(flatbuffers::span<const uint8_t> bytes,
+                               size_t offset, T* out) {
+  if (offset > bytes.size() || sizeof(T) > bytes.size() - offset) {
+    return false;
+  }
+  std::array<uint8_t, sizeof(T)> raw;
+  for (size_t i = 0; i < sizeof(T); ++i) {
+    raw[i] = bytes[offset + i];
+  }
+  T value;
+  std::memcpy(&value, raw.data(), sizeof(T));
+  *out = flatbuffers::EndianScalar(value);
+  return true;
+}
+
+template <typename T>
+static bool WriteScalarToSpan(flatbuffers::span<uint8_t> bytes, size_t offset,
+                              T value) {
+  if (offset > bytes.size() || sizeof(T) > bytes.size() - offset) {
+    return false;
+  }
+  const T encoded = flatbuffers::EndianScalar(value);
+  std::array<uint8_t, sizeof(T)> raw;
+  std::memcpy(raw.data(), &encoded, sizeof(T));
+  for (size_t i = 0; i < sizeof(T); ++i) {
+    bytes[offset + i] = raw[i];
+  }
+  return true;
+}
+
 static bool ValidateUTF8(const std::string& str) {
-  const char* s = &str[0];
-  const char* const sEnd = s + str.length();
-  while (s < sEnd) {
-    if (FromUTF8(&s) < 0) {
+  const flatbuffers::span<const uint8_t> bytes(
+      reinterpret_cast<const uint8_t*>(str.data()), str.size());
+  size_t pos = 0;
+  while (pos < bytes.size()) {
+    const uint8_t lead = bytes[pos];
+    int len = 0;
+    for (int mask = 0x80; mask >= 0x04; mask >>= 1) {
+      if ((lead & mask) != 0) {
+        len++;
+      } else {
+        break;
+      }
+    }
+    if ((static_cast<unsigned int>(lead) << len) & 0x80u) {
+      return false;  // Bit after leading 1's must be 0.
+    }
+    if (len == 0) {
+      pos++;
+      continue;
+    }
+    if (len < 2 || len > 4) {
       return false;
     }
+    const size_t seq_len = static_cast<size_t>(len);
+    if (seq_len > bytes.size() - pos) {
+      return false;  // Truncated multi-byte UTF-8 sequence.
+    }
+    uint32_t ucc = static_cast<uint32_t>(lead & ((1u << (7 - len)) - 1u));
+    for (size_t i = 1; i < seq_len; ++i) {
+      const uint8_t cont = bytes[pos + i];
+      if ((cont & 0xC0u) != 0x80u) {
+        return false;
+      }
+      ucc = (ucc << 6) | static_cast<uint32_t>(cont & 0x3Fu);
+    }
+    if (ucc >= 0xD800u && ucc <= 0xDFFFu) {
+      return false;  // Surrogate code points are invalid in UTF-8.
+    }
+    switch (len) {
+      case 2:
+        if (ucc < 0x0080u || ucc > 0x07FFu) return false;
+        break;
+      case 3:
+        if (ucc < 0x0800u || ucc > 0xFFFFu) return false;
+        break;
+      case 4:
+        if (ucc < 0x10000u || ucc > 0x10FFFFu) return false;
+        break;
+      default:
+        return false;
+    }
+    pos += seq_len;
   }
   return true;
 }
@@ -126,16 +232,22 @@ static CheckedError atot(const char* s, Parser& parser, T* val) {
 template <>
 CheckedError atot<Offset<void>>(const char* s, Parser& parser,
                                 Offset<void>* val) {
-  (void)parser;
-  *val = Offset<void>(atoi(s));
+  uoffset_t offset = 0;
+  if (!StringToNumber(s, &offset)) {
+    return parser.Error("invalid offset: \"" + std::string(s) + "\"");
+  }
+  *val = Offset<void>(offset);
   return NoError();
 }
 
 template <>
 CheckedError atot<Offset64<void>>(const char* s, Parser& parser,
                                   Offset64<void>* val) {
-  (void)parser;
-  *val = Offset64<void>(atoi(s));
+  uoffset64_t offset = 0;
+  if (!StringToNumber(s, &offset)) {
+    return parser.Error("invalid 64-bit offset: \"" + std::string(s) + "\"");
+  }
+  *val = Offset64<void>(offset);
   return NoError();
 }
 
@@ -192,104 +304,298 @@ static std::string TokenToString(int t) {
       FLATBUFFERS_GEN_TYPES(FLATBUFFERS_TD)
     #undef FLATBUFFERS_TD
   };
+  if (t < 0) {
+    return "<invalid token>";
+  }
   if (t < 256) {  // A single ascii char token.
     std::string s;
     s.append(1, static_cast<char>(t));
     return s;
   } else {       // Other tokens.
-    return tokens[t - 256];
+    const flatbuffers::span<const char * const> token_span(tokens);
+    const size_t idx = static_cast<size_t>(t - 256);
+    if (idx < token_span.size()) {
+      return token_span[idx];
+    }
+    return "<unknown token>";
   }
 }
 // clang-format on
 
 static bool IsIdentifierStart(char c) { return is_alpha(c) || (c == '_'); }
 
-static bool CompareSerializedScalars(const uint8_t* a, const uint8_t* b,
-                                     const FieldDef& key) {
-  switch (key.value.type.base_type) {
-#define FLATBUFFERS_TD(ENUM, IDLTYPE, CTYPE, ...)       \
-  case BASE_TYPE_##ENUM: {                              \
-    CTYPE def = static_cast<CTYPE>(0);                  \
-    if (!a || !b) {                                     \
-      StringToNumber(key.value.constant.c_str(), &def); \
-    }                                                   \
-    const auto av = a ? ReadScalar<CTYPE>(a) : def;     \
-    const auto bv = b ? ReadScalar<CTYPE>(b) : def;     \
-    return av < bv;                                     \
+static int CompareSerializedValues(flatbuffers::span<const uint8_t> buf,
+                                   bool has_a, size_t pos_a, bool has_b,
+                                   size_t pos_b, const Type& type,
+                                   const std::string* default_constant,
+                                   size_t depth) {
+  if (depth > FLATBUFFERS_MAX_PARSING_DEPTH) return 0;
+
+  if (IsScalar(type.base_type)) {
+    switch (type.base_type) {
+#define FLATBUFFERS_TD(ENUM, IDLTYPE, CTYPE, ...)                            \
+  case BASE_TYPE_##ENUM: {                                                   \
+    CTYPE def = static_cast<CTYPE>(0);                                       \
+    CTYPE av = static_cast<CTYPE>(0);                                        \
+    CTYPE bv = static_cast<CTYPE>(0);                                        \
+    const bool read_a = has_a && ReadScalarFromSpan<CTYPE>(buf, pos_a, &av); \
+    const bool read_b = has_b && ReadScalarFromSpan<CTYPE>(buf, pos_b, &bv); \
+    if ((!read_a || !read_b) && default_constant) {                          \
+      StringToNumber(default_constant->c_str(), &def);                       \
+    }                                                                        \
+    if (!read_a) av = def;                                                   \
+    if (!read_b) bv = def;                                                   \
+    return static_cast<int>(av > bv) - static_cast<int>(av < bv);            \
   }
-    FLATBUFFERS_GEN_TYPES_SCALAR(FLATBUFFERS_TD)
+      FLATBUFFERS_GEN_TYPES_SCALAR(FLATBUFFERS_TD)
 #undef FLATBUFFERS_TD
-    default: {
-      FLATBUFFERS_ASSERT(false && "scalar type expected");
-      return false;
+      default:
+        return 0;
     }
   }
+
+  if (IsArray(type)) {
+    const Type elem_type = type.VectorType();
+    const size_t elem_size = InlineSize(elem_type);
+    for (size_t i = 0; i < type.fixed_length; ++i) {
+      size_t elem_off = 0;
+      if (!CheckedMul(i, elem_size, &elem_off)) return 0;
+      size_t ea = 0;
+      size_t eb = 0;
+      const bool ok_a = has_a && CheckedAdd(pos_a, elem_off, &ea);
+      const bool ok_b = has_b && CheckedAdd(pos_b, elem_off, &eb);
+      const int cmp = CompareSerializedValues(buf, ok_a, ea, ok_b, eb,
+                                              elem_type, nullptr, depth + 1);
+      if (cmp != 0) return cmp;
+    }
+    return 0;
+  }
+
+  if (IsStruct(type) && type.struct_def != nullptr) {
+    if (!has_a || !has_b) {
+      if (has_a == has_b) return 0;
+      return has_a ? -1 : 1;
+    }
+    for (auto it = type.struct_def->fields.vec.begin();
+         it != type.struct_def->fields.vec.end(); ++it) {
+      const FieldDef* field = *it;
+      size_t fa = 0;
+      size_t fb = 0;
+      const bool ok_a = CheckedAdd(pos_a, field->value.offset, &fa);
+      const bool ok_b = CheckedAdd(pos_b, field->value.offset, &fb);
+      const int cmp =
+          CompareSerializedValues(buf, ok_a, fa, ok_b, fb, field->value.type,
+                                  &field->value.constant, depth + 1);
+      if (cmp != 0) return cmp;
+    }
+    return 0;
+  }
+
+  return 0;
 }
 
-static bool CompareTablesByScalarKey(const Offset<Table>* _a,
-                                     const Offset<Table>* _b,
-                                     const FieldDef& key) {
-  const voffset_t offset = key.value.offset;
-  // Indirect offset pointer to table pointer.
-  auto a = reinterpret_cast<const uint8_t*>(_a) + ReadScalar<uoffset_t>(_a);
-  auto b = reinterpret_cast<const uint8_t*>(_b) + ReadScalar<uoffset_t>(_b);
-  // Fetch field address from table.
-  a = reinterpret_cast<const Table*>(a)->GetAddressOf(offset);
-  b = reinterpret_cast<const Table*>(b)->GetAddressOf(offset);
-  return CompareSerializedScalars(a, b, key);
+static bool ResolveTableFromVectorInSpan(flatbuffers::span<const uint8_t> buf,
+                                         size_t vec_data_pos, size_t idx,
+                                         size_t* table_pos_out) {
+  size_t elem_off = 0;
+  size_t elem_pos = 0;
+  if (!CheckedMul(idx, sizeof(uoffset_t), &elem_off) ||
+      !CheckedAdd(vec_data_pos, elem_off, &elem_pos)) {
+    return false;
+  }
+  uoffset_t rel = 0;
+  if (!ReadScalarFromSpan<uoffset_t>(buf, elem_pos, &rel)) return false;
+  size_t table_pos = 0;
+  if (!CheckedAdd(elem_pos, rel, &table_pos) || table_pos > buf.size()) {
+    return false;
+  }
+  *table_pos_out = table_pos;
+  return true;
 }
 
-static bool CompareTablesByStringKey(const Offset<Table>* _a,
-                                     const Offset<Table>* _b,
-                                     const FieldDef& key) {
-  const voffset_t offset = key.value.offset;
-  // Indirect offset pointer to table pointer.
-  auto a = reinterpret_cast<const uint8_t*>(_a) + ReadScalar<uoffset_t>(_a);
-  auto b = reinterpret_cast<const uint8_t*>(_b) + ReadScalar<uoffset_t>(_b);
-  // Fetch field address from table.
-  a = reinterpret_cast<const Table*>(a)->GetAddressOf(offset);
-  b = reinterpret_cast<const Table*>(b)->GetAddressOf(offset);
-  if (a && b) {
-    // Indirect offset pointer to string pointer.
-    a += ReadScalar<uoffset_t>(a);
-    b += ReadScalar<uoffset_t>(b);
-    return *reinterpret_cast<const String*>(a) <
-           *reinterpret_cast<const String*>(b);
+static bool LookupTableFieldInSpan(flatbuffers::span<const uint8_t> buf,
+                                   size_t table_pos, voffset_t field_voffset,
+                                   size_t* field_pos_out) {
+  soffset_t vtable_rel = 0;
+  if (!ReadScalarFromSpan<soffset_t>(buf, table_pos, &vtable_rel)) {
+    return false;
+  }
+  size_t vtable_pos = 0;
+  if (vtable_rel >= 0) {
+    const size_t rel = static_cast<size_t>(vtable_rel);
+    if (rel > table_pos) return false;
+    vtable_pos = table_pos - rel;
   } else {
-    return a ? true : false;
+    const size_t rel = static_cast<size_t>(-static_cast<int64_t>(vtable_rel));
+    if (!CheckedAdd(table_pos, rel, &vtable_pos)) return false;
+  }
+  voffset_t vtable_size = 0;
+  if (!ReadScalarFromSpan<voffset_t>(buf, vtable_pos, &vtable_size)) {
+    return false;
+  }
+  if (field_voffset >= vtable_size) return false;
+  size_t slot_pos = 0;
+  if (!CheckedAdd(vtable_pos, field_voffset, &slot_pos)) return false;
+  voffset_t field_offset = 0;
+  if (!ReadScalarFromSpan<voffset_t>(buf, slot_pos, &field_offset)) {
+    return false;
+  }
+  if (field_offset == 0) return false;
+  size_t field_pos = 0;
+  if (!CheckedAdd(table_pos, field_offset, &field_pos) ||
+      field_pos > buf.size()) {
+    return false;
+  }
+  *field_pos_out = field_pos;
+  return true;
+}
+
+static bool CompareTablesByValueKeyInSpan(flatbuffers::span<const uint8_t> buf,
+                                          size_t vec_data_pos, size_t idx_a,
+                                          size_t idx_b, const FieldDef& key) {
+  size_t table_a = 0;
+  size_t table_b = 0;
+  const bool ok_ta =
+      ResolveTableFromVectorInSpan(buf, vec_data_pos, idx_a, &table_a);
+  const bool ok_tb =
+      ResolveTableFromVectorInSpan(buf, vec_data_pos, idx_b, &table_b);
+  size_t pos_a = 0;
+  size_t pos_b = 0;
+  const bool has_a =
+      ok_ta && LookupTableFieldInSpan(buf, table_a, key.value.offset, &pos_a);
+  const bool has_b =
+      ok_tb && LookupTableFieldInSpan(buf, table_b, key.value.offset, &pos_b);
+  return CompareSerializedValues(buf, has_a, pos_a, has_b, pos_b,
+                                 key.value.type, &key.value.constant, 0) < 0;
+}
+
+static bool CompareTablesByStringKeyInSpan(flatbuffers::span<const uint8_t> buf,
+                                           size_t vec_data_pos, size_t idx_a,
+                                           size_t idx_b, const FieldDef& key) {
+  size_t table_a = 0;
+  size_t table_b = 0;
+  const bool ok_ta =
+      ResolveTableFromVectorInSpan(buf, vec_data_pos, idx_a, &table_a);
+  const bool ok_tb =
+      ResolveTableFromVectorInSpan(buf, vec_data_pos, idx_b, &table_b);
+  size_t field_a = 0;
+  size_t field_b = 0;
+  const bool has_a =
+      ok_ta && LookupTableFieldInSpan(buf, table_a, key.value.offset, &field_a);
+  const bool has_b =
+      ok_tb && LookupTableFieldInSpan(buf, table_b, key.value.offset, &field_b);
+  if (!has_a || !has_b) {
+    return has_a;
+  }
+  uoffset_t str_rel_a = 0;
+  uoffset_t str_rel_b = 0;
+  if (!ReadScalarFromSpan<uoffset_t>(buf, field_a, &str_rel_a) ||
+      !ReadScalarFromSpan<uoffset_t>(buf, field_b, &str_rel_b)) {
+    return false;
+  }
+  size_t str_a = 0;
+  size_t str_b = 0;
+  if (!CheckedAdd(field_a, str_rel_a, &str_a) ||
+      !CheckedAdd(field_b, str_rel_b, &str_b)) {
+    return false;
+  }
+  uoffset_t len_a = 0;
+  uoffset_t len_b = 0;
+  if (!ReadScalarFromSpan<uoffset_t>(buf, str_a, &len_a) ||
+      !ReadScalarFromSpan<uoffset_t>(buf, str_b, &len_b)) {
+    return false;
+  }
+  size_t data_a = 0;
+  size_t data_b = 0;
+  if (!CheckedAdd(str_a, sizeof(uoffset_t), &data_a) ||
+      !CheckedAdd(str_b, sizeof(uoffset_t), &data_b) || data_a > buf.size() ||
+      data_b > buf.size() || len_a > buf.size() - data_a ||
+      len_b > buf.size() - data_b) {
+    return false;
+  }
+  const size_t min_len = std::min<size_t>(len_a, len_b);
+  for (size_t i = 0; i < min_len; ++i) {
+    const uint8_t ca = buf[data_a + i];
+    const uint8_t cb = buf[data_b + i];
+    if (ca != cb) return ca < cb;
+  }
+  return len_a < len_b;
+}
+
+static void SwapSerializedTablesInSpan(flatbuffers::span<uint8_t> buf,
+                                       size_t vec_data_pos, size_t idx_a,
+                                       size_t idx_b) {
+  if (idx_a == idx_b) return;
+  if (idx_a > idx_b) std::swap(idx_a, idx_b);
+  size_t off_a = 0;
+  size_t off_b = 0;
+  size_t pos_a = 0;
+  size_t pos_b = 0;
+  if (!CheckedMul(idx_a, sizeof(uoffset_t), &off_a) ||
+      !CheckedMul(idx_b, sizeof(uoffset_t), &off_b) ||
+      !CheckedAdd(vec_data_pos, off_a, &pos_a) ||
+      !CheckedAdd(vec_data_pos, off_b, &pos_b)) {
+    return;
+  }
+  const size_t byte_diff = pos_b - pos_a;
+  if (byte_diff > (flatbuffers::numeric_limits<uoffset_t>::max)()) return;
+  const uoffset_t udiff = static_cast<uoffset_t>(byte_diff);
+  uoffset_t val_a = 0;
+  uoffset_t val_b = 0;
+  if (!ReadScalarFromSpan<uoffset_t>(buf, pos_a, &val_a) ||
+      !ReadScalarFromSpan<uoffset_t>(buf, pos_b, &val_b)) {
+    return;
+  }
+  // Serialized offsets are relative to their own storage location.
+  WriteScalarToSpan<uoffset_t>(buf, pos_a, val_b + udiff);
+  WriteScalarToSpan<uoffset_t>(buf, pos_b, val_a - udiff);
+}
+
+static void SwapStructsInSpan(flatbuffers::span<uint8_t> buf,
+                              size_t vec_data_pos, size_t struct_size,
+                              size_t idx_a, size_t idx_b) {
+  if (idx_a == idx_b || struct_size == 0) return;
+  size_t off_a = 0;
+  size_t off_b = 0;
+  size_t pos_a = 0;
+  size_t pos_b = 0;
+  if (!CheckedMul(idx_a, struct_size, &off_a) ||
+      !CheckedMul(idx_b, struct_size, &off_b) ||
+      !CheckedAdd(vec_data_pos, off_a, &pos_a) ||
+      !CheckedAdd(vec_data_pos, off_b, &pos_b) || pos_a > buf.size() ||
+      pos_b > buf.size() || struct_size > buf.size() - pos_a ||
+      struct_size > buf.size() - pos_b) {
+    return;
+  }
+  for (size_t i = 0; i < struct_size; ++i) {
+    std::swap(buf[pos_a + i], buf[pos_b + i]);
   }
 }
 
-static void SwapSerializedTables(Offset<Table>* a, Offset<Table>* b) {
-  // These are serialized offsets, so are relative where they are
-  // stored in memory, so compute the distance between these pointers:
-  ptrdiff_t diff = (b - a) * sizeof(Offset<Table>);
-  FLATBUFFERS_ASSERT(diff >= 0);  // Guaranteed by SimpleQsort.
-  auto udiff = static_cast<uoffset_t>(diff);
-  a->o = EndianScalar(ReadScalar<uoffset_t>(a) - udiff);
-  b->o = EndianScalar(ReadScalar<uoffset_t>(b) + udiff);
-  std::swap(*a, *b);
-}
-
-// See below for why we need our own sort :(
-template <typename T, typename F, typename S>
-static void SimpleQsort(T* begin, T* end, size_t width, F comparator,
-                        S swapper) {
-  if (end - begin <= static_cast<ptrdiff_t>(width)) return;
-  auto l = begin + width;
-  auto r = end;
-  while (l < r) {
-    if (comparator(begin, l)) {
-      r -= width;
-      swapper(l, r);
-    } else {
-      l += width;
+// Iterative O(N log N) worst-case, O(1)-stack index-based heap sort for
+// serialized FlatBuffer vectors whose elements cannot be moved by std::sort.
+template <typename F, typename S>
+static void SafeHeapSort(size_t count, F less, S swap_at) {
+  if (count <= 1) return;
+  auto sift_down = [&](size_t root, size_t end) {
+    while (end > 1 && root <= (end - 2) / 2) {
+      const size_t left = root * 2 + 1;
+      size_t largest = root;
+      if (less(largest, left)) largest = left;
+      const size_t right = left + 1;
+      if (right < end && less(largest, right)) largest = right;
+      if (largest == root) break;
+      swap_at(root, largest);
+      root = largest;
     }
+  };
+  for (size_t i = count / 2; i > 0; --i) {
+    sift_down(i - 1, count);
   }
-  l -= width;
-  swapper(begin, l);
-  SimpleQsort(begin, l, width, comparator, swapper);
-  SimpleQsort(r, end, width, comparator, swapper);
+  for (size_t end = count - 1; end > 0; --end) {
+    swap_at(0, end);
+    sift_down(0, end);
+  }
 }
 
 template <typename T>
@@ -322,8 +628,12 @@ static uint64_t EnumDistanceImpl(T e1, T e2) {
 }
 
 static bool compareFieldDefs(const FieldDef* a, const FieldDef* b) {
-  auto a_id = atoi(a->attributes.Lookup("id")->constant.c_str());
-  auto b_id = atoi(b->attributes.Lookup("id")->constant.c_str());
+  int64_t a_id = 0;
+  int64_t b_id = 0;
+  const Value* a_attr = a->attributes.Lookup("id");
+  const Value* b_attr = b->attributes.Lookup("id");
+  if (a_attr) StringToNumber(a_attr->constant.c_str(), &a_id);
+  if (b_attr) StringToNumber(b_attr->constant.c_str(), &b_id);
   return a_id < b_id;
 }
 
@@ -468,43 +778,105 @@ std::string Parser::TokenToStringId(int t) const {
   return t == kTokenIdentifier ? attribute_ : TokenToString(t);
 }
 
+flatbuffers::span<const char> Parser::SourceSpan() const {
+  return source_ ? flatbuffers::span<const char>(source_, source_length_)
+                 : flatbuffers::span<const char>();
+}
+
+char Parser::Peek(size_t offset) const {
+  const auto src = SourceSpan();
+  if (cursor_offset_ > src.size() || offset >= src.size() - cursor_offset_) {
+    return '\0';
+  }
+  return src[cursor_offset_ + offset];
+}
+
+char Parser::Advance() {
+  const auto src = SourceSpan();
+  if (cursor_offset_ >= src.size()) return '\0';
+  return src[cursor_offset_++];
+}
+
+void Parser::AdvanceBy(size_t count) {
+  const auto src = SourceSpan();
+  if (cursor_offset_ >= src.size()) return;
+  const size_t remaining = src.size() - cursor_offset_;
+  cursor_offset_ += std::min(count, remaining);
+}
+
+std::string Parser::SliceSource(size_t begin, size_t end) const {
+  std::string out;
+  AppendSourceSlice(&out, begin, end);
+  return out;
+}
+
+void Parser::AppendSourceSlice(std::string* out, size_t begin,
+                               size_t end) const {
+  const auto src = SourceSpan();
+  if (!out || begin >= end || begin >= src.size()) return;
+  const size_t clamped_end = std::min(end, src.size());
+  out->reserve(out->size() + (clamped_end - begin));
+  for (size_t i = begin; i < clamped_end; ++i) {
+    out->push_back(src[i]);
+  }
+}
+
+bool Parser::MatchesAtCursor(flatbuffers::span<const char> literal) const {
+  const auto src = SourceSpan();
+  if (cursor_offset_ > src.size() ||
+      literal.size() > src.size() - cursor_offset_) {
+    return false;
+  }
+  for (size_t i = 0; i < literal.size(); ++i) {
+    if (src[cursor_offset_ + i] != literal[i]) return false;
+  }
+  return true;
+}
+
 // Parses exactly nibbles worth of hex digits into a number, or error.
 CheckedError Parser::ParseHexNum(int nibbles, uint64_t* val) {
   FLATBUFFERS_ASSERT(nibbles > 0);
-  for (int i = 0; i < nibbles; i++)
-    if (!is_xdigit(cursor_[i]))
+  if (nibbles <= 0) return Error("invalid hex escape length");
+  for (int i = 0; i < nibbles; i++) {
+    if (!is_xdigit(Peek(static_cast<size_t>(i)))) {
       return Error("escape code must be followed by " + NumToString(nibbles) +
                    " hex digits");
-  std::string target(cursor_, cursor_ + nibbles);
+    }
+  }
+  const size_t count = static_cast<size_t>(nibbles);
+  std::string target = SliceSource(cursor_offset_, cursor_offset_ + count);
   *val = StringToUInt(target.c_str(), 16);
-  cursor_ += nibbles;
+  AdvanceBy(count);
   return NoError();
 }
 
 CheckedError Parser::SkipByteOrderMark() {
-  if (static_cast<unsigned char>(*cursor_) != 0xef) return NoError();
-  cursor_++;
-  if (static_cast<unsigned char>(*cursor_) != 0xbb)
+  if (static_cast<unsigned char>(Peek()) != 0xef) return NoError();
+  Advance();
+  if (static_cast<unsigned char>(Peek()) != 0xbb)
     return Error("invalid utf-8 byte order mark");
-  cursor_++;
-  if (static_cast<unsigned char>(*cursor_) != 0xbf)
+  Advance();
+  if (static_cast<unsigned char>(Peek()) != 0xbf)
     return Error("invalid utf-8 byte order mark");
-  cursor_++;
+  Advance();
   return NoError();
 }
 
 CheckedError Parser::Next() {
   doc_comment_.clear();
-  prev_cursor_ = cursor_;
-  bool seen_newline = cursor_ == source_;
+  prev_cursor_offset_ = cursor_offset_;
+  bool seen_newline = cursor_offset_ == 0;
   attribute_.clear();
   attr_is_trivial_ascii_string_ = true;
   for (;;) {
-    char c = *cursor_++;
+    if (cursor_offset_ >= source_length_) {
+      token_ = kTokenEof;
+      return NoError();
+    }
+    char c = Advance();
     token_ = c;
     switch (c) {
       case '\0':
-        cursor_--;
         token_ = kTokenEof;
         return NoError();
       case ' ':
@@ -532,62 +904,64 @@ CheckedError Parser::Next() {
       case '\'': {
         int unicode_high_surrogate = -1;
 
-        while (*cursor_ != c) {
-          if (*cursor_ < ' ' && static_cast<signed char>(*cursor_) >= 0)
+        while (Peek() != c) {
+          const char ch = Peek();
+          if (ch < ' ' && static_cast<signed char>(ch) >= 0)
             return Error("illegal character in string constant");
-          if (*cursor_ == '\\') {
+          if (ch == '\\') {
             attr_is_trivial_ascii_string_ = false;  // has escape sequence
-            cursor_++;
-            if (unicode_high_surrogate != -1 && *cursor_ != 'u') {
+            Advance();
+            const char esc = Peek();
+            if (unicode_high_surrogate != -1 && esc != 'u') {
               return Error(
                   "illegal Unicode sequence (unpaired high surrogate)");
             }
-            switch (*cursor_) {
+            switch (esc) {
               case 'n':
                 attribute_ += '\n';
-                cursor_++;
+                Advance();
                 break;
               case 't':
                 attribute_ += '\t';
-                cursor_++;
+                Advance();
                 break;
               case 'r':
                 attribute_ += '\r';
-                cursor_++;
+                Advance();
                 break;
               case 'b':
                 attribute_ += '\b';
-                cursor_++;
+                Advance();
                 break;
               case 'f':
                 attribute_ += '\f';
-                cursor_++;
+                Advance();
                 break;
               case '\"':
                 attribute_ += '\"';
-                cursor_++;
+                Advance();
                 break;
               case '\'':
                 attribute_ += '\'';
-                cursor_++;
+                Advance();
                 break;
               case '\\':
                 attribute_ += '\\';
-                cursor_++;
+                Advance();
                 break;
               case '/':
                 attribute_ += '/';
-                cursor_++;
+                Advance();
                 break;
               case 'x': {  // Not in the JSON standard
-                cursor_++;
+                Advance();
                 uint64_t val;
                 ECHECK(ParseHexNum(2, &val));
                 attribute_ += static_cast<char>(val);
                 break;
               }
               case 'u': {
-                cursor_++;
+                Advance();
                 uint64_t val;
                 ECHECK(ParseHexNum(4, &val));
                 if (val >= 0xD800 && val <= 0xDBFF) {
@@ -626,16 +1000,15 @@ CheckedError Parser::Next() {
                   "illegal Unicode sequence (unpaired high surrogate)");
             }
             // reset if non-printable
-            attr_is_trivial_ascii_string_ &=
-                check_ascii_range(*cursor_, ' ', '~');
+            attr_is_trivial_ascii_string_ &= check_ascii_range(ch, ' ', '~');
 
-            attribute_ += *cursor_++;
+            attribute_ += Advance();
           }
         }
         if (unicode_high_surrogate != -1) {
           return Error("illegal Unicode sequence (unpaired high surrogate)");
         }
-        cursor_++;
+        Advance();
         if (!attr_is_trivial_ascii_string_ && !opts.allow_non_utf8 &&
             !ValidateUTF8(attribute_)) {
           return Error("illegal UTF-8 sequence");
@@ -644,34 +1017,37 @@ CheckedError Parser::Next() {
         return NoError();
       }
       case '/':
-        if (*cursor_ == '/') {
-          const char* start = ++cursor_;
-          while (*cursor_ && *cursor_ != '\n' && *cursor_ != '\r') cursor_++;
-          if (*start == '/') {  // documentation comment
+        if (Peek() == '/') {
+          Advance();
+          const size_t start = cursor_offset_;
+          while (Peek() && Peek() != '\n' && Peek() != '\r') Advance();
+          if (start < source_length_ && SourceSpan()[start] == '/') {
+            // documentation comment
             if (!seen_newline)
               return Error(
                   "a documentation comment should be on a line on its own");
-            doc_comment_.push_back(std::string(start + 1, cursor_));
+            doc_comment_.push_back(SliceSource(start + 1, cursor_offset_));
           }
           break;
-        } else if (*cursor_ == '*') {
-          cursor_++;
+        } else if (Peek() == '*') {
+          Advance();
           // TODO: make nested.
-          while (*cursor_ != '*' || cursor_[1] != '/') {
-            if (*cursor_ == '\n') MarkNewLine();
-            if (!*cursor_) return Error("end of file in comment");
-            cursor_++;
+          while (Peek(0) != '*' || Peek(1) != '/') {
+            const char cur = Peek();
+            if (cur == '\n') MarkNewLine();
+            if (!cur) return Error("end of file in comment");
+            Advance();
           }
-          cursor_ += 2;
+          AdvanceBy(2);
           break;
         }
         FLATBUFFERS_FALLTHROUGH();  // else fall thru
       default:
         if (IsIdentifierStart(c)) {
           // Collect all chars of an identifier:
-          const char* start = cursor_ - 1;
-          while (IsIdentifierStart(*cursor_) || is_digit(*cursor_)) cursor_++;
-          attribute_.append(start, cursor_);
+          const size_t start = cursor_offset_ - 1;
+          while (IsIdentifierStart(Peek()) || is_digit(Peek())) Advance();
+          AppendSourceSlice(&attribute_, start, cursor_offset_);
           token_ = kTokenIdentifier;
           return NoError();
         }
@@ -679,15 +1055,16 @@ CheckedError Parser::Next() {
         const auto has_sign = (c == '+') || (c == '-');
         if (has_sign) {
           // Check for +/-inf which is considered a float constant.
-          if (strncmp(cursor_, "inf", 3) == 0 &&
-              !(IsIdentifierStart(cursor_[3]) || is_digit(cursor_[3]))) {
-            attribute_.assign(cursor_ - 1, cursor_ + 3);
+          static const char kInfLiteral[] = {'i', 'n', 'f'};
+          if (MatchesAtCursor(flatbuffers::span<const char>(kInfLiteral)) &&
+              !(IsIdentifierStart(Peek(3)) || is_digit(Peek(3)))) {
+            attribute_ = SliceSource(cursor_offset_ - 1, cursor_offset_ + 3);
             token_ = kTokenFloatConstant;
-            cursor_ += 3;
+            AdvanceBy(3);
             return NoError();
           }
 
-          if (IsIdentifierStart(*cursor_)) {
+          if (IsIdentifierStart(Peek())) {
             // '-'/'+' and following identifier - it could be a predefined
             // constant. Return the sign in token_, see ParseSingleValue.
             return NoError();
@@ -696,51 +1073,57 @@ CheckedError Parser::Next() {
 
         auto dot_lvl =
             (c == '.') ? 0 : 1;  // dot_lvl==0 <=> exactly one '.' seen
-        if (!dot_lvl && !is_digit(*cursor_)) return NoError();  // enum?
+        if (!dot_lvl && !is_digit(Peek())) return NoError();  // enum?
         // Parser accepts hexadecimal-floating-literal (see C++ 5.13.4).
         if (is_digit(c) || has_sign || !dot_lvl) {
-          const auto start = cursor_ - 1;
-          auto start_digits = !is_digit(c) ? cursor_ : cursor_ - 1;
-          if (!is_digit(c) && is_digit(*cursor_)) {
-            start_digits = cursor_;  // see digit in cursor_ position
-            c = *cursor_++;
+          const size_t start = cursor_offset_ - 1;
+          size_t start_digits =
+              !is_digit(c) ? cursor_offset_ : cursor_offset_ - 1;
+          if (!is_digit(c) && is_digit(Peek())) {
+            start_digits = cursor_offset_;  // see digit in cursor position
+            c = Advance();
           }
-          // hex-float can't begind with '.'
-          auto use_hex = dot_lvl && (c == '0') && is_alpha_char(*cursor_, 'X');
-          if (use_hex) start_digits = ++cursor_;  // '0x' is the prefix, skip it
-          // Read an integer number or mantisa of float-point number.
+          // hex-float can't begin with '.'
+          auto use_hex = dot_lvl && (c == '0') && is_alpha_char(Peek(), 'X');
+          if (use_hex) {
+            Advance();  // '0x' is the prefix, skip it
+            start_digits = cursor_offset_;
+          }
+          // Read an integer number or mantissa of float-point number.
           do {
             if (use_hex) {
-              while (is_xdigit(*cursor_)) cursor_++;
+              while (is_xdigit(Peek())) Advance();
             } else {
-              while (is_digit(*cursor_)) cursor_++;
+              while (is_digit(Peek())) Advance();
             }
-          } while ((*cursor_ == '.') && (++cursor_) && (--dot_lvl >= 0));
+          } while ((Peek() == '.') && (Advance(), true) && (--dot_lvl >= 0));
           // Exponent of float-point number.
-          if ((dot_lvl >= 0) && (cursor_ > start_digits)) {
+          if ((dot_lvl >= 0) && (cursor_offset_ > start_digits)) {
             // The exponent suffix of hexadecimal float number is mandatory.
-            if (use_hex && !dot_lvl) start_digits = cursor_;
-            if ((use_hex && is_alpha_char(*cursor_, 'P')) ||
-                is_alpha_char(*cursor_, 'E')) {
+            if (use_hex && !dot_lvl) start_digits = cursor_offset_;
+            if ((use_hex && is_alpha_char(Peek(), 'P')) ||
+                is_alpha_char(Peek(), 'E')) {
               dot_lvl = 0;  // Emulate dot to signal about float-point number.
-              cursor_++;
-              if (*cursor_ == '+' || *cursor_ == '-') cursor_++;
-              start_digits = cursor_;  // the exponent-part has to have digits
+              Advance();
+              if (Peek() == '+' || Peek() == '-') Advance();
+              start_digits =
+                  cursor_offset_;  // the exponent-part has to have digits
               // Exponent is decimal integer number
-              while (is_digit(*cursor_)) cursor_++;
-              if (*cursor_ == '.') {
-                cursor_++;  // If see a dot treat it as part of invalid number.
+              while (is_digit(Peek())) Advance();
+              if (Peek() == '.') {
+                Advance();  // If see a dot treat it as part of invalid number.
                 dot_lvl = -1;  // Fall thru to Error().
               }
             }
           }
           // Finalize.
-          if ((dot_lvl >= 0) && (cursor_ > start_digits)) {
-            attribute_.append(start, cursor_);
+          if ((dot_lvl >= 0) && (cursor_offset_ > start_digits)) {
+            AppendSourceSlice(&attribute_, start, cursor_offset_);
             token_ = dot_lvl ? kTokenIntegerConstant : kTokenFloatConstant;
             return NoError();
           } else {
-            return Error("invalid number: " + std::string(start, cursor_));
+            return Error("invalid number: " +
+                         SliceSource(start, cursor_offset_));
           }
         }
         std::string ch;
@@ -894,9 +1277,13 @@ CheckedError Parser::ParseType(Type& type) {
 
 CheckedError Parser::AddField(StructDef& struct_def, const std::string& name,
                               const Type& type, FieldDef** dest) {
+  if (!struct_def.fixed &&
+      struct_def.fields.vec.size() >= kMaxTableFieldCount) {
+    return Error("table " + struct_def.name +
+                 " exceeds maximum number of fields (" +
+                 NumToString(kMaxTableFieldCount) + ")");
+  }
   auto& field = *new FieldDef();
-  field.value.offset =
-      FieldIndexToOffset(static_cast<voffset_t>(struct_def.fields.vec.size()));
   field.name = name;
   field.file = struct_def.file;
   field.value.type = type;
@@ -909,6 +1296,9 @@ CheckedError Parser::AddField(StructDef& struct_def, const std::string& name,
     struct_def.PadLastField(alignment);
     field.value.offset = static_cast<voffset_t>(struct_def.bytesize);
     struct_def.bytesize += size;
+  } else {
+    field.value.offset = FieldIndexToOffset(
+        static_cast<voffset_t>(struct_def.fields.vec.size()));
   }
   if (struct_def.fields.Add(name, &field))
     return Error("field already exists: " + name);
@@ -1029,12 +1419,13 @@ CheckedError Parser::ParseField(StructDef& struct_def) {
   if (IsFloat(type.base_type)) {
     auto& text = field->value.constant;
     FLATBUFFERS_ASSERT(false == text.empty());
-    auto s = text.c_str();
-    while (*s == ' ') s++;
-    if (*s == '-' || *s == '+') s++;
+    size_t pos = 0;
+    while (pos < text.size() && text[pos] == ' ') pos++;
+    if (pos < text.size() && (text[pos] == '-' || text[pos] == '+')) pos++;
+    const char ch = pos < text.size() ? text[pos] : '\0';
     // 1) A float constants (nan, inf, pi, etc) is a kind of identifier.
     // 2) A float number needn't ".0" at the end if it has exponent.
-    if ((false == IsIdentifierStart(*s)) &&
+    if ((false == IsIdentifierStart(ch)) &&
         (std::string::npos == field->value.constant.find_first_of(".eEpP"))) {
       field->value.constant += ".0";
     }
@@ -1367,7 +1758,8 @@ CheckedError Parser::ParseAnyValue(Value& val, FieldDef* field,
     case BASE_TYPE_UNION: {
       FLATBUFFERS_ASSERT(field);
       std::string constant;
-      Vector<uint8_t>* vector_of_union_types = nullptr;
+      bool has_vector_of_union_types = false;
+      uoffset_t vector_of_union_types_offset = 0;
       // Find corresponding type field we may have already parsed.
       for (auto elem = field_stack_.rbegin() + count;
            elem != field_stack_.rbegin() + parent_fieldn + count; ++elem) {
@@ -1376,11 +1768,9 @@ CheckedError Parser::ParseAnyValue(Value& val, FieldDef* field,
           if (inside_vector) {
             if (IsVector(type) && type.element == BASE_TYPE_UTYPE) {
               // Vector of union type field.
-              uoffset_t offset;
-              ECHECK(atot(elem->first.constant.c_str(), *this, &offset));
-              vector_of_union_types = reinterpret_cast<Vector<uint8_t>*>(
-                  builder_.GetCurrentBufferPointer() + builder_.GetSize() -
-                  offset);
+              ECHECK(atot(elem->first.constant.c_str(), *this,
+                          &vector_of_union_types_offset));
+              has_vector_of_union_types = true;
               break;
             }
           } else {
@@ -1399,9 +1789,14 @@ CheckedError Parser::ParseAnyValue(Value& val, FieldDef* field,
         // We currently don't do this for vectors of unions because the
         // scanning/serialization logic would get very complicated.
         auto type_name = field->name + UnionTypeFieldSuffix();
-        FLATBUFFERS_ASSERT(parent_struct_def);
+        if (!parent_struct_def) {
+          return Error("missing parent table for union value: " + field->name);
+        }
         auto type_field = parent_struct_def->fields.Lookup(type_name);
-        FLATBUFFERS_ASSERT(type_field);  // Guaranteed by ParseField().
+        if (!type_field) {
+          return Error("missing type field for this union value: " +
+                       field->name);
+        }
         // Remember where we are in the source file, so we can come back here.
         auto backup = *static_cast<ParserState*>(this);
         ECHECK(SkipAnyJsonValue());  // The table.
@@ -1423,34 +1818,57 @@ CheckedError Parser::ParseAnyValue(Value& val, FieldDef* field,
           *static_cast<ParserState*>(this) = backup;
         }
       }
-      if (constant.empty() && !vector_of_union_types) {
+      if (constant.empty() && !has_vector_of_union_types) {
         return Error("missing type field for this union value: " + field->name);
       }
-      uint8_t enum_idx;
-      if (vector_of_union_types) {
-        if (vector_of_union_types->size() <= count)
+      uint8_t enum_idx = 0;
+      if (has_vector_of_union_types) {
+        const flatbuffers::span<const uint8_t> buf(
+            builder_.GetCurrentBufferPointer(), builder_.GetSize());
+        if (vector_of_union_types_offset > buf.size() ||
+            vector_of_union_types_offset < sizeof(uoffset_t)) {
+          return Error("invalid union types vector offset for: " + field->name);
+        }
+        const size_t vec_pos = buf.size() - vector_of_union_types_offset;
+        uoffset_t vec_len = 0;
+        if (!ReadScalarFromSpan<uoffset_t>(buf, vec_pos, &vec_len)) {
+          return Error("invalid union types vector for: " + field->name);
+        }
+        if (vec_len <= count)
           return Error(
               "union types vector smaller than union values vector for: " +
               field->name);
-        enum_idx = vector_of_union_types->Get(static_cast<uoffset_t>(count));
+        size_t elem_pos = 0;
+        if (!CheckedAdd(vec_pos, sizeof(uoffset_t), &elem_pos) ||
+            !CheckedAdd(elem_pos, count, &elem_pos) || elem_pos >= buf.size()) {
+          return Error("union types vector out of bounds for: " + field->name);
+        }
+        enum_idx = buf[elem_pos];
       } else {
         ECHECK(atot(constant.c_str(), *this, &enum_idx));
+      }
+      if (!val.type.enum_def) {
+        return Error("missing enum definition for union field: " + field->name);
       }
       auto enum_val = val.type.enum_def->ReverseLookup(enum_idx, true);
       if (!enum_val) return Error("illegal type id for: " + field->name);
       if (enum_val->union_type.base_type == BASE_TYPE_STRUCT) {
+        if (!enum_val->union_type.struct_def) {
+          return Error("missing struct definition for union value: " +
+                       field->name);
+        }
         ECHECK(ParseTable(*enum_val->union_type.struct_def, &val.constant,
                           nullptr));
         if (enum_val->union_type.struct_def->fixed) {
           // All BASE_TYPE_UNION values are offsets, so turn this into one.
-          SerializeStruct(*enum_val->union_type.struct_def, val);
+          ECHECK(SerializeStruct(*enum_val->union_type.struct_def, val));
           builder_.ClearOffsets();
           val.constant = NumToString(builder_.GetSize());
         }
       } else if (IsString(enum_val->union_type)) {
         ECHECK(ParseString(val, field->shared));
       } else {
-        FLATBUFFERS_ASSERT(false);
+        return Error("unsupported union value type for: " + field->name);
       }
       break;
     }
@@ -1491,17 +1909,22 @@ CheckedError Parser::ParseAnyValue(Value& val, FieldDef* field,
   return NoError();
 }
 
-void Parser::SerializeStruct(const StructDef& struct_def, const Value& val) {
-  SerializeStruct(builder_, struct_def, val);
+CheckedError Parser::SerializeStruct(const StructDef& struct_def,
+                                     const Value& val) {
+  return SerializeStruct(builder_, struct_def, val);
 }
 
-void Parser::SerializeStruct(FlatBufferBuilder& builder,
-                             const StructDef& struct_def, const Value& val) {
-  FLATBUFFERS_ASSERT(val.constant.length() == struct_def.bytesize);
+CheckedError Parser::SerializeStruct(FlatBufferBuilder& builder,
+                                     const StructDef& struct_def,
+                                     const Value& val) {
+  if (val.constant.length() != struct_def.bytesize) {
+    return Error("struct buffer size mismatch for: " + struct_def.name);
+  }
   builder.Align(struct_def.minalign);
   builder.PushBytes(reinterpret_cast<const uint8_t*>(val.constant.c_str()),
                     struct_def.bytesize);
   builder.AddStructOffset(val.offset, builder.GetSize());
+  return NoError();
 }
 
 template <typename F>
@@ -1677,7 +2100,7 @@ CheckedError Parser::ParseTable(const StructDef& struct_def, std::string* value,
             case BASE_TYPE_ ## ENUM: \
               builder_.Pad(field->padding); \
               if (IsStruct(field->value.type)) { \
-                SerializeStruct(*field->value.type.struct_def, field_value); \
+                ECHECK(SerializeStruct(*field->value.type.struct_def, field_value)); \
               } else { \
                 /* Special case for fields that use 64-bit addressing */ \
                 if(field->offset64) { \
@@ -1693,13 +2116,18 @@ CheckedError Parser::ParseTable(const StructDef& struct_def, std::string* value,
               break;
             FLATBUFFERS_GEN_TYPES_POINTER(FLATBUFFERS_TD)
           #undef FLATBUFFERS_TD
-            case BASE_TYPE_ARRAY:
+            case BASE_TYPE_ARRAY: {
+              const size_t inline_size = InlineSize(field_value.type);
+              if (field_value.constant.length() != inline_size) {
+                return Error("array buffer size mismatch for: " + field->name);
+              }
               builder_.Pad(field->padding);
               builder_.PushBytes(
                 reinterpret_cast<const uint8_t*>(field_value.constant.c_str()),
-                InlineSize(field_value.type));
+                inline_size);
               break;
-            // clang-format on
+            }
+              // clang-format on
         }
       }
     }
@@ -1796,8 +2224,9 @@ CheckedError Parser::ParseVector(const Type& vector_type, uoffset_t* ovalue,
       // clang-format off
       #define FLATBUFFERS_TD(ENUM, IDLTYPE, CTYPE,...) \
         case BASE_TYPE_ ## ENUM: \
-          if (IsStruct(val.type)) SerializeStruct(*val.type.struct_def, val); \
-          else { \
+          if (IsStruct(val.type)) { \
+            ECHECK(SerializeStruct(*val.type.struct_def, val)); \
+          } else { \
              CTYPE elem; \
              ECHECK(atot(val.constant.c_str(), *this, &elem)); \
              builder_.PushElement(elem); \
@@ -1827,53 +2256,71 @@ CheckedError Parser::ParseVector(const Type& vector_type, uoffset_t* ovalue,
         break;
       }
     }
-    FLATBUFFERS_ASSERT(key);
-    // Now sort it.
-    // We can't use std::sort because for structs the size is not known at
-    // compile time, and for tables our iterators dereference offsets, so can't
-    // be used to swap elements.
-    // And we can't use C qsort either, since that would force use to use
-    // globals, making parsing thread-unsafe.
-    // So for now, we use SimpleQsort above.
-    // TODO: replace with something better, preferably not recursive.
-
+    if (!key) {
+      return Error("missing key field in sorted vector element type: " +
+                   type.struct_def->name);
+    }
+    // Sort in place over a bounds-checked span of the serialized builder
+    // buffer using iterative O(N log N) SafeHeapSort.
+    const flatbuffers::span<uint8_t> buf(builder_.GetCurrentBufferPointer(),
+                                         builder_.GetSize());
+    const size_t vec_data_pos = (vector_type.base_type == BASE_TYPE_VECTOR64)
+                                    ? sizeof(uoffset64_t)
+                                    : sizeof(uoffset_t);
     if (type.struct_def->fixed) {
-      const voffset_t offset = key->value.offset;
+      const size_t key_offset = key->value.offset;
       const size_t struct_size = type.struct_def->bytesize;
-      auto v =
-          reinterpret_cast<VectorOfAny*>(builder_.GetCurrentBufferPointer());
-      SimpleQsort<uint8_t>(
-          v->Data(), v->Data() + v->size() * type.struct_def->bytesize,
-          type.struct_def->bytesize,
-          [offset, key](const uint8_t* a, const uint8_t* b) -> bool {
-            return CompareSerializedScalars(a + offset, b + offset, *key);
+      size_t total_bytes = 0;
+      size_t end_pos = 0;
+      if (struct_size == 0 || key_offset >= struct_size ||
+          !CheckedMul(count, struct_size, &total_bytes) ||
+          !CheckedAdd(vec_data_pos, total_bytes, &end_pos) ||
+          end_pos > buf.size()) {
+        return Error("sorted struct vector out of bounds");
+      }
+      const flatbuffers::span<const uint8_t> cbuf(buf.data(), buf.size());
+      SafeHeapSort(
+          count,
+          [cbuf, vec_data_pos, struct_size, key_offset, key](size_t a,
+                                                             size_t b) -> bool {
+            const size_t pos_a = vec_data_pos + a * struct_size + key_offset;
+            const size_t pos_b = vec_data_pos + b * struct_size + key_offset;
+            return CompareSerializedValues(cbuf, true, pos_a, true, pos_b,
+                                           key->value.type,
+                                           &key->value.constant, 0) < 0;
           },
-          [struct_size](uint8_t* a, uint8_t* b) {
-            // FIXME: faster?
-            for (size_t i = 0; i < struct_size; i++) {
-              std::swap(a[i], b[i]);
-            }
+          [buf, vec_data_pos, struct_size](size_t a, size_t b) {
+            SwapStructsInSpan(buf, vec_data_pos, struct_size, a, b);
           });
     } else {
-      auto v = reinterpret_cast<Vector<Offset<Table>>*>(
-          builder_.GetCurrentBufferPointer());
-      // Here also can't use std::sort. We do have an iterator type for it,
-      // but it is non-standard as it will dereference the offsets, and thus
-      // can't be used to swap elements.
+      size_t total_bytes = 0;
+      size_t end_pos = 0;
+      if (!CheckedMul(count, sizeof(uoffset_t), &total_bytes) ||
+          !CheckedAdd(vec_data_pos, total_bytes, &end_pos) ||
+          end_pos > buf.size()) {
+        return Error("sorted table vector out of bounds");
+      }
+      const flatbuffers::span<const uint8_t> cbuf(buf.data(), buf.size());
       if (key->value.type.base_type == BASE_TYPE_STRING) {
-        SimpleQsort<Offset<Table>>(
-            v->data(), v->data() + v->size(), 1,
-            [key](const Offset<Table>* _a, const Offset<Table>* _b) -> bool {
-              return CompareTablesByStringKey(_a, _b, *key);
+        SafeHeapSort(
+            count,
+            [cbuf, vec_data_pos, key](size_t a, size_t b) -> bool {
+              return CompareTablesByStringKeyInSpan(cbuf, vec_data_pos, a, b,
+                                                    *key);
             },
-            SwapSerializedTables);
+            [buf, vec_data_pos](size_t a, size_t b) {
+              SwapSerializedTablesInSpan(buf, vec_data_pos, a, b);
+            });
       } else {
-        SimpleQsort<Offset<Table>>(
-            v->data(), v->data() + v->size(), 1,
-            [key](const Offset<Table>* _a, const Offset<Table>* _b) -> bool {
-              return CompareTablesByScalarKey(_a, _b, *key);
+        SafeHeapSort(
+            count,
+            [cbuf, vec_data_pos, key](size_t a, size_t b) -> bool {
+              return CompareTablesByValueKeyInSpan(cbuf, vec_data_pos, a, b,
+                                                   *key);
             },
-            SwapSerializedTables);
+            [buf, vec_data_pos](size_t a, size_t b) {
+              SwapSerializedTablesInSpan(buf, vec_data_pos, a, b);
+            });
       }
     }
   }
@@ -1907,7 +2354,7 @@ CheckedError Parser::ParseArray(Value& array) {
       #define FLATBUFFERS_TD(ENUM, IDLTYPE, CTYPE, ...) \
         case BASE_TYPE_ ## ENUM: \
           if (IsStruct(val.type)) { \
-            SerializeStruct(builder, *val.type.struct_def, val); \
+            ECHECK(SerializeStruct(builder, *val.type.struct_def, val)); \
           } else { \
             CTYPE elem; \
             ECHECK(atot(val.constant.c_str(), *this, &elem)); \
@@ -1921,9 +2368,13 @@ CheckedError Parser::ParseArray(Value& array) {
     // clang-format on
   }
 
+  const size_t expected_size = InlineSize(array.type);
+  if (builder.GetSize() < expected_size) {
+    return Error("fixed-length array serialization size mismatch");
+  }
   array.constant.assign(
       reinterpret_cast<const char*>(builder.GetCurrentBufferPointer()),
-      InlineSize(array.type));
+      expected_size);
   return NoError();
 }
 
@@ -1939,9 +2390,13 @@ CheckedError Parser::ParseNestedFlatbuffer(Value& val, FieldDef* field,
           " --json-nested-bytes is set");
     }
   } else {
-    auto cursor_at_value_begin = cursor_;
+    if (token_ != '{') {
+      EXPECT('{');
+    }
+    const size_t value_begin = cursor_offset_ > 0 ? cursor_offset_ - 1 : 0;
     ECHECK(SkipAnyJsonValue());
-    std::string substring(cursor_at_value_begin - 1, cursor_ - 1);
+    const size_t value_end = prev_cursor_offset_;
+    const std::string substring = SliceSource(value_begin, value_end);
 
     // Create and initialize new parser
     Parser nested_parser;
@@ -1949,10 +2404,12 @@ CheckedError Parser::ParseNestedFlatbuffer(Value& val, FieldDef* field,
     nested_parser.root_struct_def_ = field->nested_flatbuffer;
     nested_parser.enums_ = enums_;
     nested_parser.opts = opts;
+    nested_parser.opts.use_flexbuffers = false;
+    nested_parser.opts.proto_mode = false;
     nested_parser.uses_flexbuffers_ = uses_flexbuffers_;
     nested_parser.parse_depth_counter_ = parse_depth_counter_;
     // Parse JSON substring into new flatbuffer builder using nested_parser
-    bool ok = nested_parser.Parse(substring.c_str(), nullptr, nullptr);
+    bool ok = nested_parser.ParseJson(substring.c_str(), nullptr);
 
     // Clean nested_parser to avoid deleting the elements in
     // the SymbolTables on destruction
@@ -2035,47 +2492,74 @@ CheckedError Parser::ParseEnumFromString(const Type& type,
 }
 
 CheckedError Parser::ParseHash(Value& e, FieldDef* field) {
-  FLATBUFFERS_ASSERT(field);
+  if (!field) return Error("missing field metadata for hash attribute");
   Value* hash_name = field->attributes.Lookup("hash");
+  if (!hash_name) {
+    return Error("missing hash attribute for field: " + field->name);
+  }
   switch (e.type.base_type) {
     case BASE_TYPE_SHORT: {
       auto hash = FindHashFunction16(hash_name->constant.c_str());
+      if (!hash) {
+        return Error("Unknown hashing algorithm for 16 bit types: " +
+                     hash_name->constant);
+      }
       int16_t hashed_value = static_cast<int16_t>(hash(attribute_.c_str()));
       e.constant = NumToString(hashed_value);
       break;
     }
     case BASE_TYPE_USHORT: {
       auto hash = FindHashFunction16(hash_name->constant.c_str());
+      if (!hash) {
+        return Error("Unknown hashing algorithm for 16 bit types: " +
+                     hash_name->constant);
+      }
       uint16_t hashed_value = hash(attribute_.c_str());
       e.constant = NumToString(hashed_value);
       break;
     }
     case BASE_TYPE_INT: {
       auto hash = FindHashFunction32(hash_name->constant.c_str());
+      if (!hash) {
+        return Error("Unknown hashing algorithm for 32 bit types: " +
+                     hash_name->constant);
+      }
       int32_t hashed_value = static_cast<int32_t>(hash(attribute_.c_str()));
       e.constant = NumToString(hashed_value);
       break;
     }
     case BASE_TYPE_UINT: {
       auto hash = FindHashFunction32(hash_name->constant.c_str());
+      if (!hash) {
+        return Error("Unknown hashing algorithm for 32 bit types: " +
+                     hash_name->constant);
+      }
       uint32_t hashed_value = hash(attribute_.c_str());
       e.constant = NumToString(hashed_value);
       break;
     }
     case BASE_TYPE_LONG: {
       auto hash = FindHashFunction64(hash_name->constant.c_str());
+      if (!hash) {
+        return Error("Unknown hashing algorithm for 64 bit types: " +
+                     hash_name->constant);
+      }
       int64_t hashed_value = static_cast<int64_t>(hash(attribute_.c_str()));
       e.constant = NumToString(hashed_value);
       break;
     }
     case BASE_TYPE_ULONG: {
       auto hash = FindHashFunction64(hash_name->constant.c_str());
+      if (!hash) {
+        return Error("Unknown hashing algorithm for 64 bit types: " +
+                     hash_name->constant);
+      }
       uint64_t hashed_value = hash(attribute_.c_str());
       e.constant = NumToString(hashed_value);
       break;
     }
     default:
-      FLATBUFFERS_ASSERT(0);
+      return Error("unsupported field type for hash attribute: " + field->name);
   }
   NEXT();
   return NoError();
@@ -2177,7 +2661,7 @@ CheckedError Parser::ParseSingleValue(const std::string* name, Value& e,
   const auto is_tok_string = (token_ == kTokenStringConstant);
 
   // First see if this could be a conversion function.
-  if (is_tok_ident && *cursor_ == '(') {
+  if (is_tok_ident && Peek() == '(') {
     return ParseFunction(name, e);
   }
 
@@ -2375,8 +2859,10 @@ std::string EnumDef::AllFlags() const {
 
 EnumVal* EnumDef::ReverseLookup(int64_t enum_idx,
                                 bool skip_union_default) const {
-  auto skip_first = static_cast<int>(is_union && skip_union_default);
-  for (auto it = Vals().begin() + skip_first; it != Vals().end(); ++it) {
+  const size_t skip_first = static_cast<size_t>(is_union && skip_union_default);
+  if (skip_first >= Vals().size()) return nullptr;
+  for (auto it = Vals().begin() + static_cast<std::ptrdiff_t>(skip_first);
+       it != Vals().end(); ++it) {
     if ((*it)->GetAsInt64() == enum_idx) {
       return *it;
     }
@@ -2921,8 +3407,11 @@ CheckedError Parser::ParseDecl(const char* filename) {
       // been specified.
       std::sort(fields.begin(), fields.end(), compareFieldDefs);
       // Verify we have a contiguous set, and reassign vtable offsets.
-      FLATBUFFERS_ASSERT(fields.size() <=
-                         flatbuffers::numeric_limits<voffset_t>::max());
+      if (fields.size() > kMaxTableFieldCount) {
+        return Error("table " + struct_def->name +
+                     " exceeds maximum number of fields (" +
+                     NumToString(kMaxTableFieldCount) + ")");
+      }
       for (voffset_t i = 0; i < static_cast<voffset_t>(fields.size()); i++) {
         auto& field = *fields[i];
         const auto& id_str = field.attributes.Lookup("id")->constant;
@@ -3008,6 +3497,7 @@ CheckedError Parser::ParseService(const char* filename) {
 }
 
 bool Parser::SetRootType(const char* name) {
+  if (!name) return false;
   root_struct_def_ = LookupStruct(name);
   if (!root_struct_def_)
     root_struct_def_ =
@@ -3421,26 +3911,27 @@ CheckedError Parser::ParseTypeFromProtoType(Type* type) {
     const char* proto_type;
     BaseType fb_type, element;
   };
-  static type_lookup lookup[] = {{"float", BASE_TYPE_FLOAT, BASE_TYPE_NONE},
-                                 {"double", BASE_TYPE_DOUBLE, BASE_TYPE_NONE},
-                                 {"int32", BASE_TYPE_INT, BASE_TYPE_NONE},
-                                 {"int64", BASE_TYPE_LONG, BASE_TYPE_NONE},
-                                 {"uint32", BASE_TYPE_UINT, BASE_TYPE_NONE},
-                                 {"uint64", BASE_TYPE_ULONG, BASE_TYPE_NONE},
-                                 {"sint32", BASE_TYPE_INT, BASE_TYPE_NONE},
-                                 {"sint64", BASE_TYPE_LONG, BASE_TYPE_NONE},
-                                 {"fixed32", BASE_TYPE_UINT, BASE_TYPE_NONE},
-                                 {"fixed64", BASE_TYPE_ULONG, BASE_TYPE_NONE},
-                                 {"sfixed32", BASE_TYPE_INT, BASE_TYPE_NONE},
-                                 {"sfixed64", BASE_TYPE_LONG, BASE_TYPE_NONE},
-                                 {"bool", BASE_TYPE_BOOL, BASE_TYPE_NONE},
-                                 {"string", BASE_TYPE_STRING, BASE_TYPE_NONE},
-                                 {"bytes", BASE_TYPE_VECTOR, BASE_TYPE_UCHAR},
-                                 {nullptr, BASE_TYPE_NONE, BASE_TYPE_NONE}};
-  for (auto tl = lookup; tl->proto_type; tl++) {
-    if (attribute_ == tl->proto_type) {
-      type->base_type = tl->fb_type;
-      type->element = tl->element;
+  static const type_lookup lookup[] = {
+      {"float", BASE_TYPE_FLOAT, BASE_TYPE_NONE},
+      {"double", BASE_TYPE_DOUBLE, BASE_TYPE_NONE},
+      {"int32", BASE_TYPE_INT, BASE_TYPE_NONE},
+      {"int64", BASE_TYPE_LONG, BASE_TYPE_NONE},
+      {"uint32", BASE_TYPE_UINT, BASE_TYPE_NONE},
+      {"uint64", BASE_TYPE_ULONG, BASE_TYPE_NONE},
+      {"sint32", BASE_TYPE_INT, BASE_TYPE_NONE},
+      {"sint64", BASE_TYPE_LONG, BASE_TYPE_NONE},
+      {"fixed32", BASE_TYPE_UINT, BASE_TYPE_NONE},
+      {"fixed64", BASE_TYPE_ULONG, BASE_TYPE_NONE},
+      {"sfixed32", BASE_TYPE_INT, BASE_TYPE_NONE},
+      {"sfixed64", BASE_TYPE_LONG, BASE_TYPE_NONE},
+      {"bool", BASE_TYPE_BOOL, BASE_TYPE_NONE},
+      {"string", BASE_TYPE_STRING, BASE_TYPE_NONE},
+      {"bytes", BASE_TYPE_VECTOR, BASE_TYPE_UCHAR},
+  };
+  for (const auto& tl : lookup) {
+    if (attribute_ == tl.proto_type) {
+      type->base_type = tl.fb_type;
+      type->element = tl.element;
       NEXT();
       return NoError();
     }
@@ -3535,8 +4026,10 @@ CheckedError Parser::ParseFlexBufferValue(flexbuffers::Builder* builder) {
       EXPECT(kTokenIntegerConstant);
       break;
     case kTokenFloatConstant: {
-      double d;
-      StringToNumber(attribute_.c_str(), &d);
+      double d = 0.0;
+      if (!StringToNumber(attribute_.c_str(), &d)) {
+        return Error("unexpected floating-point constant: " + attribute_);
+      }
       builder->Double(d);
       EXPECT(kTokenFloatConstant);
       break;
@@ -3574,6 +4067,10 @@ CheckedError Parser::ParseFlexBufferValue(flexbuffers::Builder* builder) {
 
 bool Parser::ParseFlexBuffer(const char* source, const char* source_filename,
                              flexbuffers::Builder* builder) {
+  if (!builder) {
+    error_ = "flexbuffers builder is null";
+    return false;
+  }
   const auto initial_depth = parse_depth_counter_;
   (void)initial_depth;
   auto ok = !StartParseFile(source, source_filename).Check() &&
@@ -3609,15 +4106,17 @@ bool Parser::ParseJson(const char* json, const char* json_filename) {
 }
 
 std::ptrdiff_t Parser::BytesConsumed() const {
-  return std::distance(source_, prev_cursor_);
+  return static_cast<std::ptrdiff_t>(prev_cursor_offset_);
 }
 
 CheckedError Parser::StartParseFile(const char* source,
                                     const char* source_filename) {
   file_being_parsed_ = source_filename ? source_filename : "";
   source_ = source;
-  ResetState(source_);
+  source_length_ = source ? std::strlen(source) : 0;
+  ResetState();
   error_.clear();
+  if (!source) return Error("input source is null");
   ECHECK(SkipByteOrderMark());
   NEXT();
   if (Is(kTokenEof)) return Error("input file is empty");
@@ -3678,7 +4177,8 @@ CheckedError Parser::ParseRoot(const char* source, const char** include_paths,
                          NumToString(initial_count) +
                          " use(s) of pre-declaration enum not accounted for: " +
                          enum_def->name);
-          structs_.dict.erase(structs_.dict.find(struct_def.name));
+          auto dict_it = structs_.dict.find(struct_def.name);
+          if (dict_it != structs_.dict.end()) structs_.dict.erase(dict_it);
           it = structs_.vec.erase(it);
           delete &struct_def;
           continue;  // Skip error.
@@ -3703,7 +4203,8 @@ CheckedError Parser::ParseRoot(const char* source, const char** include_paths,
                 NumToString(initial_count) +
                 " use(s) of pre-declaration struct not accounted for: " +
                 actual_struct->name);
-          structs_.dict.erase(structs_.dict.find(struct_def.name));
+          auto dict_it = structs_.dict.find(struct_def.name);
+          if (dict_it != structs_.dict.end()) structs_.dict.erase(dict_it);
           it = structs_.vec.erase(it);
           delete &struct_def;
           continue;  // Skip error.
@@ -3861,7 +4362,8 @@ CheckedError Parser::DoParse(const char* source, const char** include_paths,
       }
       if (filepath.empty() || !FileExists(filepath.c_str())) {
         // Look for the file in include_paths.
-        for (auto paths = include_paths; paths && *paths; paths++) {
+        for (auto paths = include_paths; paths && *paths;
+             paths = std::next(paths)) {
           filepath = flatbuffers::ConCatPathFileName(*paths, name);
           if (FileExists(filepath.c_str())) break;
         }

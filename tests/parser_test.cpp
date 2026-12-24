@@ -3,8 +3,12 @@
 #include <cmath>
 #include <limits>
 #include <string>
+#include <vector>
 
 #include "flatbuffers/idl.h"
+#include "flatbuffers/reflection_generated.h"
+#include "flatbuffers/registry.h"
+#include "key_field/key_field_sample_generated.h"
 #include "test_assert.h"
 
 namespace flatbuffers {
@@ -933,6 +937,351 @@ void FieldIdentifierTest() {
   TEST_EQ(true, Parser().Parse("table T{ inf: float = inf; }"));
   TEST_EQ(true, Parser().Parse("table T{ nan: float = inf; }"));
 #endif
+
+  // Regression tests for Safe Buffers lexer/sorter migration and defensive
+  // input validation in idl_parser.cpp and registry.h.
+  {
+    // 1. Null-pointer guards across Parser and Registry public entrypoints.
+    Parser null_parser;
+    TEST_EQ(null_parser.BytesConsumed(), static_cast<std::ptrdiff_t>(0));
+    TEST_EQ(null_parser.Parse(nullptr), false);
+    TEST_ASSERT(!null_parser.error_.empty());
+    TEST_EQ(null_parser.ParseJson(nullptr), false);
+    TEST_ASSERT(!null_parser.error_.empty());
+    flexbuffers::Builder fb;
+    TEST_EQ(null_parser.ParseFlexBuffer(nullptr, nullptr, &fb), false);
+    TEST_EQ(null_parser.ParseFlexBuffer("{}", nullptr, nullptr), false);
+    TEST_EQ(null_parser.SetRootType(nullptr), false);
+
+    flatbuffers::Registry reg;
+    reg.Register(nullptr, nullptr);
+    reg.AddIncludeDirectory(nullptr);
+    std::string out_text;
+    const uint8_t dummy_buf[16] = {0};
+    TEST_EQ(reg.FlatBufferToText(nullptr, sizeof(dummy_buf), &out_text), false);
+    TEST_EQ(reg.FlatBufferToText(dummy_buf, sizeof(dummy_buf), nullptr), false);
+    TEST_EQ(reg.FlatBufferToText(dummy_buf, 4, &out_text), false);
+    TEST_EQ(reg.TextToFlatBuffer(nullptr, "MONS").data(),
+            static_cast<uint8_t*>(nullptr));
+    TEST_EQ(reg.TextToFlatBuffer("{}", nullptr).data(),
+            static_cast<uint8_t*>(nullptr));
+  }
+
+  {
+    // 2. Sorting JSON vectors of structs with fixed-size scalar array, float
+    // array, nested struct, and struct-array keys (matching key_field_sample).
+    const char* key_schema =
+        "namespace keyfield.sample;\n"
+        "struct Baz { a: [ubyte:4] (key); b: ubyte; }\n"
+        "struct Bar { a: [float:3] (key); b: ubyte; }\n"
+        "struct Color { rgb: [float:3] (key); tag: ubyte; }\n"
+        "struct Apple { tag: ubyte; color: Color (key); }\n"
+        "struct Fruit { a: Apple (key); b: ubyte; }\n"
+        "struct Rice { origin: [ubyte:3]; quantity: uint; }\n"
+        "struct Grain { a: [Rice:3] (key); tag: ubyte; }\n"
+        "table FooTable {\n"
+        "  a: int; b: int; c: string (key);\n"
+        "  d: [Baz]; e: [Bar]; f: [Apple]; g: [Fruit]; h: [Grain];\n"
+        "}\n"
+        "root_type FooTable;\n";
+    const char* key_json =
+        "{\n"
+        "  \"c\": \"TEST\",\n"
+        "  \"d\": [\n"
+        "    { \"a\": [8, 2, 3, 0], \"b\": 4 },\n"
+        "    { \"a\": [1, 2, 3, 4], \"b\": 1 },\n"
+        "    { \"a\": [3, 2, 3, 4], \"b\": 3 },\n"
+        "    { \"a\": [2, 2, 3, 4], \"b\": 2 }\n"
+        "  ],\n"
+        "  \"e\": [\n"
+        "    { \"a\": [1.5, 2.5, 0.0], \"b\": 3 },\n"
+        "    { \"a\": [7.5, 2.5, 0.0], \"b\": 4 },\n"
+        "    { \"a\": [1.5, 2.5, -1.0], \"b\": 2 },\n"
+        "    { \"a\": [-1.5, 2.5, 0.0], \"b\": 1 }\n"
+        "  ],\n"
+        "  \"f\": [\n"
+        "    { \"tag\": 2, \"color\": { \"rgb\": [1.5, 2.5, 0.0], \"tag\": 3 } "
+        "},\n"
+        "    { \"tag\": 3, \"color\": { \"rgb\": [7.5, 2.5, 0.0], \"tag\": 3 } "
+        "},\n"
+        "    { \"tag\": 1, \"color\": { \"rgb\": [1.5, 2.5, -1.0], \"tag\": 1 "
+        "} }\n"
+        "  ],\n"
+        "  \"g\": [\n"
+        "    { \"a\": { \"tag\": 2, \"color\": { \"rgb\": [1.5, 2.5, 0.0], "
+        "\"tag\": 2 } }, \"b\": 2 },\n"
+        "    { \"a\": { \"tag\": 2, \"color\": { \"rgb\": [1.5, 2.5, 0.0], "
+        "\"tag\": 1 } }, \"b\": 1 },\n"
+        "    { \"a\": { \"tag\": 2, \"color\": { \"rgb\": [1.5, 2.5, -1.0], "
+        "\"tag\": 3 } }, \"b\": 3 }\n"
+        "  ],\n"
+        "  \"h\": [\n"
+        "    { \"a\": [ { \"origin\": [117, 115, 97], \"quantity\": 2 },"
+        "               { \"origin\": [99, 104, 110], \"quantity\": 1 },"
+        "               { \"origin\": [99, 104, 108], \"quantity\": 2 } ], "
+        "\"tag\": 3 },\n"
+        "    { \"a\": [ { \"origin\": [102, 114, 97], \"quantity\": 2 },"
+        "               { \"origin\": [105, 110, 100], \"quantity\": 1 },"
+        "               { \"origin\": [105, 116, 97], \"quantity\": 2 } ], "
+        "\"tag\": 1 },\n"
+        "    { \"a\": [ { \"origin\": [102, 114, 97], \"quantity\": 2 },"
+        "               { \"origin\": [105, 116, 97], \"quantity\": 1 },"
+        "               { \"origin\": [117, 115, 97], \"quantity\": 2 } ], "
+        "\"tag\": 2 }\n"
+        "  ]\n"
+        "}\n";
+    Parser key_parser;
+    TEST_EQ(key_parser.Parse(key_schema), true);
+    TEST_EQ(key_parser.ParseJson(key_json), true);
+    flatbuffers::Verifier verifier(key_parser.builder_.GetBufferPointer(),
+                                   key_parser.builder_.GetSize());
+    TEST_EQ(keyfield::sample::VerifyFooTableBuffer(verifier), true);
+    const auto* foo =
+        keyfield::sample::GetFooTable(key_parser.builder_.GetBufferPointer());
+    TEST_NOTNULL(foo);
+    // Verify Baz sorted order and LookupByKey.
+    TEST_EQ(foo->d()->size(), 4u);
+    TEST_EQ(foo->d()->Get(0)->b(), 1);
+    TEST_EQ(foo->d()->Get(1)->b(), 2);
+    TEST_EQ(foo->d()->Get(2)->b(), 3);
+    TEST_EQ(foo->d()->Get(3)->b(), 4);
+    uint8_t lookup_baz[4] = {3, 2, 3, 4};
+    const auto* found_baz =
+        foo->d()->LookupByKey(&flatbuffers::CastToArray(lookup_baz));
+    TEST_NOTNULL(found_baz);
+    TEST_EQ(found_baz->b(), 3);
+    // Verify Bar sorted order.
+    TEST_EQ(foo->e()->Get(0)->b(), 1);
+    TEST_EQ(foo->e()->Get(1)->b(), 2);
+    TEST_EQ(foo->e()->Get(2)->b(), 3);
+    TEST_EQ(foo->e()->Get(3)->b(), 4);
+    // Verify Apple sorted order.
+    TEST_EQ(foo->f()->Get(0)->tag(), 1);
+    TEST_EQ(foo->f()->Get(1)->tag(), 2);
+    TEST_EQ(foo->f()->Get(2)->tag(), 3);
+    // Verify Fruit sorted order.
+    TEST_EQ(foo->g()->Get(0)->b(), 3);
+    TEST_EQ(foo->g()->Get(1)->b(), 1);
+    TEST_EQ(foo->g()->Get(2)->b(), 2);
+    // Verify Grain sorted order.
+    TEST_EQ(foo->h()->Get(0)->tag(), 1);
+    TEST_EQ(foo->h()->Get(1)->tag(), 2);
+    TEST_EQ(foo->h()->Get(2)->tag(), 3);
+  }
+
+  {
+    // 3. Sorting JSON vectors of tables with struct, string, and scalar keys
+    // (exercising iterative SafeHeapSort and span table offset swapping).
+    const char* table_key_schema =
+        "struct Pair { hi: int; lo: int; }\n"
+        "table StructKeyItem { k: Pair (key); v: int; }\n"
+        "table StrKeyItem { k: string (key); v: int; }\n"
+        "table IntKeyItem { k: int (key); v: int; }\n"
+        "table Root {\n"
+        "  s_items: [StructKeyItem];\n"
+        "  str_items: [StrKeyItem];\n"
+        "  int_items: [IntKeyItem];\n"
+        "}\n"
+        "root_type Root;\n";
+    std::string json = "{ \"s_items\": [";
+    json += "{ \"k\": { \"hi\": 2, \"lo\": 1 }, \"v\": 30 },";
+    json += "{ \"v\": 99 },";
+    json += "{ \"k\": { \"hi\": 1, \"lo\": 5 }, \"v\": 20 },";
+    json += "{ \"k\": { \"hi\": 1, \"lo\": 2 }, \"v\": 10 }";
+    json += "], \"str_items\": [";
+    for (int i = 128; i >= 1; --i) {
+      if (i != 128) json += ",";
+      std::string num = NumToString(i);
+      while (num.size() < 3) num.insert(num.begin(), '0');
+      json += "{ \"k\": \"k" + num + "\", \"v\": " + NumToString(i) + " }";
+    }
+    json += "], \"int_items\": [";
+    for (int i = 128; i >= 1; --i) {
+      if (i != 128) json += ",";
+      json += "{ \"k\": " + NumToString(i) + ", \"v\": " + NumToString(i * 2) +
+              " }";
+    }
+    json += "] }";
+    Parser sort_parser;
+    TEST_EQ(sort_parser.Parse(table_key_schema), true);
+    TEST_EQ(sort_parser.ParseJson(json.c_str()), true);
+    std::string roundtrip_json;
+    sort_parser.opts.indent_step = -1;
+    TEST_NULL(GenText(sort_parser, sort_parser.builder_.GetBufferPointer(),
+                      &roundtrip_json));
+    // Verify ascending order in serialized text for struct-keyed and
+    // string-keyed items.
+    const size_t pos_v10 = roundtrip_json.find("v: 10");
+    const size_t pos_v20 = roundtrip_json.find("v: 20");
+    const size_t pos_v30 = roundtrip_json.find("v: 30");
+    TEST_ASSERT(pos_v10 != std::string::npos && pos_v20 != std::string::npos &&
+                pos_v30 != std::string::npos);
+    TEST_ASSERT(pos_v10 < pos_v20 && pos_v20 < pos_v30);
+    const size_t pos_k001 = roundtrip_json.find("\"k001\"");
+    const size_t pos_k064 = roundtrip_json.find("\"k064\"");
+    const size_t pos_k128 = roundtrip_json.find("\"k128\"");
+    TEST_ASSERT(pos_k001 != std::string::npos &&
+                pos_k064 != std::string::npos && pos_k128 != std::string::npos);
+    TEST_ASSERT(pos_k001 < pos_k064 && pos_k064 < pos_k128);
+  }
+
+  {
+    // 4. Empty union ReverseLookup and missing union companion _type field.
+    flatbuffers::IDLOptions proto_opts;
+    proto_opts.proto_mode = true;
+    proto_opts.proto_oneof_union = true;
+    Parser empty_union_parser(proto_opts);
+    TEST_EQ(empty_union_parser.Parse("message M { oneof empty_u {} }"), true);
+    TEST_EQ(empty_union_parser.enums_.vec.size(), static_cast<size_t>(1));
+    TEST_NULL(empty_union_parser.enums_.vec[0]->ReverseLookup(0, true));
+    TEST_NULL(empty_union_parser.enums_.vec[0]->ReverseLookup(0, false));
+
+    Parser oneof_parser(proto_opts);
+    TEST_EQ(oneof_parser.Parse(
+                "message A { int32 x = 1; } message Root { oneof payload { "
+                "A a = 1; } }"),
+            true);
+    TEST_EQ(oneof_parser.SetRootType("Root"), true);
+    TEST_EQ(oneof_parser.ParseJson("{\"payload\": {\"x\": 1}}"), false);
+    TEST_ASSERT(strstr(oneof_parser.error_.c_str(), "missing type field") !=
+                nullptr);
+    TEST_EQ(oneof_parser.ParseJson(
+                "{\"payload\": {\"x\": 1}, \"payload_type\": \"A\"}"),
+            false);
+    TEST_ASSERT(strstr(oneof_parser.error_.c_str(), "missing type field") !=
+                nullptr);
+  }
+
+  {
+    // 5. ParseNestedFlatbuffer exact span slicing and JSON-only parsing.
+    flatbuffers::IDLOptions ascii_opts;
+    ascii_opts.protobuf_ascii_alike = true;
+    Parser nested_ascii(ascii_opts);
+    const char* nested_schema =
+        "table Inner { a: int; }\n"
+        "table Outer {\n"
+        "  inner: [ubyte] (nested_flatbuffer: \"Inner\");\n"
+        "  other: int;\n"
+        "}\n"
+        "root_type Outer;\n";
+    TEST_EQ(nested_ascii.Parse(nested_schema), true);
+    TEST_EQ(nested_ascii.ParseJson("{ inner: { a: 42 } other: 7 }"), true);
+    std::string nested_out;
+    nested_ascii.opts.indent_step = -1;
+    nested_ascii.opts.protobuf_ascii_alike = false;
+    TEST_NULL(GenText(nested_ascii, nested_ascii.builder_.GetBufferPointer(),
+                      &nested_out));
+    TEST_EQ_STR(nested_out.c_str(), "{inner: {a: 42},other: 7}");
+
+    // Trailing block comment after nested object and rejection of non-objects.
+    Parser nested_json;
+    TEST_EQ(nested_json.Parse(nested_schema), true);
+    TEST_EQ(nested_json.ParseJson("{\"inner\": {\"a\": 99} /* ok */ }"), true);
+    TEST_EQ(nested_json.ParseJson("{\"inner\": 1}"), false);
+    TEST_ASSERT(strstr(nested_json.error_.c_str(), "expecting: {") != nullptr);
+    TEST_EQ(nested_json.ParseJson("{\"inner\": \"not_an_object\"}"), false);
+    TEST_ASSERT(strstr(nested_json.error_.c_str(), "expecting: {") != nullptr);
+    // Ensure ParseJson with use_flexbuffers=true still parses nested_flatbuffer
+    // as a FlatBuffer JSON object rather than diverting to FlexBuffers.
+    nested_json.opts.use_flexbuffers = true;
+    TEST_EQ(nested_json.ParseJson("{\"inner\": {\"a\": 12}}"), true);
+  }
+
+  {
+    // 6. Table field-count / voffset_t overflow guard and huge field id safety.
+    std::string huge_table = "table Big {\n";
+    huge_table.reserve(32770 * 16);
+    for (int i = 0; i < 32766; ++i) {
+      huge_table += "f";
+      huge_table += NumToString(i);
+      huge_table += ":byte;\n";
+    }
+    huge_table += "}\nroot_type Big;\n";
+    Parser huge_parser;
+    TEST_EQ(huge_parser.Parse(huge_table.c_str()), false);
+    TEST_ASSERT(strstr(huge_parser.error_.c_str(),
+                       "exceeds maximum number of fields") != nullptr);
+
+    // Explicit field id exceeding 32-bit int must not trigger atoi() UB.
+    Parser big_id_parser;
+    TEST_EQ(big_id_parser.Parse(
+                "table T { a: int (id: 999999999999); b: int (id: 0); }"),
+            false);
+  }
+
+  {
+    // 7. ParseHash unknown hashing algorithm from a deserialized .bfbs schema.
+    flatbuffers::FlatBufferBuilder fbb;
+    auto k = fbb.CreateString("hash");
+    auto v = fbb.CreateString("nonexistent_hash");
+    auto kv = reflection::CreateKeyValue(fbb, k, v);
+    std::vector<flatbuffers::Offset<reflection::KeyValue>> attrs;
+    attrs.push_back(kv);
+    auto attrs_vec = fbb.CreateVectorOfSortedTables(&attrs);
+    auto ftype = reflection::CreateType(fbb, reflection::Int);
+    auto fname = fbb.CreateString("h");
+    auto field = reflection::CreateField(fbb, fname, ftype, 0, 4, 0, 0.0, false,
+                                         false, false, attrs_vec);
+    std::vector<flatbuffers::Offset<reflection::Field>> fields;
+    fields.push_back(field);
+    auto fields_vec = fbb.CreateVectorOfSortedTables(&fields);
+    auto oname = fbb.CreateString("Root");
+    auto obj = reflection::CreateObject(fbb, oname, fields_vec, false, 4, 0);
+    std::vector<flatbuffers::Offset<reflection::Object>> objs;
+    objs.push_back(obj);
+    auto objs_vec = fbb.CreateVectorOfSortedTables(&objs);
+    std::vector<flatbuffers::Offset<reflection::Enum>> enums;
+    auto enums_vec = fbb.CreateVectorOfSortedTables(&enums);
+    auto schema = reflection::CreateSchema(fbb, objs_vec, enums_vec, 0, 0, obj);
+    fbb.Finish(schema, reflection::SchemaIdentifier());
+
+    Parser bfbs_parser;
+    TEST_EQ(bfbs_parser.Deserialize(fbb.GetBufferPointer(), fbb.GetSize()),
+            true);
+    TEST_EQ(bfbs_parser.ParseJson("{\"h\": \"hello\"}"), false);
+    TEST_ASSERT(strstr(bfbs_parser.error_.c_str(),
+                       "Unknown hashing algorithm") != nullptr);
+  }
+
+  {
+    // 8. Safe Buffers lexer boundary tests: truncated BOM, escapes, comments,
+    // UTF-8 sequences, and +/-inf at EOF.
+    TEST_EQ(Parser().Parse("\xef"), false);
+    TEST_EQ(Parser().Parse("\xef\xbb"), false);
+    TEST_EQ(Parser().Parse("\xef\xbb\xbf table T { a: int; }"), true);
+    TEST_EQ(Parser().Parse("table T { s: string = \"\\x1\"; }"), false);
+    TEST_EQ(Parser().Parse("table T { s: string = \"\\u12\"; }"), false);
+    TEST_EQ(Parser().Parse("/*"), false);
+    TEST_EQ(Parser().Parse("/**"), false);
+    TEST_EQ(Parser().Parse("table T { s: string = \"\\xC2\"; }"), false);
+    TEST_EQ(Parser().Parse("table T { s: string = \"\\xE2\\x82\"; }"), false);
+    TEST_EQ(Parser().Parse("table T { s: string = \"\\xF0\\x9F\\x98\"; }"),
+            false);
+    TEST_EQ(Parser().Parse("table T { s: string = \"\\xC0\\xAF\"; }"), false);
+    TEST_EQ(Parser().Parse("table T { s: string = \"\\xED\\xA0\\x80\"; }"),
+            false);
+    TEST_EQ(Parser().Parse("table T { f: float; } root_type T; { f: -in"),
+            false);
+    TEST_EQ(Parser().Parse("table T { f: float; } root_type T; { f: +inf"),
+            false);
+#if defined(FLATBUFFERS_HAS_NEW_STRTOD) && (FLATBUFFERS_HAS_NEW_STRTOD > 0)
+    TEST_EQ(Parser().Parse("table T { f: float; } root_type T; { f: +inf }"),
+            true);
+    TEST_EQ(Parser().Parse("table T { f: float; } root_type T; { f: -inf }"),
+            true);
+#endif
+    // Vector-of-union bounds check: mismatched lengths rejected cleanly.
+    Parser uvec_parser;
+    TEST_EQ(uvec_parser.Parse("table A { x: int; } union U { A } "
+                              "table R { us: [U]; } root_type R;"),
+            true);
+    TEST_EQ(
+        uvec_parser.ParseJson("{ \"us_type\": [\"A\"], \"us\": [{\"x\": 1}] }"),
+        true);
+    TEST_EQ(uvec_parser.ParseJson(
+                "{ \"us_type\": [\"A\"], \"us\": [{\"x\": 1}, {\"x\": 2}] }"),
+            false);
+  }
 }
 
 }  // namespace tests
