@@ -21,7 +21,80 @@ static bool IsAligned(const void* ptr, std::size_t alignment) {
   return q != nullptr && p == ptr && space == 2 * alignment;
 }
 
+// Hand-encode a one-byte-wide FlexBuffers map with the given keys (in the
+// given order) and num_values int values, so tests can build maps the
+// builder would never emit (unsorted/duplicate keys, key/value count
+// mismatch).
+static std::vector<uint8_t> MakeFlexMapBuffer(
+    const std::vector<const char*> &keys, size_t num_values) {
+  std::vector<uint8_t> buf;
+  std::vector<size_t> key_offsets;
+  for (auto key : keys) {
+    key_offsets.push_back(buf.size());
+    for (auto p = key; *p; p++) buf.push_back(static_cast<uint8_t>(*p));
+    buf.push_back(0);
+  }
+  // Keys vector: size, then a backward offset to each key.
+  buf.push_back(static_cast<uint8_t>(keys.size()));
+  auto keys_data = buf.size();
+  for (auto key_offset : key_offsets) {
+    buf.push_back(static_cast<uint8_t>(buf.size() - key_offset));
+  }
+  // Map prefix: offset to keys, key byte width, number of values.
+  buf.push_back(static_cast<uint8_t>(buf.size() - keys_data));
+  buf.push_back(1);
+  buf.push_back(static_cast<uint8_t>(num_values));
+  auto values_data = buf.size();
+  for (size_t i = 0; i < num_values; i++) {
+    buf.push_back(static_cast<uint8_t>(i + 1));
+  }
+  for (size_t i = 0; i < num_values; i++) {
+    // Packed type: FBT_INT, one byte wide.
+    buf.push_back(static_cast<uint8_t>(flexbuffers::FBT_INT << 2));
+  }
+  // Root reference to the map.
+  buf.push_back(static_cast<uint8_t>(buf.size() - values_data));
+  buf.push_back(static_cast<uint8_t>(flexbuffers::FBT_MAP << 2));
+  buf.push_back(1);
+  return buf;
+}
+
+static void FlexBuffersMapKeyInvariantTest() {
+  auto verify = [](const std::vector<uint8_t> &buf) {
+    return flexbuffers::VerifyBuffer(buf.data(), buf.size());
+  };
+  auto lookup = [](const std::vector<uint8_t> &buf, const char *key) {
+    return flexbuffers::GetRoot(buf).AsMap()[key];
+  };
+  // Positive control: sorted, unique keys, one value per key.
+  auto sorted = MakeFlexMapBuffer({"a", "b"}, 2);
+  TEST_ASSERT(verify(sorted));
+  TEST_EQ(lookup(sorted, "a").AsInt64(), 1);
+  TEST_EQ(lookup(sorted, "b").AsInt64(), 2);
+  // Unsorted keys: lookup can miss a present key. Three keys keep the
+  // missed key independent of how std::bsearch picks its first pivot:
+  // the search for "c" starts at "a" and only moves right, past "b".
+  TEST_ASSERT(!verify(MakeFlexMapBuffer({"b", "a"}, 2)));
+  auto unsorted = MakeFlexMapBuffer({"c", "a", "b"}, 3);
+  TEST_ASSERT(!verify(unsorted));
+  TEST_EQ(lookup(unsorted, "a").AsInt64(), 2);
+  TEST_EQ(lookup(unsorted, "b").AsInt64(), 3);
+  TEST_ASSERT(lookup(unsorted, "c").IsNull());
+  // Duplicate keys. Which duplicate lookup returns is unspecified, so
+  // only assert that the verifier rejects the buffer.
+  TEST_ASSERT(!verify(MakeFlexMapBuffer({"a", "a"}, 2)));
+  // More keys than values: lookup fails to return the value associated
+  // with "b", because there is no second value to return.
+  auto short_values = MakeFlexMapBuffer({"a", "b"}, 1);
+  TEST_ASSERT(!verify(short_values));
+  TEST_EQ(lookup(short_values, "a").AsInt64(), 1);
+  TEST_ASSERT(lookup(short_values, "b").IsNull());
+  // More values than keys.
+  TEST_ASSERT(!verify(MakeFlexMapBuffer({"a"}, 2)));
+}
+
 void FlexBuffersTest() {
+  FlexBuffersMapKeyInvariantTest();
   flexbuffers::Builder slb(512,
                            flexbuffers::BUILDER_FLAG_SHARE_KEYS_AND_STRINGS);
 
