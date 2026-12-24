@@ -63,14 +63,33 @@ static void FlexBuffersMapKeyInvariantTest() {
   auto verify = [](const std::vector<uint8_t> &buf) {
     return flexbuffers::VerifyBuffer(buf.data(), buf.size());
   };
+  auto lookup = [](const std::vector<uint8_t> &buf, const char *key) {
+    return flexbuffers::GetRoot(buf).AsMap()[key];
+  };
   // Positive control: sorted, unique keys, one value per key.
-  TEST_ASSERT(verify(MakeFlexMapBuffer({"a", "b"}, 2)));
-  // Unsorted keys: binary-search lookup could miss a present key.
+  auto sorted = MakeFlexMapBuffer({"a", "b"}, 2);
+  TEST_ASSERT(verify(sorted));
+  TEST_EQ(lookup(sorted, "a").AsInt64(), 1);
+  TEST_EQ(lookup(sorted, "b").AsInt64(), 2);
+  // Unsorted keys: lookup can miss a present key. Three keys keep the
+  // missed key independent of how std::bsearch picks its first pivot:
+  // the search for "c" starts at "a" and only moves right, past "b".
   TEST_ASSERT(!verify(MakeFlexMapBuffer({"b", "a"}, 2)));
-  // Duplicate keys.
+  auto unsorted = MakeFlexMapBuffer({"c", "a", "b"}, 3);
+  TEST_ASSERT(!verify(unsorted));
+  TEST_EQ(lookup(unsorted, "a").AsInt64(), 2);
+  TEST_EQ(lookup(unsorted, "b").AsInt64(), 3);
+  TEST_ASSERT(lookup(unsorted, "c").IsNull());
+  // Duplicate keys. Which duplicate lookup returns is unspecified, so
+  // only assert that the verifier rejects the buffer.
   TEST_ASSERT(!verify(MakeFlexMapBuffer({"a", "a"}, 2)));
-  // More keys than values, and more values than keys.
-  TEST_ASSERT(!verify(MakeFlexMapBuffer({"a", "b"}, 1)));
+  // More keys than values: lookup fails to return the value associated
+  // with "b", because there is no second value to return.
+  auto short_values = MakeFlexMapBuffer({"a", "b"}, 1);
+  TEST_ASSERT(!verify(short_values));
+  TEST_EQ(lookup(short_values, "a").AsInt64(), 1);
+  TEST_ASSERT(lookup(short_values, "b").IsNull());
+  // More values than keys.
   TEST_ASSERT(!verify(MakeFlexMapBuffer({"a"}, 2)));
 }
 
