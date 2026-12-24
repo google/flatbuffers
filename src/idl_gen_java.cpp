@@ -651,25 +651,6 @@ class JavaGenerator : public BaseGenerator {
     return key_offset;
   }
 
-  std::string GenLookupKeyGetter(flatbuffers::FieldDef* key_field) const {
-    std::string key_getter = "      ";
-    key_getter += "int tableOffset = ";
-    key_getter += "__indirect(vectorLocation + 4 * (start + middle)";
-    key_getter += ", bb);\n      ";
-    if (IsString(key_field->value.type)) {
-      key_getter += "int comp = ";
-      key_getter += "compareStrings(";
-      key_getter += GenOffsetGetter(key_field);
-      key_getter += ", byteKey, bb);\n";
-    } else {
-      auto get_val = GenGetterForLookupByKey(key_field, "bb");
-      key_getter += GenTypeNameDest(key_field->value.type) + " val = ";
-      key_getter += get_val + ";\n";
-      key_getter += "      int comp = val > key ? 1 : val < key ? -1 : 0;\n";
-    }
-    return key_getter;
-  }
-
   std::string GenKeyGetter(flatbuffers::FieldDef* key_field) const {
     std::string key_getter = "";
     auto data_buffer = "_bb";
@@ -1284,28 +1265,36 @@ class JavaGenerator : public BaseGenerator {
       code += "int vectorLocation, ";
       code += GenTypeNameDest(key_field->value.type);
       code += " key, ByteBuffer bb) {\n";
+      const std::string assign = "return (obj == null ? new " + struct_class +
+                                 "() : obj).__assign(tableOffset, bb);\n";
       if (IsString(key_field->value.type)) {
         code += "    byte[] byteKey = ";
         code += "key.getBytes(java.nio.charset.StandardCharsets.UTF_8);\n";
+        code += "    int tableOffset = __lookup_by_string_key(vectorLocation, ";
+        code += NumToString(key_field->value.offset) + ", byteKey, bb);\n";
+        code += "    if (tableOffset == 0) return null;\n";
+        code += "    " + assign;
+      } else {
+        code += "    int span = bb.getInt(vectorLocation - 4);\n";
+        code += "    int start = 0;\n";
+        code += "    while (span != 0) {\n";
+        code += "      int middle = span / 2;\n";
+        code += "      int tableOffset = ";
+        code += "__indirect(vectorLocation + 4 * (start + middle), bb);\n";
+        code += "      " + GenTypeNameDest(key_field->value.type) + " val = ";
+        code += GenGetterForLookupByKey(key_field, "bb") + ";\n";
+        code += "      int comp = val > key ? 1 : val < key ? -1 : 0;\n";
+        code += "      if (comp > 0) {\n";
+        code += "        span = middle;\n";
+        code += "      } else if (comp < 0) {\n";
+        code += "        middle++;\n";
+        code += "        start += middle;\n";
+        code += "        span -= middle;\n";
+        code += "      } else {\n";
+        code += "        " + assign;
+        code += "      }\n    }\n";
+        code += "    return null;\n";
       }
-      code += "    int span = ";
-      code += "bb.getInt(vectorLocation - 4);\n";
-      code += "    int start = 0;\n";
-      code += "    while (span != 0) {\n";
-      code += "      int middle = span / 2;\n";
-      code += GenLookupKeyGetter(key_field);
-      code += "      if (comp > 0) {\n";
-      code += "        span = middle;\n";
-      code += "      } else if (comp < 0) {\n";
-      code += "        middle++;\n";
-      code += "        start += middle;\n";
-      code += "        span -= middle;\n";
-      code += "      } else {\n";
-      code += "        return ";
-      code += "(obj == null ? new " + struct_class + "() : obj)";
-      code += ".__assign(tableOffset, bb);\n";
-      code += "      }\n    }\n";
-      code += "    return null;\n";
       code += "  }\n";
     }
     GenVectorAccessObject(struct_def, code);

@@ -1170,6 +1170,40 @@ public class JavaTest {
   }
 
   @org.junit.Test
+  public void testStringKeyLookupInBothByteOrders() {
+    // C++ sorts UTF-8 bytes as unsigned. Java has historically used signed bytes.
+    for (String[] names :
+        new String[][] {{"a", "é"}, {"é", "a"}, {"a", "ab", "aé"}, {"a", "aé", "ab"}, {""}, {}}) {
+      FlatBufferBuilder fbb = new FlatBufferBuilder(16);
+      int[] offsets = new int[names.length];
+      for (int i = 0; i < names.length; i++) {
+        int name = fbb.createString(names[i]);
+        Monster.startMonster(fbb);
+        Monster.addName(fbb, name);
+        offsets[i] = Monster.endMonster(fbb);
+      }
+      // Keep the supplied order instead of sorting the keys again in Java.
+      int entries = Monster.createTestarrayoftablesVector(fbb, offsets);
+      int root = fbb.createString("root");
+      Monster.startMonster(fbb);
+      Monster.addName(fbb, root);
+      Monster.addTestarrayoftables(fbb, entries);
+      Monster.finishMonsterBuffer(fbb, Monster.endMonster(fbb));
+
+      Monster monster = Monster.getRootAsMonster(fbb.dataBuffer());
+      Monster.Vector vector = monster.testarrayoftablesVector();
+      Monster reusable = new Monster();
+      for (String name : names) {
+        assertThat(monster.testarrayoftablesByKey(name)).isNotNull();
+        assertThat(vector.getByKey(reusable, name)).isSameInstanceAs(reusable);
+        assertThat(reusable.name()).isEqualTo(name);
+      }
+      assertThat(monster.testarrayoftablesByKey("ac")).isNull();
+      assertThat(vector.getByKey("ö")).isNull();
+    }
+  }
+
+  @org.junit.Test
   public void TestVectorOfBytes() {
     FlatBufferBuilder fbb = new FlatBufferBuilder(16);
     int str = fbb.createString("ByteMonster");
