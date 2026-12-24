@@ -1730,7 +1730,8 @@ CheckedError Parser::ParseVectorDelimiters(size_t& count, F body) {
   EXPECT('[');
   for (;;) {
     if ((!opts.strict_json || !count) && Is(']')) break;
-    ECHECK(body(count));
+    if (count >= (1ULL << 24)) return Error("vector exceeds maximum element count");
+        ECHECK(body(count));
     count++;
     if (Is(']')) break;
     ECHECK(ParseComma());
