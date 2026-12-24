@@ -207,6 +207,7 @@ inline void IterateValue(ElementaryType type, const uint8_t* val,
           auto union_type = *prev_val;  // Always a uint8_t.
           if (vector_index >= 0) {
             auto type_vec = reinterpret_cast<const Vector<uint8_t>*>(prev_val);
+            if (static_cast<uoffset_t>(vector_index) >= type_vec->size()) { visitor->Unknown(val); break; }
             union_type = type_vec->Get(static_cast<uoffset_t>(vector_index));
           }
           auto type_code_idx =
