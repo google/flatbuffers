@@ -1979,10 +1979,13 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
     auto keys = TypedVector(p - off, key_byte_with, FBT_KEY);
     auto values_size = ReadUInt64(p + 2 * byte_width, byte_width);
     if (!Check(keys.size() == values_size)) return false;
-    for (size_t i = 1; i < keys.size(); i++) {
-      if (!Check(strcmp(keys[i - 1].AsKey(), keys[i].AsKey()) < 0)) {
+    const char* previous_key = nullptr;
+    for (size_t i = 0; i < keys.size(); i++) {
+      const char* key = keys[i].AsKey();
+      if (previous_key && !Check(strcmp(previous_key, key) < 0)) {
         return false;
       }
+      previous_key = key;
     }
     return true;
   }
