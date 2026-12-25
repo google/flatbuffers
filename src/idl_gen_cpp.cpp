@@ -3165,7 +3165,10 @@ class CppGenerator : public BaseGenerator {
 
     if (opts_.generate_object_based_api) {
       // Generate the UnPack() pre declaration.
-      code_ += "  " + TableUnPackSignature(struct_def, true, opts_) + ";";
+      code_ +=
+          std::string(opts_.g_cpp_std >= cpp::CPP_STD_17 ? "  [[nodiscard]] "
+                                                         : "  ") +
+          TableUnPackSignature(struct_def, true, opts_) + ";";
       code_ += "  " + TableUnPackToSignature(struct_def, true, opts_) + ";";
       code_ += "  " + TablePackSignature(struct_def, true, opts_) + ";";
     }
