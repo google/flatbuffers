@@ -15,6 +15,7 @@
  */
 
 use core::cmp::Ordering;
+use core::convert::TryInto;
 use core::fmt::{Debug, Formatter, Result};
 use core::iter::{DoubleEndedIterator, ExactSizeIterator, FusedIterator};
 #[cfg(nightly)]
@@ -23,17 +24,30 @@ use core::marker::PhantomData;
 use core::mem::{align_of, size_of};
 use core::str::from_utf8_unchecked;
 
-use crate::endian_scalar::read_scalar_at;
 use crate::follow::Follow;
 use crate::primitives::*;
+
+// The prefix counts elements, not bytes. The remaining slice may include
+// other objects after the vector.
+#[inline]
+fn split_vector(buf: &[u8], loc: usize) -> (usize, &[u8]) {
+    let (prefix, rest) = buf[loc..].split_at(SIZE_UOFFSET);
+    let count = UOffsetT::from_le_bytes(prefix.try_into().unwrap());
+    (count as usize, rest)
+}
+
+#[inline]
+fn byte_vector(buf: &[u8], loc: usize) -> &[u8] {
+    let (len, rest) = split_vector(buf, loc);
+    &rest[..len]
+}
 
 pub struct Vector<'a, T: 'a>(&'a [u8], usize, PhantomData<T>);
 
 impl<'a, T: 'a> Default for Vector<'a, T> {
     fn default() -> Self {
-        // Static, length 0 vector.
-        // Note that derived default causes UB due to issues in read_scalar_at /facepalm.
-        Self(&[0; core::mem::size_of::<UOffsetT>()], 0, Default::default())
+        // Even an empty vector needs a length prefix.
+        Self(&[0; SIZE_UOFFSET], 0, Default::default())
     }
 }
 
@@ -72,9 +86,7 @@ impl<'a, T: 'a> Vector<'a, T> {
 
     #[inline(always)]
     pub fn len(&self) -> usize {
-        // Safety:
-        // Valid vector at time of construction starting with UOffsetT element count
-        unsafe { read_scalar_at::<UOffsetT>(self.0, self.1) as usize }
+        split_vector(self.0, self.1).0
     }
 
     #[inline(always)]
@@ -84,9 +96,8 @@ impl<'a, T: 'a> Vector<'a, T> {
 
     #[inline(always)]
     pub fn bytes(&self) -> &'a [u8] {
-        let sz = size_of::<T>();
-        let len = self.len();
-        &self.0[self.1 + SIZE_UOFFSET..self.1 + SIZE_UOFFSET + sz * len]
+        let (len, rest) = split_vector(self.0, self.1);
+        &rest[..size_of::<T>() * len]
     }
 }
 
@@ -168,17 +179,15 @@ pub unsafe fn follow_cast_ref<'a, T: Sized + 'a>(buf: &'a [u8], loc: usize) -> &
 impl<'a> Follow<'a> for &'a str {
     type Inner = &'a str;
     unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
-        let len = read_scalar_at::<UOffsetT>(buf, loc) as usize;
-        let slice = &buf[loc + SIZE_UOFFSET..loc + SIZE_UOFFSET + len];
-        from_utf8_unchecked(slice)
+        // Safety: Follow requires a valid UTF-8 string at loc.
+        from_utf8_unchecked(byte_vector(buf, loc))
     }
 }
 
 impl<'a> Follow<'a> for &'a [u8] {
     type Inner = &'a [u8];
     unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
-        let len = read_scalar_at::<UOffsetT>(buf, loc) as usize;
-        &buf[loc + SIZE_UOFFSET..loc + SIZE_UOFFSET + len]
+        byte_vector(buf, loc)
     }
 }
 
@@ -347,5 +356,40 @@ where
             seq.serialize_element(&element)?;
         }
         seq.end()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vector_length_counts_elements_at_nonzero_offset() {
+        let buf = [99, 0, 0, 0, 2, 0, 0, 0, 1, 0, 2, 0, 99];
+        // Safety: two little-endian u16 values follow the count at byte 4.
+        let vector = unsafe { Vector::<u16>::new(&buf, 4) };
+        assert_eq!(vector.len(), 2);
+        assert_eq!(vector.bytes(), &[1, 0, 2, 0]);
+        assert_eq!(vector.get(1), 2);
+        assert!(Vector::<u16>::default().bytes().is_empty());
+    }
+
+    #[test]
+    fn byte_vector_excludes_terminator_and_trailing_data() {
+        let buf = [2, 0, 0, 0, 0xc3, 0xa9, 0, 99];
+        assert_eq!(byte_vector(&buf, 0), &[0xc3, 0xa9]);
+        assert!(byte_vector(&[0, 0, 0, 0, 99], 0).is_empty());
+    }
+
+    #[test]
+    #[should_panic]
+    fn short_length_prefix_is_rejected() {
+        split_vector(&[0; SIZE_UOFFSET], 1);
+    }
+
+    #[test]
+    #[should_panic]
+    fn short_byte_vector_is_rejected() {
+        byte_vector(&[2, 0, 0, 0, 1], 0);
     }
 }
