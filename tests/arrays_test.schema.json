@@ -33,7 +33,7 @@
       "type" : "object",
       "properties" : {
         "a" : {
-                "type" : "number"
+                "type" : "number", "format" : "float"
               },
         "b" : {
                 "type" : "array", "items" : {"type" : "integer", "minimum" : -2147483648, "maximum" : 2147483647},
@@ -68,7 +68,7 @@
                 "maxItems": 64
               },
         "e" : {
-                "type" : "array", "items" : {"type" : "number"},
+                "type" : "array", "items" : {"type" : "number", "format" : "float"},
                 "minItems": 64,
                 "maxItems": 64
               },

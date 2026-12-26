@@ -93,16 +93,16 @@
       "type" : "object",
       "properties" : {
         "x" : {
-                "type" : "number"
+                "type" : "number", "format" : "float"
               },
         "y" : {
-                "type" : "number"
+                "type" : "number", "format" : "float"
               },
         "z" : {
-                "type" : "number"
+                "type" : "number", "format" : "float"
               },
         "test1" : {
-                "type" : "number"
+                "type" : "number", "format" : "double"
               },
         "test2" : {
                 "$ref" : "#/definitions/MyGame_Example_Color"
@@ -255,13 +255,13 @@
                 "type" : "array", "items" : {"type" : "boolean"}
               },
         "testf" : {
-                "type" : "number"
+                "type" : "number", "format" : "float"
               },
         "testf2" : {
-                "type" : "number"
+                "type" : "number", "format" : "float"
               },
         "testf3" : {
-                "type" : "number"
+                "type" : "number", "format" : "float"
               },
         "testarrayofstring2" : {
                 "type" : "array", "items" : {"type" : "string"}
@@ -279,7 +279,7 @@
                 "type" : "array", "items" : {"type" : "integer", "minimum" : -9223372036854775808, "maximum" : 9223372036854775807}
               },
         "vector_of_doubles" : {
-                "type" : "array", "items" : {"type" : "number"}
+                "type" : "array", "items" : {"type" : "number", "format" : "double"}
               },
         "parent_namespace_test" : {
                 "$ref" : "#/definitions/MyGame_InParentNamespace"
@@ -342,28 +342,28 @@
                 "$ref" : "#/definitions/MyGame_Example_LongEnum"
               },
         "nan_default" : {
-                "type" : "number"
+                "type" : "number", "format" : "float"
               },
         "inf_default" : {
-                "type" : "number"
+                "type" : "number", "format" : "float"
               },
         "positive_inf_default" : {
-                "type" : "number"
+                "type" : "number", "format" : "float"
               },
         "infinity_default" : {
-                "type" : "number"
+                "type" : "number", "format" : "float"
               },
         "positive_infinity_default" : {
-                "type" : "number"
+                "type" : "number", "format" : "float"
               },
         "negative_inf_default" : {
-                "type" : "number"
+                "type" : "number", "format" : "float"
               },
         "negative_infinity_default" : {
-                "type" : "number"
+                "type" : "number", "format" : "float"
               },
         "double_inf_default" : {
-                "type" : "number"
+                "type" : "number", "format" : "double"
               }
       },
       "required" : ["name"],
@@ -397,16 +397,16 @@
                 "type" : "integer", "minimum" : 0, "maximum" : 18446744073709551615
               },
         "f32" : {
-                "type" : "number"
+                "type" : "number", "format" : "float"
               },
         "f64" : {
-                "type" : "number"
+                "type" : "number", "format" : "double"
               },
         "v8" : {
                 "type" : "array", "items" : {"type" : "integer", "minimum" : -128, "maximum" : 127}
               },
         "vf64" : {
-                "type" : "array", "items" : {"type" : "number"}
+                "type" : "array", "items" : {"type" : "number", "format" : "double"}
               }
       },
       "additionalProperties" : false
