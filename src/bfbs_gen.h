@@ -125,7 +125,7 @@ class BaseBfbsGenerator : public CodeGenerator {
     // things in the root schema (e.g., indexing the objects).
     schema_ = reflection::GetSchema(buffer);
 
-    if (!ValidateSchemaTypes(schema_)) {
+    if (!ValidateSchemaTypes()) {
       schema_ = nullptr;
       return FAILED_VERIFICATION;
     }
@@ -142,11 +142,11 @@ class BaseBfbsGenerator : public CodeGenerator {
   }
 
  protected:
-  bool ValidateSchemaTypes(const reflection::Schema* schema) const {
-    if (!schema || !schema->objects() || !schema->enums()) {
+  bool ValidateSchemaTypes() const {
+    if (!schema_ || !schema_->objects() || !schema_->enums()) {
       return false;
     }
-    for (const reflection::Object* object : *schema->objects()) {
+    for (const reflection::Object* object : *schema_->objects()) {
       if (!object || !object->fields()) {
         return false;
       }
@@ -238,8 +238,11 @@ class BaseBfbsGenerator : public CodeGenerator {
   bool IsStruct(const reflection::Type* type, bool use_element = false) const {
     const reflection::BaseType base_type =
         use_element ? type->element() : type->base_type();
+    if (!IsStructOrTable(base_type)) {
+      return false;
+    }
     const reflection::Object* obj = GetObjectByIndex(type->index());
-    return IsStructOrTable(base_type) && obj != nullptr && obj->is_struct();
+    return obj != nullptr && obj->is_struct();
   }
 
   const reflection::Schema* schema_;
