@@ -3692,6 +3692,26 @@ mod try_api {
         assert_eq!(m.name(), "foo");
         assert_eq!(m.hp(), 42);
     }
+
+    #[test]
+    fn generated_enum_push_alignment_matches_wire_size() {
+        assert_eq!(
+            <my_game::example::LongEnum as flatbuffers::Push>::alignment().value(),
+            core::mem::size_of::<u64>()
+        );
+        assert_eq!(
+            <my_game::example::LongEnum as flatbuffers::Push>::alignment().value(),
+            8
+        );
+        assert_eq!(
+            <my_game::example::Color as flatbuffers::Push>::alignment().value(),
+            core::mem::size_of::<u8>()
+        );
+        assert_eq!(
+            <my_game::example::Race as flatbuffers::Push>::alignment().value(),
+            core::mem::size_of::<i8>()
+        );
+    }
 }
 
 }
