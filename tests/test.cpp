@@ -56,6 +56,7 @@
 #include "tests/union_vector/union_vector_generated.h"
 #include "union_underlying_type_test_generated.h"
 #include "union_vector_field_case_test_generated.h"
+#include "keyword_union_field_test_generated.h"
 #if !defined(_MSC_VER) || _MSC_VER >= 1700
 #include "tests/arrays_test_generated.h"
 #endif
@@ -1778,6 +1779,41 @@ void UnionVectorFieldCaseTest() {
   TEST_ASSERT(unpacked.allStats == response.allStats);
 }
 
+// Union and vector-of-union fields whose names are C++ keywords must use
+// the escaped member name (`default_`, `class_`) without doubling the
+// underscore on the companion `_type` accessor (`default_type()`,
+// `class_type()`).
+void KeywordUnionFieldTest() {
+  using namespace KeywordUnionField;
+  ItemAT a;
+  a.x = 11;
+  ItemBT b;
+  b.y = 22;
+
+  EnvelopeT env;
+  env.default_.Set(a);
+  env.class_.resize(2);
+  env.class_[0].Set(a);
+  env.class_[1].Set(b);
+
+  flatbuffers::FlatBufferBuilder fbb;
+  fbb.Finish(Envelope::Pack(fbb, &env));
+
+  flatbuffers::Verifier verifier(fbb.GetBufferPointer(), fbb.GetSize());
+  TEST_ASSERT(VerifyEnvelopeBuffer(verifier));
+
+  auto* root = flatbuffers::GetRoot<Envelope>(fbb.GetBufferPointer());
+  TEST_EQ(root->default_type(), Payload_ItemA);
+  TEST_EQ(root->default__as_ItemA()->x(), 11);
+  TEST_EQ(root->class_type()->size(), 2);
+  TEST_EQ(root->class_type()->GetEnum<Payload>(1), Payload_ItemB);
+
+  EnvelopeT unpacked;
+  root->UnPackTo(&unpacked);
+  TEST_ASSERT(unpacked.default_ == env.default_);
+  TEST_ASSERT(unpacked.class_ == env.class_);
+}
+
 int FlatBufferTests(const std::string& tests_data_path) {
   // Run our various test suites:
 
@@ -1901,6 +1937,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   DefaultVectorsStringsTest();
   CrossNamespacePackTest();
   UnionVectorFieldCaseTest();
+  KeywordUnionFieldTest();
   return 0;
 }
 }  // namespace
