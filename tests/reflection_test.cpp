@@ -6,6 +6,7 @@
 #include "flatbuffers/verifier.h"
 #include "monster_test.h"
 #include "monster_test_generated.h"
+#include "src/bfbs_gen.h"
 #include "test_assert.h"
 #include "tests/arrays_test_generated.h"
 
@@ -407,6 +408,134 @@ void MiniReflectFixedLengthArrayTest() {
       "}",
       s.c_str());
 #endif
+}
+
+namespace {
+
+class TestBfbsGenerator : public BaseBfbsGenerator {
+ public:
+  bool called = false;
+
+  Status GenerateFromSchema(const reflection::Schema*,
+                            const CodeGenOptions&) FLATBUFFERS_OVERRIDE {
+    called = true;
+    return OK;
+  }
+
+  uint64_t SupportedAdvancedFeatures() const FLATBUFFERS_OVERRIDE {
+    return ~static_cast<uint64_t>(0);
+  }
+
+  Status GenerateCode(const Parser&, const std::string&,
+                      const std::string&) FLATBUFFERS_OVERRIDE {
+    return NOT_IMPLEMENTED;
+  }
+
+  Status GenerateMakeRule(const Parser&, const std::string&,
+                          const std::string&,
+                          std::string&) FLATBUFFERS_OVERRIDE {
+    return NOT_IMPLEMENTED;
+  }
+
+  Status GenerateGrpcCode(const Parser&, const std::string&,
+                          const std::string&) FLATBUFFERS_OVERRIDE {
+    return NOT_IMPLEMENTED;
+  }
+
+  Status GenerateRootFile(const Parser&,
+                          const std::string&) FLATBUFFERS_OVERRIDE {
+    return NOT_IMPLEMENTED;
+  }
+
+  bool IsSchemaOnly() const FLATBUFFERS_OVERRIDE { return true; }
+  bool SupportsBfbsGeneration() const FLATBUFFERS_OVERRIDE { return true; }
+  bool SupportsRootFileGeneration() const FLATBUFFERS_OVERRIDE { return false; }
+  IDLOptions::Language Language() const FLATBUFFERS_OVERRIDE {
+    return IDLOptions::kLua;
+  }
+  std::string LanguageName() const FLATBUFFERS_OVERRIDE { return "Test"; }
+
+  using BaseBfbsGenerator::GenerateCode;
+  using BaseBfbsGenerator::IsStruct;
+
+  void SetSchemaForTest(const reflection::Schema* schema) { schema_ = schema; }
+};
+
+void CheckOutOfRangeFieldTypeIndex(const std::string& bfbsfile,
+                                   const char* field_name,
+                                   int32_t bad_index) {
+  std::string mutated = bfbsfile;
+  uint8_t* buf = reinterpret_cast<uint8_t*>(&mutated[0]);
+  const reflection::Schema* schema = reflection::GetSchema(buf);
+  const reflection::Object* monster =
+      schema->objects()->LookupByKey("MyGame.Example.Monster");
+  TEST_NOTNULL(monster);
+  const reflection::Field* field = monster->fields()->LookupByKey(field_name);
+  TEST_NOTNULL(field);
+  const reflection::Type* type = field->type();
+  TEST_NOTNULL(type);
+  uint8_t* index_addr = const_cast<uint8_t*>(
+      reinterpret_cast<const flatbuffers::Table*>(type)->GetAddressOf(
+          reflection::Type::VT_INDEX));
+  TEST_NOTNULL(index_addr);
+  flatbuffers::WriteScalar<int32_t>(index_addr, bad_index);
+
+  // Confirm the mutated buffer still passes structural verification.
+  flatbuffers::Verifier v(buf, mutated.size());
+  TEST_EQ(reflection::VerifySchemaBuffer(v), true);
+
+  TestBfbsGenerator gen;
+  CodeGenOptions opts;
+  TEST_EQ(gen.GenerateCode(buf, static_cast<int64_t>(mutated.size()), opts),
+          CodeGenerator::FAILED_VERIFICATION);
+  TEST_EQ(gen.called, false);
+}
+
+}  // namespace
+
+void BfbsGenTypeIndexBoundsTest(const std::string& tests_data_path) {
+  std::string bfbsfile;
+  TEST_EQ(flatbuffers::LoadFile((tests_data_path + "monster_test.bfbs").c_str(),
+                                true, &bfbsfile),
+          true);
+
+  const uint8_t* buf = reinterpret_cast<const uint8_t*>(bfbsfile.data());
+  flatbuffers::Verifier v(buf, bfbsfile.size());
+  TEST_EQ(reflection::VerifySchemaBuffer(v), true);
+
+  TestBfbsGenerator gen;
+  CodeGenOptions opts;
+  TEST_EQ(gen.GenerateCode(buf, static_cast<int64_t>(bfbsfile.size()), opts),
+          CodeGenerator::OK);
+  TEST_EQ(gen.called, true);
+
+  const reflection::Schema* schema = reflection::GetSchema(buf);
+  const int32_t bad_obj_index =
+      static_cast<int32_t>(schema->objects()->size()) + 100;
+  const int32_t bad_enum_index =
+      static_cast<int32_t>(schema->enums()->size()) + 100;
+
+  CheckOutOfRangeFieldTypeIndex(bfbsfile, "pos", bad_obj_index);
+  CheckOutOfRangeFieldTypeIndex(bfbsfile, "pos", -1);
+  CheckOutOfRangeFieldTypeIndex(bfbsfile, "testarrayoftables", bad_obj_index);
+  CheckOutOfRangeFieldTypeIndex(bfbsfile, "color", bad_enum_index);
+
+  // IsStruct must also handle out-of-range indices without dereferencing null.
+  std::string mutated = bfbsfile;
+  uint8_t* mbuf = reinterpret_cast<uint8_t*>(&mutated[0]);
+  const reflection::Schema* mschema = reflection::GetSchema(mbuf);
+  const reflection::Field* pos =
+      mschema->objects()
+          ->LookupByKey("MyGame.Example.Monster")
+          ->fields()
+          ->LookupByKey("pos");
+  uint8_t* index_addr = const_cast<uint8_t*>(
+      reinterpret_cast<const flatbuffers::Table*>(pos->type())->GetAddressOf(
+          reflection::Type::VT_INDEX));
+  flatbuffers::WriteScalar<int32_t>(index_addr, bad_obj_index);
+  gen.SetSchemaForTest(mschema);
+  TEST_EQ(gen.IsStruct(pos->type()), false);
+  gen.SetSchemaForTest(nullptr);
 }
 
 }  // namespace tests
