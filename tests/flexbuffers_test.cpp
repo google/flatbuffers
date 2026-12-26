@@ -187,6 +187,75 @@ void FlexBuffersReuseBugTest() {
           true);
 }
 
+void FlexBuffersBuilderMoveTest() {
+#ifdef FLATBUFFERS_DEFAULT_DECLARATION
+  // Move-construct a Builder with populated key and string pools, destroy the
+  // source object, then keep inserting pooled keys and strings.
+  {
+    std::unique_ptr<flexbuffers::Builder> src(new flexbuffers::Builder(
+        64, flexbuffers::BUILDER_FLAG_SHARE_KEYS_AND_STRINGS));
+    auto start = src->StartMap();
+    src->String("first_key", "shared_value");
+    src->Int("alpha", 1);
+
+    flexbuffers::Builder moved(std::move(*src));
+    src.reset();
+
+    moved.Map("nested", [&]() {
+      moved.String("first_key", "shared_value");
+      moved.String("second_key", "other_value");
+    });
+    moved.EndMap(start);
+    moved.Finish();
+
+    TEST_EQ(flexbuffers::VerifyBuffer(moved.GetBuffer().data(),
+                                      moved.GetBuffer().size(), nullptr),
+            true);
+    auto root = flexbuffers::GetRoot(moved.GetBuffer()).AsMap();
+    TEST_EQ_STR(root["first_key"].AsString().c_str(), "shared_value");
+    TEST_EQ(root["alpha"].AsInt64(), 1);
+    TEST_EQ_STR(root["nested"].AsMap()["first_key"].AsString().c_str(),
+                "shared_value");
+    TEST_EQ_STR(root["nested"].AsMap()["second_key"].AsString().c_str(),
+                "other_value");
+  }
+
+  // Repeat for move-assignment when the destination already holds pooled data.
+  {
+    flexbuffers::Builder moved(
+        64, flexbuffers::BUILDER_FLAG_SHARE_KEYS_AND_STRINGS);
+    moved.Map([&]() { moved.String("stale_key", "stale_value"); });
+
+    std::unique_ptr<flexbuffers::Builder> src(new flexbuffers::Builder(
+        64, flexbuffers::BUILDER_FLAG_SHARE_KEYS_AND_STRINGS));
+    auto start = src->StartMap();
+    src->String("first_key", "shared_value");
+    src->Int("beta", 2);
+
+    moved = std::move(*src);
+    src.reset();
+
+    moved.Map("nested", [&]() {
+      moved.String("first_key", "shared_value");
+      moved.String("third_key", "third_value");
+    });
+    moved.EndMap(start);
+    moved.Finish();
+
+    TEST_EQ(flexbuffers::VerifyBuffer(moved.GetBuffer().data(),
+                                      moved.GetBuffer().size(), nullptr),
+            true);
+    auto root = flexbuffers::GetRoot(moved.GetBuffer()).AsMap();
+    TEST_EQ_STR(root["first_key"].AsString().c_str(), "shared_value");
+    TEST_EQ(root["beta"].AsInt64(), 2);
+    TEST_EQ_STR(root["nested"].AsMap()["first_key"].AsString().c_str(),
+                "shared_value");
+    TEST_EQ_STR(root["nested"].AsMap()["third_key"].AsString().c_str(),
+                "third_value");
+  }
+#endif
+}
+
 void FlexBuffersFloatingPointTest() {
 #if defined(FLATBUFFERS_HAS_NEW_STRTOD) && (FLATBUFFERS_HAS_NEW_STRTOD > 0)
   flexbuffers::Builder slb(512,
