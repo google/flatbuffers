@@ -56,23 +56,9 @@ public final class KeyValue extends com.google.flatbuffers.Table {
 
   public static KeyValue __lookup_by_key(KeyValue obj, int vectorLocation, String key, ByteBuffer bb) {
     byte[] byteKey = key.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-    int span = bb.getInt(vectorLocation - 4);
-    int start = 0;
-    while (span != 0) {
-      int middle = span / 2;
-      int tableOffset = __indirect(vectorLocation + 4 * (start + middle), bb);
-      int comp = compareStrings(__offset(4, bb.capacity() - tableOffset, bb), byteKey, bb);
-      if (comp > 0) {
-        span = middle;
-      } else if (comp < 0) {
-        middle++;
-        start += middle;
-        span -= middle;
-      } else {
-        return (obj == null ? new KeyValue() : obj).__assign(tableOffset, bb);
-      }
-    }
-    return null;
+    int tableOffset = __lookup_by_string_key(vectorLocation, 4, byteKey, bb);
+    if (tableOffset == 0) return null;
+    return (obj == null ? new KeyValue() : obj).__assign(tableOffset, bb);
   }
 
   public static final class Vector extends BaseVector {

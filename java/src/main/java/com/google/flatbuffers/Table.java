@@ -295,13 +295,54 @@ public class Table {
   protected static int compareStrings(int offset_1, byte[] key, ByteBuffer bb) {
     offset_1 += bb.getInt(offset_1);
     int len_1 = bb.getInt(offset_1);
-    int len_2 = key.length;
-    int startPos_1 = offset_1 + Constants.SIZEOF_INT;
-    int len = Math.min(len_1, len_2);
-    for (int i = 0; i < len; i++) {
-      if (bb.get(i + startPos_1) != key[i]) return bb.get(i + startPos_1) - key[i];
+    int start = offset_1 + SIZEOF_INT;
+    int i = mismatch(start, len_1, key, bb);
+    return i < 0 ? len_1 - key.length : bb.get(start + i) - key[i];
+  }
+
+  private static int mismatch(int start, int length, byte[] key, ByteBuffer bb) {
+    for (int i = 0, n = Math.min(length, key.length); i < n; i++) {
+      if (bb.get(start + i) != key[i]) return i;
     }
-    return len_1 - len_2;
+    return -1;
+  }
+
+  /** Find a table by its UTF-8 string key, returning zero if the key is absent. */
+  protected static int __lookup_by_string_key(
+      int vectorLocation, int keyOffset, byte[] key, ByteBuffer bb) {
+    int size = bb.getInt(vectorLocation - SIZEOF_INT);
+    // Java sorts signed bytes. Other writers, including C++, sort unsigned bytes.
+    // Retry a miss only if the two orders could have taken different branches.
+    for (int pass = 0; pass < 2; pass++) {
+      boolean retry = false;
+      int low = 0;
+      int high = size;
+      while (low < high) {
+        int mid = (low + high) >>> 1;
+        int table = __indirect(vectorLocation + SIZEOF_INT * mid, bb);
+        int field = __offset(keyOffset, bb.capacity() - table, bb);
+        int string = __indirect(field, bb);
+        int length = bb.getInt(string);
+        int start = string + SIZEOF_INT;
+        int i = mismatch(start, length, key, bb);
+        int cmp = length - key.length;
+        if (i >= 0) {
+          int a = bb.get(start + i);
+          int b = key[i];
+          if (pass == 0) {
+            retry |= (a < 0) != (b < 0);
+            cmp = a - b;
+          } else {
+            cmp = (a & 0xff) - (b & 0xff);
+          }
+        }
+        if (cmp == 0) return table;
+        if (cmp < 0) low = mid + 1;
+        else high = mid;
+      }
+      if (!retry) break;
+    }
+    return 0;
   }
 
   /**
