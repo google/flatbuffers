@@ -153,6 +153,12 @@ class FlatBufferBuilderImpl {
     swap(force_defaults_, other.force_defaults_);
     swap(dedup_vtables_, other.dedup_vtables_);
     swap(string_pool, other.string_pool);
+    if (string_pool) {
+      string_pool->Rebind(buf_, length_of_64_bit_region_);
+    }
+    if (other.string_pool) {
+      other.string_pool->Rebind(other.buf_, other.length_of_64_bit_region_);
+    }
   }
 
   ~FlatBufferBuilderImpl() {
@@ -173,7 +179,7 @@ class FlatBufferBuilderImpl {
     finished = false;
     minalign_ = 1;
     length_of_64_bit_region_ = 0;
-    if (string_pool) string_pool->clear();
+    if (string_pool) string_pool->map.clear();
   }
 
   /// @brief The current size of the serialized buffer, counting from the end.
@@ -504,7 +510,8 @@ class FlatBufferBuilderImpl {
   // just been constructed.
   template <typename T>
   void Required(Offset<T> table, voffset_t field) {
-    auto table_ptr = reinterpret_cast<const Table*>(buf_.data_at(table.o));
+    auto table_ptr = reinterpret_cast<const Table*>(
+        buf_.data_at(table.o + length_of_64_bit_region_));
     bool ok = table_ptr->GetOptionalFieldOffset(field) != 0;
     // If this fails, the caller will show what field needs to be set.
     FLATBUFFERS_ASSERT(ok);
@@ -618,22 +625,22 @@ class FlatBufferBuilderImpl {
   Offset<String> CreateSharedString(const char* str, size_t len) {
     FLATBUFFERS_ASSERT(FLATBUFFERS_GENERAL_HEAP_ALLOC_OK);
     if (!string_pool) {
-      string_pool = new StringOffsetMap(StringOffsetCompare(buf_));
+      string_pool = new StringOffsetPool(buf_, length_of_64_bit_region_);
     }
 
     const size_t size_before_string = buf_.size();
     // Must first serialize the string, since the set is all offsets into
     // buffer.
     const Offset<String> off = CreateString<Offset>(str, len);
-    auto it = string_pool->find(off);
+    auto it = string_pool->map.find(off);
     // If it exists we reuse existing serialized data!
-    if (it != string_pool->end()) {
+    if (it != string_pool->map.end()) {
       // We can remove the string we serialized.
       buf_.pop(buf_.size() - size_before_string);
       return *it;
     }
     // Record this string for future use.
-    string_pool->insert(off);
+    string_pool->map.insert(off);
     return off;
   }
 
@@ -1143,14 +1150,21 @@ class FlatBufferBuilderImpl {
   /// @cond FLATBUFFERS_INTERNAL
   template <typename T>
   struct TableKeyComparator {
-    explicit TableKeyComparator(vector_downward<SizeT>& buf) : buf_(buf) {}
-    TableKeyComparator(const TableKeyComparator& other) : buf_(other.buf_) {}
+    explicit TableKeyComparator(vector_downward<SizeT>& buf,
+                                size_t length_of_64_bit_region = 0)
+        : buf_(buf), length_of_64_bit_region_(length_of_64_bit_region) {}
+    TableKeyComparator(const TableKeyComparator& other)
+        : buf_(other.buf_),
+          length_of_64_bit_region_(other.length_of_64_bit_region_) {}
     bool operator()(const Offset<T>& a, const Offset<T>& b) const {
-      auto table_a = reinterpret_cast<T*>(buf_.data_at(a.o));
-      auto table_b = reinterpret_cast<T*>(buf_.data_at(b.o));
+      auto table_a =
+          reinterpret_cast<T*>(buf_.data_at(a.o + length_of_64_bit_region_));
+      auto table_b =
+          reinterpret_cast<T*>(buf_.data_at(b.o + length_of_64_bit_region_));
       return table_a->KeyCompareLessThan(table_b);
     }
     vector_downward<SizeT>& buf_;
+    size_t length_of_64_bit_region_;
 
    private:
     FLATBUFFERS_DELETE_FUNC(
@@ -1169,7 +1183,8 @@ class FlatBufferBuilderImpl {
   template <typename T>
   Offset<Vector<Offset<T>>> CreateVectorOfSortedTables(Offset<T>* v,
                                                        size_t len) {
-    std::stable_sort(v, v + len, TableKeyComparator<T>(buf_));
+    std::stable_sort(
+        v, v + len, TableKeyComparator<T>(buf_, length_of_64_bit_region_));
     return CreateVector(v, len);
   }
 
@@ -1200,7 +1215,7 @@ class FlatBufferBuilderImpl {
     buf_.make_space(len * elemsize);
     const uoffset_t vec_start = GetSizeRelative32BitRegion();
     auto vec_end = EndVector(len);
-    *buf = buf_.data_at(vec_start);
+    *buf = buf_.data_at(vec_start + length_of_64_bit_region_);
     return vec_end;
   }
 
@@ -1366,20 +1381,41 @@ class FlatBufferBuilderImpl {
   bool dedup_vtables_;
 
   struct StringOffsetCompare {
-    explicit StringOffsetCompare(const vector_downward<SizeT>& buf)
-        : buf_(&buf) {}
+    StringOffsetCompare(const vector_downward<SizeT>* const* buf,
+                        const size_t* const* length_of_64_bit_region)
+        : buf_(buf), length_of_64_bit_region_(length_of_64_bit_region) {}
     bool operator()(const Offset<String>& a, const Offset<String>& b) const {
-      auto stra = reinterpret_cast<const String*>(buf_->data_at(a.o));
-      auto strb = reinterpret_cast<const String*>(buf_->data_at(b.o));
+      const size_t offset64 = **length_of_64_bit_region_;
+      auto stra =
+          reinterpret_cast<const String*>((*buf_)->data_at(a.o + offset64));
+      auto strb =
+          reinterpret_cast<const String*>((*buf_)->data_at(b.o + offset64));
       return StringLessThan(stra->data(), stra->size(), strb->data(),
                             strb->size());
     }
-    const vector_downward<SizeT>* buf_;
+    const vector_downward<SizeT>* const* buf_;
+    const size_t* const* length_of_64_bit_region_;
+  };
+
+  struct StringOffsetPool {
+    StringOffsetPool(const vector_downward<SizeT>& buf,
+                     const size_t& length_of_64_bit_region)
+        : buf(&buf),
+          length_of_64_bit_region(&length_of_64_bit_region),
+          map(StringOffsetCompare(&this->buf, &this->length_of_64_bit_region)) {
+    }
+    void Rebind(const vector_downward<SizeT>& new_buf,
+                const size_t& new_length_of_64_bit_region) noexcept {
+      buf = &new_buf;
+      length_of_64_bit_region = &new_length_of_64_bit_region;
+    }
+    const vector_downward<SizeT>* buf;
+    const size_t* length_of_64_bit_region;
+    std::set<Offset<String>, StringOffsetCompare> map;
   };
 
   // For use with CreateSharedString. Instantiated on first use only.
-  typedef std::set<Offset<String>, StringOffsetCompare> StringOffsetMap;
-  StringOffsetMap* string_pool;
+  StringOffsetPool* string_pool;
 
  private:
   void CanAddOffset64() {

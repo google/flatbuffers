@@ -460,5 +460,81 @@ void Offset64ForceAlign() {
   FinishRootTableBuffer(builder, root_table_offset);
 }
 
+namespace {
+struct KeyedEntry64 : private Table {
+  enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE { VT_KEY = 4 };
+  int32_t key() const { return GetField<int32_t>(VT_KEY, 0); }
+  bool KeyCompareLessThan(const KeyedEntry64* const o) const {
+    return key() < o->key();
+  }
+};
+}  // namespace
+
+void Offset64BuilderRegionOffsets() {
+  FlatBufferBuilder64 builder;
+
+  // Populate a nonzero 64-bit tail region with bytes that would act as an
+  // invalid length or vtable displacement if misread as 32-bit offsets.
+  std::vector<uint8_t> far_bytes(512, 0xff);
+  for (size_t i = 3; i < far_bytes.size(); i += 4) far_bytes[i] = 0x7f;
+  const Offset64<Vector64<uint8_t>> far_vec = builder.CreateVector64(far_bytes);
+  TEST_ASSERT(far_vec.o != 0);
+  const size_t len64 = builder.GetSize();
+
+  // 1. Shared strings after a nonzero 64-bit region must resolve relative to
+  // the 32-bit region boundary and deduplicate properly.
+  const auto s1 = builder.CreateSharedString("first");
+  const auto s2 = builder.CreateSharedString("second");
+  const auto s1_dup = builder.CreateSharedString("first");
+  TEST_EQ(s1_dup.o, s1.o);
+  TEST_EQ(s2.o != s1.o, true);
+
+  // 2. CreateUninitializedVector must return a pointer into the 32-bit vector
+  // rather than into the 64-bit region.
+  uint8_t* uninit_ptr = nullptr;
+  const auto uninit_off =
+      builder.CreateUninitializedVector(4, sizeof(uint8_t), 1, &uninit_ptr);
+  TEST_NOTNULL(uninit_ptr);
+  uninit_ptr[0] = 0x11;
+  uninit_ptr[1] = 0x22;
+  uninit_ptr[2] = 0x33;
+  uninit_ptr[3] = 0x44;
+  const auto* uninit_vec = reinterpret_cast<const Vector<uint8_t>*>(
+      builder.GetCurrentBufferPointer() +
+      (builder.GetSize() - len64 - uninit_off));
+  TEST_EQ(uninit_vec->size(), flatbuffers::uoffset_t(4));
+  TEST_EQ(uninit_vec->Get(0), 0x11);
+  TEST_EQ(uninit_vec->Get(3), 0x44);
+
+  // 3. CreateVectorOfSortedTables and Required() must resolve 32-bit table
+  // offsets with length_of_64_bit_region_ added.
+  auto make_keyed = [&builder](int32_t k) -> Offset<KeyedEntry64> {
+    const auto start = builder.StartTable();
+    builder.AddElement<int32_t>(KeyedEntry64::VT_KEY, k, 0);
+    const Offset<KeyedEntry64> off(builder.EndTable(start));
+    builder.Required(off, KeyedEntry64::VT_KEY);
+    return off;
+  };
+  const auto k20 = make_keyed(20);
+  const auto k10 = make_keyed(10);
+  std::vector<Offset<KeyedEntry64>> entries;
+  entries.push_back(k20);
+  entries.push_back(k10);
+  const auto sorted_vec = builder.CreateVectorOfSortedTables(&entries);
+  TEST_EQ(entries[0].o, k10.o);
+  TEST_EQ(entries[1].o, k20.o);
+
+  // Wrap in a RootTable so we can finish and verify buffer integrity.
+  const auto root = CreateRootTable(builder, 0, 0, 0, 0, far_vec, s1);
+  builder.Finish(root);
+  TEST_ASSERT(sorted_vec.o != 0);
+  // Confirm the 64-bit vector was not overwritten by CreateUninitializedVector.
+  const RootTable* parsed = GetRootTable(builder.GetBufferPointer());
+  TEST_EQ(parsed->big_vector()->size(), far_bytes.size());
+  TEST_EQ(parsed->big_vector()->Get(0), 0xff);
+  TEST_EQ(parsed->big_vector()->Get(3), 0x7f);
+  TEST_EQ_STR(parsed->near_string()->c_str(), "first");
+}
+
 }  // namespace tests
 }  // namespace flatbuffers
