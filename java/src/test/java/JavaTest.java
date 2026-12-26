@@ -1173,7 +1173,16 @@ public class JavaTest {
   public void testStringKeyLookupInBothByteOrders() {
     // C++ sorts UTF-8 bytes as unsigned. Java has historically used signed bytes.
     for (String[] names :
-        new String[][] {{"a", "é"}, {"é", "a"}, {"a", "ab", "aé"}, {"a", "aé", "ab"}, {""}, {}}) {
+        new String[][] {
+          {"a", "é"},
+          {"é", "a"},
+          {"a", "ab", "aé"},
+          {"a", "aé", "ab"},
+          // Looking up "aé" must remember the sign mismatch at "ab" after comparing with "Z".
+          {"Z", "ab", "aé"},
+          {""},
+          {}
+        }) {
       FlatBufferBuilder fbb = new FlatBufferBuilder(16);
       int[] offsets = new int[names.length];
       for (int i = 0; i < names.length; i++) {
