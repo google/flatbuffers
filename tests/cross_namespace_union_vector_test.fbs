@@ -1,0 +1,19 @@
+// Test for cross-namespace union and vector-of-union verification and UnPackTo.
+// Verify<Union>(), Verify<Union>Vector(), and GetEnum<<Union>>() must be
+// namespace-qualified when the union is defined in a different namespace.
+
+namespace CrossNsUnionDef;
+
+table ItemA { x: int; }
+table ItemB { y: int; }
+
+union Item { ItemA, ItemB }
+
+namespace CrossNsUnionUse;
+
+table Container {
+  single_item: CrossNsUnionDef.Item;
+  all_items: [CrossNsUnionDef.Item];
+}
+
+root_type Container;
