@@ -365,6 +365,16 @@ class CppGenerator : public BaseGenerator {
     return EscapeKeyword(name);
   }
 
+  std::string UnionTypeFieldName(const FieldDef& field) const {
+    std::string name = field.name;
+    if (opts_.cpp_object_api_field_case_style == IDLOptions::CaseStyle_Upper)
+      name = ConvertCase(name, Case::kUpperCamel);
+    else if (opts_.cpp_object_api_field_case_style ==
+             IDLOptions::CaseStyle_Lower)
+      name = ConvertCase(name, Case::kLowerCamel);
+    return EscapeKeyword(name + UnionTypeFieldSuffix());
+  }
+
   std::string Name(const Definition& def) const {
     return EscapeKeyword(def.name);
   }
@@ -2420,10 +2430,10 @@ class CppGenerator : public BaseGenerator {
     switch (field.value.type.base_type) {
       case BASE_TYPE_UNION: {
         code_.SetValue("ENUM_NAME", field.value.type.enum_def->name);
-        code_.SetValue("SUFFIX", UnionTypeFieldSuffix());
+        code_.SetValue("UNION_TYPE_NAME", UnionTypeFieldName(field));
         code_ +=
             "{{PRE}}Verify{{ENUM_NAME}}(verifier, {{NAME}}(), "
-            "{{NAME}}{{SUFFIX}}())\\";
+            "{{UNION_TYPE_NAME}}())\\";
         break;
       }
       case BASE_TYPE_STRUCT: {
@@ -2481,9 +2491,10 @@ class CppGenerator : public BaseGenerator {
           }
           case BASE_TYPE_UNION: {
             code_.SetValue("ENUM_NAME", field.value.type.enum_def->name);
+            code_.SetValue("UNION_TYPE_NAME", UnionTypeFieldName(field));
             code_ +=
                 "{{PRE}}Verify{{ENUM_NAME}}Vector(verifier, {{NAME}}(), "
-                "{{NAME}}_type())\\";
+                "{{UNION_TYPE_NAME}}())\\";
             break;
           }
           default:
@@ -2708,8 +2719,7 @@ class CppGenerator : public BaseGenerator {
       auto full_struct_name = GetUnionElement(ev, false, opts_);
 
       // @TODO: Mby make this decisions more universal? How?
-      code_.SetValue("U_GET_TYPE",
-                     EscapeKeyword(Name(field) + UnionTypeFieldSuffix()));
+      code_.SetValue("U_GET_TYPE", UnionTypeFieldName(field));
       code_.SetValue("U_ELEMENT_TYPE", WrapInNameSpace(u->defined_namespace,
                                                        GetEnumValUse(*u, ev)));
       code_.SetValue("U_FIELD_TYPE",
@@ -3504,8 +3514,8 @@ class CppGenerator : public BaseGenerator {
                                 const char* vec_type_access) {
     auto type_name = WrapInNameSpace(*afield.value.type.enum_def);
     return type_name + "Union::UnPack(" + "_e" + vec_elem_access + ", " +
-           EscapeKeyword(Name(afield) + UnionTypeFieldSuffix()) + "()" +
-           vec_type_access + ", _resolver)";
+           UnionTypeFieldName(afield) + "()" + vec_type_access +
+           ", _resolver)";
   }
 
   std::string GenUnpackVal(const Type& type, const std::string& val,
@@ -3573,7 +3583,7 @@ class CppGenerator : public BaseGenerator {
       case BASE_TYPE_VECTOR: {
         auto name = Name(field);
         if (field.value.type.element == BASE_TYPE_UTYPE) {
-          name = StripUnionType(Name(field));
+          name = EscapeKeyword(StripUnionType(Name(field)));
         }
         const std::string vector_field = "_o->" + name;
         code += "{ " + vector_field + ".resize(_e->size()); ";
@@ -3724,7 +3734,7 @@ class CppGenerator : public BaseGenerator {
   std::string GenCreateParam(const FieldDef& field) {
     std::string value = "_o->";
     if (field.value.type.base_type == BASE_TYPE_UTYPE) {
-      value += StripUnionType(Name(field));
+      value += EscapeKeyword(StripUnionType(Name(field)));
       value += ".type";
     } else {
       value += Name(field);
@@ -3859,7 +3869,7 @@ class CppGenerator : public BaseGenerator {
             break;
           }
           case BASE_TYPE_UTYPE: {
-            value = StripUnionType(value);
+            value = "_o->" + EscapeKeyword(StripUnionType(Name(field)));
             auto underlying_type = GenTypeBasic(vector_type, false);
             const std::string& type = opts_.scoped_enums
                                           ? Name(*field.value.type.enum_def)
