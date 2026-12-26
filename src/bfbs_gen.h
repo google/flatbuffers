@@ -125,8 +125,14 @@ class BaseBfbsGenerator : public CodeGenerator {
     // things in the root schema (e.g., indexing the objects).
     schema_ = reflection::GetSchema(buffer);
 
+    if (!ValidateSchemaTypes(schema_)) {
+      schema_ = nullptr;
+      return FAILED_VERIFICATION;
+    }
+
     const uint64_t advance_features = schema_->advanced_features();
     if (advance_features > SupportedAdvancedFeatures()) {
+      schema_ = nullptr;
       return FAILED_VERIFICATION;
     }
 
@@ -136,6 +142,38 @@ class BaseBfbsGenerator : public CodeGenerator {
   }
 
  protected:
+  bool ValidateSchemaTypes(const reflection::Schema* schema) const {
+    if (!schema || !schema->objects() || !schema->enums()) {
+      return false;
+    }
+    for (const reflection::Object* object : *schema->objects()) {
+      if (!object || !object->fields()) {
+        return false;
+      }
+      for (const reflection::Field* field : *object->fields()) {
+        const reflection::Type* type = field ? field->type() : nullptr;
+        if (!type) {
+          return false;
+        }
+        const bool is_obj =
+            IsStructOrTable(type->base_type()) ||
+            ((IsVector(type->base_type()) ||
+              type->base_type() == reflection::Array) &&
+             IsStructOrTable(type->element()));
+        if (is_obj) {
+          if (!GetObjectByIndex(type->index())) {
+            return false;
+          }
+        } else if (type->index() >= 0) {
+          if (!GetEnumByIndex(type->index())) {
+            return false;
+          }
+        }
+      }
+    }
+    return true;
+  }
+
   // GetObject returns the underlying object struct of the given type
   // if element_type is true and GetObject is a list of objects then
   // GetObject will correctly return the object struct of the vector's elements
@@ -200,8 +238,8 @@ class BaseBfbsGenerator : public CodeGenerator {
   bool IsStruct(const reflection::Type* type, bool use_element = false) const {
     const reflection::BaseType base_type =
         use_element ? type->element() : type->base_type();
-    return IsStructOrTable(base_type) &&
-           GetObjectByIndex(type->index())->is_struct();
+    const reflection::Object* obj = GetObjectByIndex(type->index());
+    return IsStructOrTable(base_type) && obj != nullptr && obj->is_struct();
   }
 
   const reflection::Schema* schema_;
