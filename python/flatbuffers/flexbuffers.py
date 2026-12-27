@@ -29,6 +29,14 @@ import struct
 
 __all__ = ('Type', 'Builder', 'GetRoot', 'Dumps', 'Loads')
 
+# Decoding a buffer recurses once per nesting level (roughly two Python
+# frames per level through Ref/Vector/Map). Cap the nesting depth so a
+# small, deeply nested untrusted buffer fails with a clear ValueError
+# instead of RecursionError, mirroring the depth limits the C++/Rust
+# verifiers apply (with a higher limit, since valid FlexBuffers produced
+# by other runtimes may nest deeper than the verifier default of 64).
+_MAX_VALUE_DEPTH = 400
+
 
 class BitWidth(enum.IntEnum):
   """Supported bit widths of value types.
@@ -442,7 +450,10 @@ class Vector(Sized):
   @property
   def Value(self):
     """Returns the underlying encoded data as a list object."""
-    return [e.Value for e in self]
+    return self._Value(0)
+
+  def _Value(self, depth):
+    return [e._Value(depth + 1) for e in self]
 
   def __repr__(self):
     return 'Vector(%s, byte_width=%d, size=%d)' % (
@@ -553,7 +564,13 @@ class Map(Vector):
 
   @property
   def Value(self):
-    return {k.Value: v.Value for k, v in zip(self.Keys, self.Values)}
+    return self._Value(0)
+
+  def _Value(self, depth):
+    return {
+        k.Value: v._Value(depth + 1)
+        for k, v in zip(self.Keys, self.Values)
+    }
 
   def __repr__(self):
     return 'Map(%s, size=%d)' % (self._buf, len(self))
@@ -863,6 +880,14 @@ class Ref:
     Returns:
       Value of corresponding type.
     """
+    return self._Value(0)
+
+  def _Value(self, depth):
+    if depth >= _MAX_VALUE_DEPTH and (self.IsMap or self.IsVector):
+      raise ValueError(
+          'flexbuffers value nested too deeply (max depth %d)'
+          % _MAX_VALUE_DEPTH
+      )
     if self.IsNull:
       return None
     elif self.IsBool:
@@ -878,9 +903,9 @@ class Ref:
     elif self.IsBlob:
       return self.AsBlob
     elif self.IsMap:
-      return self.AsMap.Value
+      return self.AsMap._Value(depth)
     elif self.IsVector:
-      return self.AsVector.Value
+      return self.AsVector._Value(depth)
     elif self.IsTypedVector:
       return self.AsTypedVector.Value
     elif self.IsFixedTypedVector:
@@ -1588,5 +1613,10 @@ def Dumps(obj):
 
 
 def Loads(buf):
-  """Returns python object decoded from the buffer."""
+  """Returns python object decoded from the buffer.
+
+  Raises:
+    ValueError: if the buffer nests vectors/maps deeper than the
+      supported decoding depth limit.
+  """
   return GetRoot(buf).Value
