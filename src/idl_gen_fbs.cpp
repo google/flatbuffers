@@ -67,7 +67,7 @@ static bool HasNonPositiveFieldId(const std::vector<FieldDef*>& fields) {
     if (id_attribute != nullptr && !id_attribute->constant.empty()) {
       voffset_t proto_id = 0;
       bool done = StringToNumber(id_attribute->constant.c_str(), &proto_id);
-      if (!done) {
+      if (!done || proto_id == 0) {
         return true;
       }
     }
