@@ -2586,7 +2586,7 @@ class CppGenerator : public BaseGenerator {
   }
 
   // Generate CompareWithValue method for a key field.
-  void GenKeyFieldMethods(const FieldDef& field) {
+  void GenKeyFieldMethods(const FieldDef& field, bool is_table = false) {
     FLATBUFFERS_ASSERT(field.key);
     const bool is_string = IsString(field.value.type);
     const bool is_array = IsArray(field.value.type);
@@ -2598,7 +2598,9 @@ class CppGenerator : public BaseGenerator {
       // use operator< of ::flatbuffers::String
       code_ += "    return *{{FIELD_NAME}}() < *o->{{FIELD_NAME}}();";
     } else if (is_array || is_struct) {
-      code_ += "    return KeyCompareWithValue(o->{{FIELD_NAME}}()) < 0;";
+      code_ += is_struct && is_table
+                   ? "    return KeyCompareWithValue(*o->{{FIELD_NAME}}()) < 0;"
+                   : "    return KeyCompareWithValue(o->{{FIELD_NAME}}()) < 0;";
     } else {
       code_ += "    return {{FIELD_NAME}}() < o->{{FIELD_NAME}}();";
     }
@@ -2662,7 +2664,9 @@ class CppGenerator : public BaseGenerator {
       code_ +=
           "  int KeyCompareWithValue(const {{INPUT_TYPE}} &_{{FIELD_NAME}}) "
           "const {";
-      code_ += "    const auto &lhs_{{FIELD_NAME}} = {{FIELD_NAME}}();";
+      code_ += is_table
+                   ? "    const auto &lhs_{{FIELD_NAME}} = *{{FIELD_NAME}}();"
+                   : "    const auto &lhs_{{FIELD_NAME}} = {{FIELD_NAME}}();";
       code_ += "    const auto &rhs_{{FIELD_NAME}} = _{{FIELD_NAME}};";
       GenComparatorForStruct(*struct_def, 4,
                              "lhs_" + code_.GetValue("FIELD_NAME"),
@@ -3138,7 +3142,7 @@ class CppGenerator : public BaseGenerator {
 
       // Generate a comparison function for this field if it is a key.
       if (field->key) {
-        GenKeyFieldMethods(*field);
+        GenKeyFieldMethods(*field, true);
       }
     }
 

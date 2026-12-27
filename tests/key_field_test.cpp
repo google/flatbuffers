@@ -216,5 +216,33 @@ void FixedSizedStructArrayKeyInStructTest() {
       3);
 }
 
+void StructKeyInTableTest() {
+  flatbuffers::FlatBufferBuilder fbb;
+  float test_float_array1[3] = {1.5, 2.5, 0};
+  float test_float_array2[3] = {7.5, 2.5, 0};
+  float test_float_array3[3] = {1.5, 2.5, -1};
+
+  Color color1(flatbuffers::make_span(test_float_array1), 3);
+  Color color2(flatbuffers::make_span(test_float_array2), 3);
+  Color color3(flatbuffers::make_span(test_float_array3), 1);
+
+  std::vector<flatbuffers::Offset<StructKeyTable>> tables;
+  tables.push_back(CreateStructKeyTable(fbb, &color1, 2));
+  tables.push_back(CreateStructKeyTable(fbb, &color2, 3));
+  tables.push_back(CreateStructKeyTable(fbb, &color3, 1));
+
+  auto sorted_vec = fbb.CreateVectorOfSortedTables(&tables);
+  auto vec_ptr = flatbuffers::GetTemporaryPointer(fbb, sorted_vec);
+
+  TEST_EQ(vec_ptr->Get(0)->tag(), 1);
+  TEST_EQ(vec_ptr->Get(1)->tag(), 2);
+  TEST_EQ(vec_ptr->Get(2)->tag(), 3);
+  TEST_NOTNULL(vec_ptr->LookupByKey(color1));
+  TEST_EQ(vec_ptr->LookupByKey(color1)->tag(), 2);
+  Color missing_color(flatbuffers::make_span(test_float_array1), 0);
+  TEST_EQ(vec_ptr->LookupByKey(missing_color),
+          static_cast<const StructKeyTable*>(nullptr));
+}
+
 }  // namespace tests
 }  // namespace flatbuffers
