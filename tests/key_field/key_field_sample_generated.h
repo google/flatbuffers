@@ -30,6 +30,10 @@ struct Rice;
 
 struct Grain;
 
+struct StructKeyTable;
+struct StructKeyTableBuilder;
+struct StructKeyTableT;
+
 struct FooTable;
 struct FooTableBuilder;
 struct FooTableT;
@@ -48,6 +52,8 @@ bool operator==(const Rice &lhs, const Rice &rhs);
 bool operator!=(const Rice &lhs, const Rice &rhs);
 bool operator==(const Grain &lhs, const Grain &rhs);
 bool operator!=(const Grain &lhs, const Grain &rhs);
+bool operator==(const StructKeyTableT &lhs, const StructKeyTableT &rhs);
+bool operator!=(const StructKeyTableT &lhs, const StructKeyTableT &rhs);
 bool operator==(const FooTableT &lhs, const FooTableT &rhs);
 bool operator!=(const FooTableT &lhs, const FooTableT &rhs);
 
@@ -64,6 +70,8 @@ inline const ::flatbuffers::TypeTable *FruitTypeTable();
 inline const ::flatbuffers::TypeTable *RiceTypeTable();
 
 inline const ::flatbuffers::TypeTable *GrainTypeTable();
+
+inline const ::flatbuffers::TypeTable *StructKeyTableTypeTable();
 
 inline const ::flatbuffers::TypeTable *FooTableTypeTable();
 
@@ -546,6 +554,100 @@ inline bool operator!=(const Grain &lhs, const Grain &rhs) {
 }
 
 
+struct StructKeyTableT : public ::flatbuffers::NativeTable {
+  typedef StructKeyTable TableType;
+  std::unique_ptr<keyfield::sample::Color> color{};
+  uint8_t tag = 0;
+  StructKeyTableT() = default;
+  StructKeyTableT(const StructKeyTableT &o);
+  StructKeyTableT(StructKeyTableT&&) FLATBUFFERS_NOEXCEPT = default;
+  StructKeyTableT &operator=(StructKeyTableT o) FLATBUFFERS_NOEXCEPT;
+};
+
+struct StructKeyTable FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
+  typedef StructKeyTableT NativeTableType;
+  typedef StructKeyTableBuilder Builder;
+  static const ::flatbuffers::TypeTable *MiniReflectTypeTable() {
+    return StructKeyTableTypeTable();
+  }
+  enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
+    VT_COLOR = 4,
+    VT_TAG = 6
+  };
+  const keyfield::sample::Color *color() const {
+    return GetStruct<const keyfield::sample::Color *>(VT_COLOR);
+  }
+  keyfield::sample::Color *mutable_color() {
+    return GetStruct<keyfield::sample::Color *>(VT_COLOR);
+  }
+  bool KeyCompareLessThan(const StructKeyTable * const o) const {
+    return o->color() && KeyCompareWithValue(*o->color()) < 0;
+  }
+  int KeyCompareWithValue(const keyfield::sample::Color &_color) const {
+    if (!color()) return -1;
+    const auto &lhs_color = *color();
+    const auto &rhs_color = _color;
+    const auto rhs_color_rgb = rhs_color.rgb();
+    const auto rgb_compare_result = lhs_color.KeyCompareWithValue(rhs_color_rgb);
+    if (rgb_compare_result != 0)
+      return rgb_compare_result;
+    const auto lhs_color_tag = lhs_color.tag();
+    const auto rhs_color_tag = rhs_color.tag();
+    if (lhs_color_tag != rhs_color_tag)
+      return static_cast<int>(lhs_color_tag > rhs_color_tag) - static_cast<int>(lhs_color_tag < rhs_color_tag);
+    return 0;
+  }
+  uint8_t tag() const {
+    return GetField<uint8_t>(VT_TAG, 0);
+  }
+  bool mutate_tag(uint8_t _tag = 0) {
+    return SetField<uint8_t>(VT_TAG, _tag, 0);
+  }
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
+    return VerifyTableStart(verifier) &&
+           VerifyField<keyfield::sample::Color>(verifier, VT_COLOR, 4) &&
+           VerifyField<uint8_t>(verifier, VT_TAG, 1) &&
+           verifier.EndTable();
+  }
+  StructKeyTableT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  void UnPackTo(StructKeyTableT *_o, const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  static ::flatbuffers::Offset<StructKeyTable> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const StructKeyTableT* _o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+};
+
+struct StructKeyTableBuilder {
+  typedef StructKeyTable Table;
+  ::flatbuffers::FlatBufferBuilder &fbb_;
+  ::flatbuffers::uoffset_t start_;
+  void add_color(const keyfield::sample::Color *color) {
+    fbb_.AddStruct(StructKeyTable::VT_COLOR, color);
+  }
+  void add_tag(uint8_t tag) {
+    fbb_.AddElement<uint8_t>(StructKeyTable::VT_TAG, tag, 0);
+  }
+  explicit StructKeyTableBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
+        : fbb_(_fbb) {
+    start_ = fbb_.StartTable();
+  }
+  ::flatbuffers::Offset<StructKeyTable> Finish() {
+    const auto end = fbb_.EndTable(start_);
+    auto o = ::flatbuffers::Offset<StructKeyTable>(end);
+    return o;
+  }
+};
+
+inline ::flatbuffers::Offset<StructKeyTable> CreateStructKeyTable(
+    ::flatbuffers::FlatBufferBuilder &_fbb,
+    const keyfield::sample::Color *color = nullptr,
+    uint8_t tag = 0) {
+  StructKeyTableBuilder builder_(_fbb);
+  builder_.add_color(color);
+  builder_.add_tag(tag);
+  return builder_.Finish();
+}
+
+::flatbuffers::Offset<StructKeyTable> CreateStructKeyTable(::flatbuffers::FlatBufferBuilder &_fbb, const StructKeyTableT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+
 struct FooTableT : public ::flatbuffers::NativeTable {
   typedef FooTable TableType;
   int32_t a = 0;
@@ -751,6 +853,58 @@ inline ::flatbuffers::Offset<FooTable> CreateFooTableDirect(
 ::flatbuffers::Offset<FooTable> CreateFooTable(::flatbuffers::FlatBufferBuilder &_fbb, const FooTableT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
 
 
+inline bool operator==(const StructKeyTableT &lhs, const StructKeyTableT &rhs) {
+  return
+      ((lhs.color == rhs.color) || (lhs.color && rhs.color && *lhs.color == *rhs.color)) &&
+      (lhs.tag == rhs.tag);
+}
+
+inline bool operator!=(const StructKeyTableT &lhs, const StructKeyTableT &rhs) {
+    return !(lhs == rhs);
+}
+
+
+inline StructKeyTableT::StructKeyTableT(const StructKeyTableT &o)
+      : color((o.color) ? new keyfield::sample::Color(*o.color) : nullptr),
+        tag(o.tag) {
+}
+
+inline StructKeyTableT &StructKeyTableT::operator=(StructKeyTableT o) FLATBUFFERS_NOEXCEPT {
+  std::swap(color, o.color);
+  std::swap(tag, o.tag);
+  return *this;
+}
+
+inline StructKeyTableT *StructKeyTable::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
+  auto _o = std::unique_ptr<StructKeyTableT>(new StructKeyTableT());
+  UnPackTo(_o.get(), _resolver);
+  return _o.release();
+}
+
+inline void StructKeyTable::UnPackTo(StructKeyTableT *_o, const ::flatbuffers::resolver_function_t *_resolver) const {
+  (void)_o;
+  (void)_resolver;
+  { auto _e = color(); if (_e) _o->color = std::unique_ptr<keyfield::sample::Color>(new keyfield::sample::Color(*_e)); }
+  { auto _e = tag(); _o->tag = _e; }
+}
+
+inline ::flatbuffers::Offset<StructKeyTable> CreateStructKeyTable(::flatbuffers::FlatBufferBuilder &_fbb, const StructKeyTableT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  return StructKeyTable::Pack(_fbb, _o, _rehasher);
+}
+
+inline ::flatbuffers::Offset<StructKeyTable> StructKeyTable::Pack(::flatbuffers::FlatBufferBuilder &_fbb, const StructKeyTableT* _o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  (void)_rehasher;
+  (void)_o;
+  struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const StructKeyTableT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
+  auto _color = _o->color ? _o->color.get() : nullptr;
+  auto _tag = _o->tag;
+  return keyfield::sample::CreateStructKeyTable(
+      _fbb,
+      _color,
+      _tag);
+}
+
+
 inline bool operator==(const FooTableT &lhs, const FooTableT &rhs) {
   return
       (lhs.a == rhs.a) &&
@@ -937,6 +1091,24 @@ inline const ::flatbuffers::TypeTable *GrainTypeTable() {
   };
   static const ::flatbuffers::TypeTable tt = {
     ::flatbuffers::ST_STRUCT, 2, type_codes, type_refs, array_sizes, values, names
+  };
+  return &tt;
+}
+
+inline const ::flatbuffers::TypeTable *StructKeyTableTypeTable() {
+  static const ::flatbuffers::TypeCode type_codes[] = {
+    { ::flatbuffers::ET_SEQUENCE, 0, 0 },
+    { ::flatbuffers::ET_UCHAR, 0, -1 }
+  };
+  static const ::flatbuffers::TypeFunction type_refs[] = {
+    keyfield::sample::ColorTypeTable
+  };
+  static const char * const names[] = {
+    "color",
+    "tag"
+  };
+  static const ::flatbuffers::TypeTable tt = {
+    ::flatbuffers::ST_TABLE, 2, type_codes, type_refs, nullptr, nullptr, names
   };
   return &tt;
 }

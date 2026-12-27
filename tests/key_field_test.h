@@ -8,6 +8,7 @@ void FixedSizedScalarKeyInStructTest();
 void StructKeyInStructTest();
 void NestedStructKeyInStructTest();
 void FixedSizedStructArrayKeyInStructTest();
+void StructKeyInTableTest();
 
 }  // namespace tests
 }  // namespace flatbuffers

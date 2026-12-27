@@ -1894,6 +1894,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   StructKeyInStructTest();
   NestedStructKeyInStructTest();
   FixedSizedStructArrayKeyInStructTest();
+  StructKeyInTableTest();
   EmbeddedSchemaAccess();
   Offset64Tests();
   UnionUnderlyingTypeTest();

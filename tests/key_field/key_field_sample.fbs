@@ -35,6 +35,11 @@ struct Grain {
   tag: uint8;
 }
 
+table StructKeyTable {
+  color: Color (key);
+  tag: uint8;
+}
+
 table FooTable {
   a: int;
   b: int;
