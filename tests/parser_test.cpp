@@ -935,5 +935,37 @@ void FieldIdentifierTest() {
 #endif
 }
 
+void SymbolTableTest() {
+  struct Entry {
+    int id;
+    explicit Entry(int i) : id(i) {}
+  };
+  flatbuffers::SymbolTable<Entry> table;
+  Entry* first = new Entry(1);
+  TEST_EQ(false, table.Add("a", first));
+  TEST_EQ(first, table.Lookup("a"));
+  TEST_EQ(static_cast<size_t>(1), table.vec.size());
+
+  // Duplicate name returns true, keeps first entry in dict, and retains
+  // ownership of both pointers in vec.
+  Entry* dup = new Entry(2);
+  TEST_EQ(true, table.Add("a", dup));
+  TEST_EQ(first, table.Lookup("a"));
+  TEST_EQ(static_cast<size_t>(2), table.vec.size());
+
+  // Growth beyond initial capacity preserves lookup and order.
+  for (int i = 0; i < 16; ++i) {
+    const std::string name = "k" + flatbuffers::NumToString(i);
+    Entry* entry = new Entry(100 + i);
+    TEST_EQ(false, table.Add(name, entry));
+    TEST_EQ(entry, table.Lookup(name));
+  }
+  TEST_EQ(static_cast<size_t>(18), table.vec.size());
+
+  table.Move("a", "b");
+  TEST_EQ(static_cast<Entry*>(nullptr), table.Lookup("a"));
+  TEST_EQ(first, table.Lookup("b"));
+}
+
 }  // namespace tests
 }  // namespace flatbuffers

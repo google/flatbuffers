@@ -245,11 +245,16 @@ class SymbolTable {
   }
 
   bool Add(const std::string& name, T* e) {
-    vec.emplace_back(e);
-    auto it = dict.find(name);
-    if (it != dict.end()) return true;
-    dict[name] = e;
-    return false;
+    if (vec.size() == vec.capacity()) {
+      const size_t new_cap =
+          vec.empty() ? 1
+                      : (vec.size() <= vec.max_size() / 2 ? vec.size() * 2
+                                                          : vec.size() + 1);
+      vec.reserve(new_cap);
+    }
+    auto res = dict.emplace(name, e);
+    vec.push_back(e);
+    return !res.second;
   }
 
   void Move(const std::string& oldname, const std::string& newname) {
