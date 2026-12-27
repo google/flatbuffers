@@ -581,9 +581,10 @@ struct StructKeyTable FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
     return GetStruct<keyfield::sample::Color *>(VT_COLOR);
   }
   bool KeyCompareLessThan(const StructKeyTable * const o) const {
-    return KeyCompareWithValue(*o->color()) < 0;
+    return o->color() && KeyCompareWithValue(*o->color()) < 0;
   }
   int KeyCompareWithValue(const keyfield::sample::Color &_color) const {
+    if (!color()) return -1;
     const auto &lhs_color = *color();
     const auto &rhs_color = _color;
     const auto rhs_color_rgb = rhs_color.rgb();

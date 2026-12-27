@@ -242,6 +242,29 @@ void StructKeyInTableTest() {
   Color missing_color(flatbuffers::make_span(test_float_array1), 0);
   TEST_EQ(vec_ptr->LookupByKey(missing_color),
           static_cast<const StructKeyTable*>(nullptr));
+
+  // Verify absent struct key fields do not crash and preserve strict weak
+  // ordering (null < valid, !(null < null), !(valid < null)).
+  flatbuffers::FlatBufferBuilder null_fbb;
+  std::vector<flatbuffers::Offset<StructKeyTable>> null_tables;
+  null_tables.push_back(CreateStructKeyTable(null_fbb, &color1, 2));
+  null_tables.push_back(CreateStructKeyTable(null_fbb, nullptr, 10));
+  null_tables.push_back(CreateStructKeyTable(null_fbb, nullptr, 11));
+  auto null_sorted_vec = null_fbb.CreateVectorOfSortedTables(&null_tables);
+  auto null_vec_ptr = flatbuffers::GetTemporaryPointer(null_fbb, null_sorted_vec);
+
+  const StructKeyTable* first_null = null_vec_ptr->Get(0);
+  const StructKeyTable* second_null = null_vec_ptr->Get(1);
+  const StructKeyTable* valid_entry = null_vec_ptr->Get(2);
+  TEST_EQ(first_null->color(), static_cast<const Color*>(nullptr));
+  TEST_EQ(second_null->color(), static_cast<const Color*>(nullptr));
+  TEST_EQ(valid_entry->tag(), 2);
+  TEST_EQ(first_null->KeyCompareLessThan(valid_entry), true);
+  TEST_EQ(first_null->KeyCompareLessThan(second_null), false);
+  TEST_EQ(valid_entry->KeyCompareLessThan(first_null), false);
+  TEST_EQ(first_null->KeyCompareWithValue(color1), -1);
+  TEST_NOTNULL(null_vec_ptr->LookupByKey(color1));
+  TEST_EQ(null_vec_ptr->LookupByKey(color1)->tag(), 2);
 }
 
 }  // namespace tests

@@ -2599,7 +2599,8 @@ class CppGenerator : public BaseGenerator {
       code_ += "    return *{{FIELD_NAME}}() < *o->{{FIELD_NAME}}();";
     } else if (is_array || is_struct) {
       code_ += is_struct && is_table
-                   ? "    return KeyCompareWithValue(*o->{{FIELD_NAME}}()) < 0;"
+                   ? "    return o->{{FIELD_NAME}}() && "
+                     "KeyCompareWithValue(*o->{{FIELD_NAME}}()) < 0;"
                    : "    return KeyCompareWithValue(o->{{FIELD_NAME}}()) < 0;";
     } else {
       code_ += "    return {{FIELD_NAME}}() < o->{{FIELD_NAME}}();";
@@ -2664,9 +2665,12 @@ class CppGenerator : public BaseGenerator {
       code_ +=
           "  int KeyCompareWithValue(const {{INPUT_TYPE}} &_{{FIELD_NAME}}) "
           "const {";
-      code_ += is_table
-                   ? "    const auto &lhs_{{FIELD_NAME}} = *{{FIELD_NAME}}();"
-                   : "    const auto &lhs_{{FIELD_NAME}} = {{FIELD_NAME}}();";
+      if (is_table) {
+        code_ += "    if (!{{FIELD_NAME}}()) return -1;";
+        code_ += "    const auto &lhs_{{FIELD_NAME}} = *{{FIELD_NAME}}();";
+      } else {
+        code_ += "    const auto &lhs_{{FIELD_NAME}} = {{FIELD_NAME}}();";
+      }
       code_ += "    const auto &rhs_{{FIELD_NAME}} = _{{FIELD_NAME}};";
       GenComparatorForStruct(*struct_def, 4,
                              "lhs_" + code_.GetValue("FIELD_NAME"),
