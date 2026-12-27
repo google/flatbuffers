@@ -1160,6 +1160,33 @@ class DecoderTest(unittest.TestCase):
 
     self.assertEqual(flexbuffers.Loads(data), value)
 
+  def test_deeply_nested_vector_depth_limit(self):
+    def nested_vector_buffer(depth):
+      # Build iteratively: the Builder context managers do not recurse,
+      # so arbitrarily deep buffers can be constructed.
+      builder = flexbuffers.Builder()
+      contexts = []
+      for _ in range(depth):
+        context = builder.Vector()
+        context.__enter__()
+        contexts.append(context)
+      builder.Int(1)
+      for context in reversed(contexts):
+        context.__exit__(None, None, None)
+      return bytes(builder.Finish())
+
+    # Moderately nested buffers still decode normally.
+    for depth in (100, 300):
+      value = flexbuffers.Loads(nested_vector_buffer(depth))
+      for _ in range(depth):
+        value = value[0]
+      self.assertEqual(value, 1)
+
+    # A small but deeply nested buffer is rejected with a clear
+    # ValueError instead of RecursionError.
+    with self.assertRaisesRegex(ValueError, 'nested too deeply'):
+      flexbuffers.Loads(nested_vector_buffer(1000))
+
 
 class EncoderTest(unittest.TestCase):
   """Tests to check FlexBuffer encoding functions."""
