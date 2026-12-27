@@ -883,7 +883,7 @@ class Ref:
     return self._Value(0)
 
   def _Value(self, depth):
-    if depth >= _MAX_VALUE_DEPTH and (self.IsMap or self.IsVector):
+    if depth >= _MAX_VALUE_DEPTH and self.IsVector:
       raise ValueError(
           'flexbuffers value nested too deeply (max depth %d)'
           % _MAX_VALUE_DEPTH
