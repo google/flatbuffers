@@ -245,6 +245,19 @@ void ParseCorruptedProto(const std::string& proto_path) {
             CodeGenerator::Status::OK);
   }
 
+  // Parse proto with zero id.
+  {
+    flatbuffers::Parser parser(opts);
+    const char* zero_id_proto =
+        "package proto.test;\n"
+        "message ProtoMessage {\n"
+        "  optional uint64 ZeroId = 0;\n"
+        "}\n";
+    TEST_EQ(parser.Parse(zero_id_proto, include_directories), true);
+    TEST_NE(fbs_generator->GenerateCode(parser, "temp.fbs", "test"),
+            CodeGenerator::Status::OK);
+  }
+
   // Parse proto with twice id.
   {
     flatbuffers::Parser parser(opts);
