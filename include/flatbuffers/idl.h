@@ -245,10 +245,20 @@ class SymbolTable {
   }
 
   bool Add(const std::string& name, T* e) {
-    vec.emplace_back(e);
+    if (vec.size() == vec.capacity()) {
+      const size_t new_cap =
+          vec.empty() ? 1
+                      : (vec.size() <= vec.max_size() / 2 ? vec.size() * 2
+                                                          : vec.size() + 1);
+      vec.reserve(new_cap);
+    }
     auto it = dict.find(name);
-    if (it != dict.end()) return true;
-    dict[name] = e;
+    if (it != dict.end()) {
+      vec.push_back(e);
+      return true;
+    }
+    dict.emplace(name, e);
+    vec.push_back(e);
     return false;
   }
 
