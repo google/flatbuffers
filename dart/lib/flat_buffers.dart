@@ -29,7 +29,7 @@ class BufferContext {
   /// Create from a FlatBuffer represented by a list of bytes (uint8).
   factory BufferContext.fromBytes(List<int> byteList) => BufferContext(
     byteList is Uint8List
-        ? byteList.buffer.asByteData(byteList.offsetInBytes)
+        ? ByteData.sublistView(byteList)
         : ByteData.view(Uint8List.fromList(byteList).buffer),
   );
 
@@ -41,7 +41,7 @@ class BufferContext {
 
   @pragma('vm:prefer-inline')
   Uint8List _asUint8List(int offset, int length) =>
-      _buffer.buffer.asUint8List(_buffer.offsetInBytes + offset, length);
+      Uint8List.sublistView(_buffer, offset, offset + length);
 
   @pragma('vm:prefer-inline')
   double _getFloat64(int offset) => _buffer.getFloat64(offset, Endian.little);
