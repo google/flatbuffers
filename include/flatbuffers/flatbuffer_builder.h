@@ -108,7 +108,8 @@ class FlatBufferBuilderImpl {
         minalign_(1),
         force_defaults_(false),
         dedup_vtables_(true),
-        string_pool(nullptr) {
+        string_pool(nullptr),
+        string_pool_needs_rebind_(false) {
     EndianCheck();
   }
 
@@ -125,7 +126,8 @@ class FlatBufferBuilderImpl {
         minalign_(1),
         force_defaults_(false),
         dedup_vtables_(true),
-        string_pool(nullptr) {
+        string_pool(nullptr),
+        string_pool_needs_rebind_(false) {
     EndianCheck();
     // Default construct and swap idiom.
     // Lack of delegating constructors in vs2010 makes it more verbose than
@@ -153,6 +155,17 @@ class FlatBufferBuilderImpl {
     swap(force_defaults_, other.force_defaults_);
     swap(dedup_vtables_, other.dedup_vtables_);
     swap(string_pool, other.string_pool);
+    swap(string_pool_needs_rebind_, other.string_pool_needs_rebind_);
+    if (this != &other) {
+      // Each string_pool's comparator still references the other builder's
+      // buf_ member (the buffer contents and pool moved together, so the
+      // stored offsets remain valid for the new owner). Mark both pools for
+      // rebinding on next use in CreateSharedString(); deferring the rebuild
+      // keeps Swap() (and thus the noexcept move operations built on it)
+      // allocation-free.
+      if (string_pool) string_pool_needs_rebind_ = true;
+      if (other.string_pool) other.string_pool_needs_rebind_ = true;
+    }
   }
 
   ~FlatBufferBuilderImpl() {
@@ -619,6 +632,19 @@ class FlatBufferBuilderImpl {
     FLATBUFFERS_ASSERT(FLATBUFFERS_GENERAL_HEAP_ALLOC_OK);
     if (!string_pool) {
       string_pool = new StringOffsetMap(StringOffsetCompare(buf_));
+    } else if (string_pool_needs_rebind_) {
+      // This pool arrived via Swap()/move, so its comparator references
+      // another (possibly destroyed) builder's buf_. Rebuild it bound to
+      // this builder's buf_ before any comparison dereferences it.
+      // Iterating the old pool does not invoke its comparator, and the
+      // stored offsets are valid in this builder's buffer because buf_ and
+      // string_pool are always swapped together.
+      flatbuffers::unique_ptr<StringOffsetMap> rebound(
+          new StringOffsetMap(StringOffsetCompare(buf_)));
+      rebound->insert(string_pool->begin(), string_pool->end());
+      delete string_pool;
+      string_pool = rebound.release();
+      string_pool_needs_rebind_ = false;
     }
 
     const size_t size_before_string = buf_.size();
@@ -1380,6 +1406,9 @@ class FlatBufferBuilderImpl {
   // For use with CreateSharedString. Instantiated on first use only.
   typedef std::set<Offset<String>, StringOffsetCompare> StringOffsetMap;
   StringOffsetMap* string_pool;
+  // True when string_pool was acquired via Swap()/move and its comparator
+  // still references the previous owner's buf_; see CreateSharedString().
+  bool string_pool_needs_rebind_;
 
  private:
   void CanAddOffset64() {
