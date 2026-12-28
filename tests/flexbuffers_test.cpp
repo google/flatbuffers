@@ -22,6 +22,11 @@ static bool IsAligned(const void* ptr, std::size_t alignment) {
 }
 
 void FlexBuffersTest() {
+  // A null buffer must fail closed rather than dereference null, even
+  // when the caller passes a non-zero length.
+  TEST_EQ(flexbuffers::VerifyBuffer(nullptr, 100), false);
+  TEST_EQ(flexbuffers::VerifyBuffer(nullptr, 0), false);
+
   flexbuffers::Builder slb(512,
                            flexbuffers::BUILDER_FLAG_SHARE_KEYS_AND_STRINGS);
 

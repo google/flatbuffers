@@ -633,6 +633,74 @@ void SizePrefixedTest() {
                                            fbb.GetSize() - 10);
     TEST_EQ(VerifySizePrefixedMonsterBuffer(verifier_smaller), false);
   }
+
+  // Malformed-input regression tests: the verifier is the boundary for
+  // untrusted buffers, so every case below must return false rather than
+  // read out of bounds, crash, or accept a wrapped size.
+  {
+    // Truncated 64-bit size-prefixed buffer with a file identifier. The
+    // identifier would start at byte 12, one past the end of this
+    // 12-byte buffer; this used to read out of bounds in
+    // BufferHasIdentifier because the bounds check ignored the prefix.
+    std::vector<uint8_t> truncated(12, 0);
+    const uint64_t prefix = 4;
+    memcpy(truncated.data(), &prefix, sizeof(prefix));
+    const uint32_t root_offset = 4;
+    memcpy(truncated.data() + sizeof(prefix), &root_offset,
+           sizeof(root_offset));
+    flatbuffers::Verifier verifier(truncated.data(), truncated.size());
+    TEST_EQ((verifier.VerifySizePrefixedBuffer<Monster,
+                                                flatbuffers::uoffset64_t>(
+                 MonsterIdentifier())),
+            false);
+  }
+  {
+    // A size prefix close to 2^64 must not wrap the bounds check and be
+    // accepted for an otherwise valid-looking payload.
+    std::vector<uint8_t> buf(32, 0);
+    const uint64_t prefix = std::numeric_limits<uint64_t>::max() - 3;
+    memcpy(buf.data(), &prefix, sizeof(prefix));
+    const uint32_t root_offset = 12;
+    memcpy(buf.data() + 8, &root_offset, sizeof(root_offset));
+    const uint16_t vtable_size = 4;
+    const uint16_t object_size = 4;
+    memcpy(buf.data() + 16, &vtable_size, sizeof(vtable_size));
+    memcpy(buf.data() + 18, &object_size, sizeof(object_size));
+    const int32_t vtable_offset = 4;
+    memcpy(buf.data() + 20, &vtable_offset, sizeof(vtable_offset));
+    flatbuffers::Verifier verifier(buf.data(), buf.size());
+    TEST_EQ((verifier.VerifySizePrefixedBuffer<Monster,
+                                                flatbuffers::uoffset64_t>(
+                 nullptr)),
+            false);
+  }
+  {
+    // Null buffer with a non-zero length, and a zero element size (as a
+    // crafted reflection schema with bytesize == 0 would produce), must
+    // fail closed instead of dereferencing null / dividing by zero.
+    flatbuffers::Verifier null_verifier(nullptr, 100);
+    TEST_EQ(VerifyMonsterBuffer(null_verifier), false);
+
+    std::vector<uint8_t> buf(32, 0);
+    flatbuffers::Verifier verifier(buf.data(), buf.size());
+    TEST_EQ(verifier.VerifyVectorOrString(buf.data(), 0), false);
+    TEST_EQ(verifier.VerifyVectorOrString(nullptr, 1), false);
+    TEST_EQ(verifier.VerifyTableStart(nullptr), false);
+  }
+  {
+    // With max_size raised to SIZE_MAX (as a caller verifying 64-bit
+    // buffers might), a vector claiming ~2^64 elements must not have its
+    // byte size wrap around and be accepted.
+    std::vector<uint8_t> buf(32, 0);
+    const uint64_t huge_length = std::numeric_limits<uint64_t>::max() - 4;
+    memcpy(buf.data(), &huge_length, sizeof(huge_length));
+    flatbuffers::Verifier::Options options;
+    options.max_size = std::numeric_limits<size_t>::max();
+    flatbuffers::Verifier verifier(buf.data(), buf.size(), options);
+    TEST_EQ((verifier.VerifyVectorOrString<flatbuffers::uoffset64_t>(
+                 buf.data(), 1)),
+            false);
+  }
 }
 
 void TestMonsterExtraFloats(const std::string& tests_data_path) {

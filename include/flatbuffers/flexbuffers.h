@@ -1860,7 +1860,7 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
         reuse_tracker_(reuse_tracker) {
     FLATBUFFERS_ASSERT(static_cast<int32_t>(size_) <
                        FLATBUFFERS_MAX_BUFFER_SIZE);
-    if (reuse_tracker_) {
+    if (reuse_tracker_ && buf_) {
       reuse_tracker_->clear();
       reuse_tracker_->resize(size_, PackedType(BIT_WIDTH_8, FBT_NULL));
     }
@@ -2050,7 +2050,7 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
 
  public:
   bool VerifyBuffer() {
-    if (!Check(size_ >= 3)) return false;
+    if (!Check(buf_ != nullptr && size_ >= 3)) return false;
     auto end = buf_ + size_;
     auto byte_width = *--end;
     auto packed_type = *--end;
