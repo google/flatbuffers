@@ -41,7 +41,7 @@ class BufferContext {
 
   @pragma('vm:prefer-inline')
   Uint8List _asUint8List(int offset, int length) =>
-      _buffer.buffer.asUint8List(_buffer.offsetInBytes + offset, length);
+      Uint8List.sublistView(_buffer, offset, offset + length);
 
   @pragma('vm:prefer-inline')
   double _getFloat64(int offset) => _buffer.getFloat64(offset, Endian.little);

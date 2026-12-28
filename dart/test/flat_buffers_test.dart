@@ -39,6 +39,28 @@ main() {
     expect(BufferContext.fromBytes(empty).buffer.lengthInBytes, 0);
   });
 
+  test('StringReader respects the end of the supplied view', () {
+    const reader = StringReader();
+    final builder = Builder();
+    builder.finish(builder.writeString('abc'));
+    final bytes = builder.buffer;
+    final data = ByteData.sublistView(bytes);
+    final offset = data.getUint32(0, Endian.little);
+    final end = offset + 4 + data.getUint32(offset, Endian.little);
+
+    final exact = Uint8List.sublistView(bytes, 0, end);
+    final short = Uint8List.sublistView(bytes, 0, end - 1);
+    expect(reader.read(BufferContext.fromBytes(exact), 0), 'abc');
+    expect(
+      () => reader.read(BufferContext.fromBytes(short), 0),
+      throwsRangeError,
+    );
+    expect(
+      () => reader.read(BufferContext(ByteData.sublistView(short)), 0),
+      throwsRangeError,
+    );
+  });
+
   defineReflectiveSuite(() {
     defineReflectiveTests(BuilderTest);
     defineReflectiveTests(ObjectAPITest);
