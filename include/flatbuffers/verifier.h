@@ -97,12 +97,14 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
   }
 
   bool VerifyFromPointer(const uint8_t* const p, const size_t len) {
+    if (!Check(buf_ != nullptr && p != nullptr)) return false;
     return Verify(static_cast<size_t>(p - buf_), len);
   }
 
   // Verify relative to a known-good base pointer.
   bool VerifyFieldStruct(const uint8_t* const base, const voffset_t elem_off,
                          const size_t elem_len, const size_t align) const {
+    if (!Check(buf_ != nullptr && base != nullptr)) return false;
     const auto f = static_cast<size_t>(base - buf_) + elem_off;
     return VerifyAlignment(f, align) && Verify(f, elem_len);
   }
@@ -110,6 +112,7 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
   template <typename T>
   bool VerifyField(const uint8_t* const base, const voffset_t elem_off,
                    const size_t align) const {
+    if (!Check(buf_ != nullptr && base != nullptr)) return false;
     const auto f = static_cast<size_t>(base - buf_) + elem_off;
     return VerifyAlignment(f, align) && Verify(f, sizeof(T));
   }
@@ -146,6 +149,12 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
   template <typename LenT = uoffset_t>
   bool VerifyVectorOrString(const uint8_t* const vec, const size_t elem_size,
                             size_t* const end = nullptr) const {
+    // elem_size comes from the schema in reflection-based verification
+    // (Object::bytesize()), so a zero value must fail closed here rather
+    // than divide by zero below.
+    if (!Check(buf_ != nullptr && vec != nullptr && elem_size != 0)) {
+      return false;
+    }
     const auto vec_offset = static_cast<size_t>(vec - buf_);
     // Check we can read the size field.
     if (!Verify<LenT>(vec_offset)) return false;
@@ -155,9 +164,20 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
     const auto max_elems = opts_.max_size / elem_size;
     if (!Check(size < max_elems))
       return false;  // Protect against byte_size overflowing.
-    const auto byte_size = sizeof(LenT) + elem_size * size;
+    // The max_size check above is not sufficient on its own: with a
+    // max_size close to SIZE_MAX (e.g. a caller raising it for 64-bit
+    // buffers), sizeof(LenT) + elem_size * size can still wrap size_t
+    // and make a huge vector look small. Reject any element count whose
+    // byte size cannot be represented, regardless of max_size.
+    if (!Check(size <= (std::numeric_limits<size_t>::max() - sizeof(LenT)) /
+                           elem_size)) {
+      return false;
+    }
+    const auto byte_size =
+        sizeof(LenT) + elem_size * static_cast<size_t>(size);
+    if (!Verify(vec_offset, byte_size)) return false;
     if (end) *end = vec_offset + byte_size;
-    return Verify(vec_offset, byte_size);
+    return true;
   }
 
   // Special case for string contents, after the above has been called.
@@ -183,6 +203,7 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
 
   FLATBUFFERS_SUPPRESS_UBSAN("unsigned-integer-overflow")
   bool VerifyTableStart(const uint8_t* const table) {
+    if (!Check(buf_ != nullptr && table != nullptr)) return false;
     // Check the vtable offset.
     const auto tableo = static_cast<size_t>(table - buf_);
     if (!Verify<soffset_t>(tableo)) return false;
@@ -204,11 +225,23 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
     // Buffers have to be of some size to be valid. The reason it is a runtime
     // check instead of static_assert, is that nested flatbuffers go through
     // this call and their size is determined at runtime.
-    if (!Check(size_ >= FLATBUFFERS_MIN_BUFFER_SIZE)) return false;
+    if (!Check(buf_ != nullptr)) return false;
+    // The minimum-size requirement applies to the payload at `start`, not
+    // to the whole buffer: a 64-bit size prefix shifts the payload by 8
+    // bytes, so a 12-byte buffer must not pass here.
+    if (!Check(start <= size_ &&
+               size_ - start >= FLATBUFFERS_MIN_BUFFER_SIZE)) {
+      return false;
+    }
 
-    // If an identifier is provided, check that we have a buffer
-    if (identifier && !Check((size_ >= 2 * sizeof(flatbuffers::uoffset_t) &&
-                              BufferHasIdentifier(buf_ + start, identifier)))) {
+    // If an identifier is provided, check that we have a buffer. The
+    // identifier occupies the 4 bytes after the root offset at `start`,
+    // so the bounds check must be relative to `start` as well; checking
+    // only the total size reads past the end of a truncated 64-bit
+    // size-prefixed buffer.
+    if (identifier &&
+        !Check((size_ - start >= 2 * sizeof(flatbuffers::uoffset_t) &&
+                BufferHasIdentifier(buf_ + start, identifier)))) {
       return false;
     }
 
@@ -254,15 +287,18 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
 
   template <typename T, typename SizeT = uoffset_t>
   bool VerifySizePrefixedBuffer(const char* const identifier) {
+    if (!Check(buf_ != nullptr)) return false;
     return Verify<SizeT>(0U) &&
            // Ensure the prefixed size is within the bounds of the provided
-           // length.
-           Check(ReadScalar<SizeT>(buf_) + sizeof(SizeT) <= size_) &&
+           // length. Written as a subtraction so a prefix close to the
+           // maximum of SizeT cannot wrap the addition and pass.
+           Check(ReadScalar<SizeT>(buf_) <= size_ - sizeof(SizeT)) &&
            VerifyBufferFromStart<T>(identifier, sizeof(SizeT));
   }
 
   template <typename OffsetT = uoffset_t, typename SOffsetT = soffset_t>
   size_t VerifyOffset(const size_t start) const {
+    if (!Check(buf_ != nullptr)) return 0;
     if (!Verify<OffsetT>(start)) return 0;
     const auto o = ReadScalar<OffsetT>(buf_ + start);
     // May not point to itself.
@@ -277,6 +313,7 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
 
   template <typename OffsetT = uoffset_t>
   size_t VerifyOffset(const uint8_t* const base, const voffset_t start) const {
+    if (!Check(buf_ != nullptr && base != nullptr)) return 0;
     return VerifyOffset<OffsetT>(static_cast<size_t>(base - buf_) + start);
   }
 
