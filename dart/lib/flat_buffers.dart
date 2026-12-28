@@ -29,7 +29,7 @@ class BufferContext {
   /// Create from a FlatBuffer represented by a list of bytes (uint8).
   factory BufferContext.fromBytes(List<int> byteList) => BufferContext(
     byteList is Uint8List
-        ? byteList.buffer.asByteData(byteList.offsetInBytes)
+        ? ByteData.sublistView(byteList)
         : ByteData.view(Uint8List.fromList(byteList).buffer),
   );
 

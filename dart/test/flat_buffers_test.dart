@@ -12,6 +12,33 @@ import './monster_test_my_game.example_generated.dart' as example;
 import 'enums_generated.dart' as example3;
 
 main() {
+  test('BufferContext preserves the view of a complete message', () async {
+    final message = await io.File(
+      path.join(path.context.current, 'test', 'monsterdata_test.mon'),
+    ).readAsBytes();
+    final storage = Uint8List(message.length + 16);
+    final view = Uint8List.sublistView(storage, 8, 8 + message.length)
+      ..setAll(0, message);
+    final context = BufferContext.fromBytes(view);
+    expect(example.Monster.reader.read(context, 0).name, 'MyMonster');
+    expect(context.buffer.offsetInBytes, view.offsetInBytes);
+    expect(context.buffer.lengthInBytes, view.lengthInBytes);
+    expect(
+      () => Uint8List.sublistView(context.buffer, 0, view.length + 1),
+      throwsRangeError,
+    );
+  });
+
+  test('BufferContext keeps empty views empty and shares storage', () {
+    final bytes = Uint8List(16);
+    final view = Uint8List.sublistView(bytes, 4, 12);
+    final context = BufferContext.fromBytes(view);
+    view[0] = 42;
+    expect(context.buffer.getUint8(0), 42);
+    final empty = Uint8List.sublistView(bytes, 4, 4);
+    expect(BufferContext.fromBytes(empty).buffer.lengthInBytes, 0);
+  });
+
   defineReflectiveSuite(() {
     defineReflectiveTests(BuilderTest);
     defineReflectiveTests(ObjectAPITest);
