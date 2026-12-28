@@ -602,6 +602,45 @@ void CreateSharedStringTest() {
   TEST_EQ((*a[5]) < (*a[4]), false);
   TEST_EQ((*a[5]) < (*a[4]), false);
   TEST_EQ((*a[6]) < (*a[5]), true);
+
+  // Issue #9667: the string pool's comparator must not keep referencing the
+  // previous owner's buffer after a move or Swap().
+  {
+    // Move construction, then destroy the source before reusing the pool.
+    auto* src = new flatbuffers::FlatBufferBuilder();
+    const auto hello1 = src->CreateSharedString("hello");
+    flatbuffers::FlatBufferBuilder dst(std::move(*src));
+    delete src;
+    const auto hello2 = dst.CreateSharedString("hello");
+    TEST_EQ(hello1.o, hello2.o);
+    const auto world = dst.CreateSharedString("world");
+    TEST_EQ(world.o != hello1.o, true);
+  }
+  {
+    // Move assignment over a builder that already has its own pool, then
+    // destroy the source before reusing the pool.
+    auto* src = new flatbuffers::FlatBufferBuilder();
+    const auto gamma1 = src->CreateSharedString("gamma");
+    flatbuffers::FlatBufferBuilder dst;
+    dst.CreateSharedString("delta");
+    dst = std::move(*src);
+    delete src;
+    const auto gamma2 = dst.CreateSharedString("gamma");
+    TEST_EQ(gamma1.o, gamma2.o);
+  }
+  {
+    // Swap() between two builders that each have a pool: each must find the
+    // strings that arrived with the other builder's buffer.
+    flatbuffers::FlatBufferBuilder x;
+    flatbuffers::FlatBufferBuilder y;
+    const auto alpha1 = x.CreateSharedString("alpha");
+    const auto beta1 = y.CreateSharedString("beta");
+    x.Swap(y);
+    const auto beta2 = x.CreateSharedString("beta");
+    const auto alpha2 = y.CreateSharedString("alpha");
+    TEST_EQ(beta1.o, beta2.o);
+    TEST_EQ(alpha1.o, alpha2.o);
+  }
 }
 
 #if !defined(FLATBUFFERS_USE_STD_SPAN) && !defined(FLATBUFFERS_SPAN_MINIMAL)
