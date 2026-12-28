@@ -33,7 +33,7 @@ import Common
 @frozen
 public struct FlatBufferBuilder {
 
-  /// Storage for the Vtables used in the buffer are stored in here, so they would be written later in EndTable
+  /// Field locations for the table currently being built.
   @usableFromInline internal var _vtableStorage = VTableStorage()
   /// Flatbuffer data will be written into
   @usableFromInline internal var _bb: _InternalByteBuffer
@@ -288,15 +288,12 @@ public struct FlatBufferBuilder {
       direct: true)
     _bb.write(value: VOffset(_max), index: _bb.writerIndex, direct: true)
 
-    var itr = 0
-    while itr < _vtableStorage.writtenIndex {
-      let loaded = _vtableStorage.load(at: itr)
-      itr = itr &+ _vtableStorage.size
-      guard loaded.offset != 0 else { continue }
-      let _index = (_bb.writerIndex &+ Int(loaded.position))
+    for index in 0 ..< _vtableStorage.numOfFields {
+      let field = _vtableStorage[index]
+      guard field.offset != 0 else { continue }
       _bb.write(
-        value: VOffset(vTableOffset &- loaded.offset),
-        index: _index,
+        value: VOffset(vTableOffset &- field.offset),
+        index: _bb.writerIndex &+ Int(field.position),
         direct: true)
     }
 
@@ -861,102 +858,67 @@ extension FlatBufferBuilder: CustomDebugStringConvertible {
 
   typealias FieldLoc = (offset: UOffset, position: VOffset)
 
-  /// VTableStorage is a class to contain the VTable buffer that would be serialized into buffer
+  /// Store field locations in insertion order until the vtable is written.
   @usableFromInline
   internal class VTableStorage {
-    /// Size of FieldLoc in memory
-    let size = MemoryLayout<FieldLoc>.stride
-    /// Memeory buffer
-    var memory: UnsafeMutableRawBufferPointer!
-    /// Capacity of the current buffer
-    var capacity: Int = 0
-    /// Maximuim offset written to the class
-    var maxOffset: VOffset = 0
-    /// number of fields written into the buffer
-    var numOfFields: Int = 0
-    /// Last written Index
-    var writtenIndex: Int = 0
+    // Only the first numOfFields entries are live. FieldLoc holds two
+    // integers, so its slots can be reused without deinitialization.
+    private var fields = UnsafeMutableBufferPointer<FieldLoc>(
+      start: nil,
+      count: 0)
+    private(set) var numOfFields = 0
+    private(set) var maxOffset: VOffset = 0
 
-    /// Creates the memory to store the buffer in
     @usableFromInline
     @inline(__always)
-    init() {
-      memory = UnsafeMutableRawBufferPointer.allocate(
-        byteCount: 0,
-        alignment: 0)
-    }
+    init() {}
 
     @inline(__always)
     deinit {
-      memory.deallocate()
+      fields.deallocate()
     }
 
-    /// Builds a buffer with byte count of fieldloc.size * count of field numbers
-    /// - Parameter count: number of fields to be written
     @inline(__always)
     func start(count: Int) {
-      assert(count >= 0, "number of fields should NOT be negative")
-      let capacity = count &* size
-      ensure(space: capacity)
+      precondition(count >= 0, "Field count must be nonnegative")
+      clear()
+      guard count > fields.count else { return }
+      fields.deallocate()
+      fields = .allocate(capacity: count)
     }
 
-    /// Adds a FieldLoc into the buffer, which would track how many have been written,
-    /// and max offset
-    /// - Parameter loc: Location of encoded element
     @inline(__always)
     func add(loc: FieldLoc) {
-      memory.baseAddress?.advanced(by: writtenIndex).storeBytes(
-        of: loc,
-        as: FieldLoc.self)
-      writtenIndex = writtenIndex &+ size
-      numOfFields = numOfFields &+ 1
+      precondition(numOfFields < fields.count, "Vtable field storage is full")
+      fields.initializeElement(at: numOfFields, to: loc)
+      numOfFields += 1
       maxOffset = max(loc.position, maxOffset)
     }
 
-    /// Clears the data stored related to the encoded buffer
     @inline(__always)
-    func reset(keepingCapacity: Bool) {
-      maxOffset = 0
-      numOfFields = 0
-      writtenIndex = 0
-      if keepingCapacity {
-        memset(memory.baseAddress!, 0, memory.count)
-      } else {
-        capacity = 0
-        let memory = UnsafeMutableRawBufferPointer.allocate(
-          byteCount: 0,
-          alignment: 0)
-        self.memory.deallocate()
-        self.memory = memory
-      }
+    subscript(index: Int) -> FieldLoc {
+      precondition(index >= 0 && index < numOfFields)
+      return fields[index]
     }
 
-    /// Clears the data stored related to the encoded buffer
     @inline(__always)
     func clear() {
-      maxOffset = 0
       numOfFields = 0
-      writtenIndex = 0
+      maxOffset = 0
     }
 
-    /// Ensure that the buffer has enough space instead of recreating the buffer each time.
-    /// - Parameter space: space required for the new vtable
     @inline(__always)
-    func ensure(space: Int) {
-      guard space &+ writtenIndex > capacity else { return }
-      memory.deallocate()
-      memory = UnsafeMutableRawBufferPointer.allocate(
-        byteCount: space,
-        alignment: size)
-      capacity = space
-    }
-
-    /// Loads an object of type `FieldLoc` from buffer memory
-    /// - Parameter index: index of element
-    /// - Returns: a FieldLoc at index
-    @inline(__always)
-    func load(at index: Int) -> FieldLoc {
-      memory.load(fromByteOffset: index, as: FieldLoc.self)
+    func reset(keepingCapacity: Bool) {
+      clear()
+      if keepingCapacity {
+        let bytes = UnsafeMutableRawBufferPointer(fields)
+        if let start = bytes.baseAddress {
+          memset(start, 0, bytes.count)
+        }
+      } else {
+        fields.deallocate()
+        fields = .init(start: nil, count: 0)
+      }
     }
   }
 }

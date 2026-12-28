@@ -57,6 +57,35 @@ struct FlatBuffersTests {
   }
 
   @Test
+  func testVTableFieldsAcrossTableSizes() {
+    var builder = FlatBufferBuilder(initialSize: 16)
+    let first = builder.startTable(with: 3)
+    builder.add(element: Int32(10), def: 0, at: 8)
+    builder.add(element: Int32(11), def: 0, at: 4)
+    _ = builder.endTable(at: first)
+
+    let second = builder.startTable(with: 1)
+    builder.add(element: Int32(20), def: 0, at: 4)
+    _ = builder.endTable(at: second)
+
+    let third = builder.startTable(with: 4)
+    builder.add(element: Int32(30), def: 0, at: 6)
+    builder.add(element: Int32(31), def: 0, at: 10)
+    builder.add(element: Int32(32), def: 0, at: 4)
+    let root = Offset(offset: builder.endTable(at: third))
+    builder.finish(offset: root)
+
+    // The C++ builder's encoding, including the omitted slots.
+    #expect(builder.sizedByteArray == [
+      16, 0, 0, 0, 12, 0, 18, 0, 4, 0, 12, 0, 0, 0, 8, 0,
+      12, 0, 0, 0, 32, 0, 0, 0, 31, 0, 0, 0, 30, 0, 0, 0,
+      0, 0, 6, 0, 10, 0, 4, 0, 6, 0, 0, 0, 20, 0, 0, 0,
+      0, 0, 10, 0, 12, 0, 4, 0, 0, 0, 8, 0, 10, 0, 0, 0,
+      11, 0, 0, 0, 10, 0, 0, 0,
+    ])
+  }
+
+  @Test
   func testCreateFinish() {
     var b = FlatBufferBuilder(initialSize: 16)
     let countryOff = Country.createCountry(
