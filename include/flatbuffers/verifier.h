@@ -169,8 +169,7 @@ class VerifierTemplate FLATBUFFERS_FINAL_CLASS {
     // buffers), sizeof(LenT) + elem_size * size can still wrap size_t
     // and make a huge vector look small. Reject any element count whose
     // byte size cannot be represented, regardless of max_size.
-    if (!Check(size <= (std::numeric_limits<size_t>::max() - sizeof(LenT)) /
-                           elem_size)) {
+    if (!Check(size <= (SIZE_MAX - sizeof(LenT)) / elem_size)) {
       return false;
     }
     const auto byte_size =
