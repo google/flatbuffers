@@ -36,6 +36,20 @@ fn traverse_canonical_buffer(bench: &mut Bencher) {
     bench.bytes = n;
 }
 
+fn verify_canonical_buffer(bench: &mut Bencher) {
+    let owned_data = {
+        let mut builder = &mut flatbuffers::FlatBufferBuilder::new();
+        create_serialized_example_with_generated_code(&mut builder, true);
+        builder.finished_data().to_vec()
+    };
+    let data = &owned_data[..];
+    let n = data.len() as u64;
+    bench.iter(|| {
+        blackbox(my_game::example::root_as_monster(data).unwrap());
+    });
+    bench.bytes = n;
+}
+
 fn create_canonical_buffer_then_reset(bench: &mut Bencher) {
     let mut builder = &mut flatbuffers::FlatBufferBuilder::new();
     // warmup
@@ -249,6 +263,7 @@ benchmark_group!(
     create_byte_vector_100_naive,
     create_byte_vector_100_optimal,
     traverse_canonical_buffer,
+    verify_canonical_buffer,
     create_canonical_buffer_then_reset,
     create_string_10,
     create_string_100,

@@ -1,3 +1,4 @@
+use crate::endian_scalar::read_scalar_at;
 use crate::follow::Follow;
 use crate::{ForwardsUOffset, SOffsetT, SkipSizePrefix, UOffsetT, VOffsetT, Vector, SIZE_UOFFSET};
 #[cfg(not(feature = "std"))]
@@ -203,24 +204,35 @@ impl InvalidFlatbuffer {
 }
 
 /// Records the path to the verifier detail if the error is a data error and not a DoS error.
-fn append_trace<T>(mut res: Result<T>, d: ErrorTraceDetail) -> Result<T> {
-    if let Err(e) = res.as_mut() {
-        use InvalidFlatbuffer::*;
-        if let MissingRequiredField { error_trace, .. }
-        | Unaligned { error_trace, .. }
-        | RangeOutOfBounds { error_trace, .. }
-        | InconsistentUnion { error_trace, .. }
-        | Utf8Error { error_trace, .. }
-        | MissingNullTerminator { error_trace, .. }
-        | SignedOffsetOutOfBounds { error_trace, .. } = e
-        {
-            error_trace.0.push(d)
-        }
+///
+/// `InvalidFlatbuffer` is large, so this must not touch the result unless it is an error: copying
+/// it for every verified field takes longer than the verification itself.
+#[inline]
+fn append_trace<T>(res: Result<T>, d: ErrorTraceDetail) -> Result<T> {
+    match res {
+        Ok(value) => Ok(value),
+        Err(e) => Err(append_trace_to_error(e, d)),
     }
-    res
+}
+
+#[cold]
+fn append_trace_to_error(mut e: InvalidFlatbuffer, d: ErrorTraceDetail) -> InvalidFlatbuffer {
+    use InvalidFlatbuffer::*;
+    if let MissingRequiredField { error_trace, .. }
+    | Unaligned { error_trace, .. }
+    | RangeOutOfBounds { error_trace, .. }
+    | InconsistentUnion { error_trace, .. }
+    | Utf8Error { error_trace, .. }
+    | MissingNullTerminator { error_trace, .. }
+    | SignedOffsetOutOfBounds { error_trace, .. } = &mut e
+    {
+        error_trace.0.push(d)
+    }
+    e
 }
 
 /// Adds a TableField trace detail if `res` is a data error.
+#[inline]
 fn trace_field<T>(res: Result<T>, field_name: Cow<'static, str>, position: usize) -> Result<T> {
     append_trace(res, ErrorTraceDetail::TableField { field_name, position })
 }
@@ -328,27 +340,23 @@ impl<'opts, 'buf> Verifier<'opts, 'buf> {
     #[inline]
     fn get_u16(&mut self, pos: usize) -> Result<u16> {
         self.in_buffer::<u16>(pos)?;
-        Ok(u16::from_le_bytes([self.buffer[pos], self.buffer[pos + 1]]))
+        // Safety:
+        // `in_buffer` checked that the value is within the buffer
+        Ok(unsafe { read_scalar_at::<u16>(self.buffer, pos) })
     }
     #[inline]
     pub fn get_uoffset(&mut self, pos: usize) -> Result<UOffsetT> {
-        self.in_buffer::<u32>(pos)?;
-        Ok(u32::from_le_bytes([
-            self.buffer[pos],
-            self.buffer[pos + 1],
-            self.buffer[pos + 2],
-            self.buffer[pos + 3],
-        ]))
+        self.in_buffer::<UOffsetT>(pos)?;
+        // Safety:
+        // `in_buffer` checked that the value is within the buffer
+        Ok(unsafe { read_scalar_at::<UOffsetT>(self.buffer, pos) })
     }
     #[inline]
     fn deref_soffset(&mut self, pos: usize) -> Result<usize> {
         self.in_buffer::<SOffsetT>(pos)?;
-        let offset = SOffsetT::from_le_bytes([
-            self.buffer[pos],
-            self.buffer[pos + 1],
-            self.buffer[pos + 2],
-            self.buffer[pos + 3],
-        ]);
+        // Safety:
+        // `in_buffer` checked that the value is within the buffer
+        let offset = unsafe { read_scalar_at::<SOffsetT>(self.buffer, pos) };
 
         // signed offsets are subtracted.
         let derefed = if offset > 0 {
@@ -414,6 +422,7 @@ pub struct TableVerifier<'ver, 'opts, 'buf> {
 }
 
 impl<'ver, 'opts, 'buf> TableVerifier<'ver, 'opts, 'buf> {
+    #[inline]
     pub fn deref(&mut self, field: VOffsetT) -> Result<Option<usize>> {
         let field = field as usize;
         if field < self.vtable_len {
@@ -522,6 +531,7 @@ impl<T: Verifiable> Verifiable for ForwardsUOffset<T> {
 }
 
 /// Checks and returns the range containing the flatbuffers vector.
+#[inline]
 fn verify_vector_range<T>(v: &mut Verifier, pos: usize) -> Result<core::ops::Range<usize>> {
     let len = v.get_uoffset(pos)? as usize;
     let start = pos.saturating_add(SIZE_UOFFSET);
