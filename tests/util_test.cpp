@@ -1,5 +1,8 @@
 #include "util_test.h"
 
+#include <climits>
+#include <cstdint>
+
 #include "flatbuffers/util.h"
 #include "test_assert.h"
 
@@ -42,6 +45,130 @@ void NumericUtilsTest() {
   NumericUtilsTestInteger<int8_t>("-129", "128");
   NumericUtilsTestFloat<float>("-3.4029e+38", "+3.4029e+38");
   NumericUtilsTestFloat<float>("-1.7977e+308", "+1.7977e+308");
+
+  // NumToString integer formatting across signed, unsigned, char, and bool
+  // types (including boundaries and all 2-digit decimal pairs 00..99).
+  TEST_EQ_STR(flatbuffers::NumToString(false).c_str(), "0");
+  TEST_EQ_STR(flatbuffers::NumToString(true).c_str(), "1");
+  TEST_EQ_STR(flatbuffers::NumToString(static_cast<signed char>(-128)).c_str(),
+              "-128");
+  TEST_EQ_STR(flatbuffers::NumToString(static_cast<signed char>(-1)).c_str(),
+              "-1");
+  TEST_EQ_STR(flatbuffers::NumToString(static_cast<signed char>(127)).c_str(),
+              "127");
+  TEST_EQ_STR(flatbuffers::NumToString(static_cast<unsigned char>(0)).c_str(),
+              "0");
+  TEST_EQ_STR(flatbuffers::NumToString(static_cast<unsigned char>(255)).c_str(),
+              "255");
+  TEST_EQ_STR(flatbuffers::NumToString(static_cast<char>(65)).c_str(), "65");
+
+  TEST_EQ_STR(
+      flatbuffers::NumToString(std::numeric_limits<int16_t>::min()).c_str(),
+      "-32768");
+  TEST_EQ_STR(
+      flatbuffers::NumToString(std::numeric_limits<int16_t>::max()).c_str(),
+      "32767");
+  TEST_EQ_STR(
+      flatbuffers::NumToString(std::numeric_limits<uint16_t>::max()).c_str(),
+      "65535");
+
+  TEST_EQ_STR(
+      flatbuffers::NumToString(std::numeric_limits<int32_t>::min()).c_str(),
+      "-2147483648");
+  TEST_EQ_STR(flatbuffers::NumToString(static_cast<int32_t>(-100)).c_str(),
+              "-100");
+  TEST_EQ_STR(flatbuffers::NumToString(static_cast<int32_t>(-99)).c_str(),
+              "-99");
+  TEST_EQ_STR(flatbuffers::NumToString(static_cast<int32_t>(-10)).c_str(),
+              "-10");
+  TEST_EQ_STR(flatbuffers::NumToString(static_cast<int32_t>(-9)).c_str(), "-9");
+  TEST_EQ_STR(flatbuffers::NumToString(static_cast<int32_t>(-1)).c_str(), "-1");
+  TEST_EQ_STR(flatbuffers::NumToString(static_cast<int32_t>(0)).c_str(), "0");
+  TEST_EQ_STR(flatbuffers::NumToString(static_cast<int32_t>(1)).c_str(), "1");
+  TEST_EQ_STR(
+      flatbuffers::NumToString(std::numeric_limits<int32_t>::max()).c_str(),
+      "2147483647");
+  TEST_EQ_STR(
+      flatbuffers::NumToString(std::numeric_limits<uint32_t>::max()).c_str(),
+      "4294967295");
+
+  TEST_EQ_STR(
+      flatbuffers::NumToString(std::numeric_limits<int64_t>::min()).c_str(),
+      "-9223372036854775808");
+  TEST_EQ_STR(
+      flatbuffers::NumToString(std::numeric_limits<int64_t>::min() + 1).c_str(),
+      "-9223372036854775807");
+  TEST_EQ_STR(flatbuffers::NumToString(INT64_C(-4294967296)).c_str(),
+              "-4294967296");
+  TEST_EQ_STR(flatbuffers::NumToString(INT64_C(-4294967295)).c_str(),
+              "-4294967295");
+  TEST_EQ_STR(
+      flatbuffers::NumToString(std::numeric_limits<int64_t>::max()).c_str(),
+      "9223372036854775807");
+  TEST_EQ_STR(flatbuffers::NumToString(UINT64_C(0)).c_str(), "0");
+  TEST_EQ_STR(flatbuffers::NumToString(UINT64_C(4294967295)).c_str(),
+              "4294967295");
+  TEST_EQ_STR(flatbuffers::NumToString(UINT64_C(4294967296)).c_str(),
+              "4294967296");
+  TEST_EQ_STR(flatbuffers::NumToString(UINT64_C(9223372036854775808)).c_str(),
+              "9223372036854775808");
+  TEST_EQ_STR(flatbuffers::NumToString(std::numeric_limits<uint64_t>::max() - 1)
+                  .c_str(),
+              "18446744073709551614");
+  TEST_EQ_STR(
+      flatbuffers::NumToString(std::numeric_limits<uint64_t>::max()).c_str(),
+      "18446744073709551615");
+
+  // Exhaustively check all 2-digit decimal pairs 00..99 in 32-bit, 64-bit, and
+  // tail positions.
+  for (int pair = 0; pair < 100; ++pair) {
+    char d0 = static_cast<char>('0' + pair / 10);
+    char d1 = static_cast<char>('0' + pair % 10);
+    std::string expected_tail;
+    if (pair >= 10) expected_tail.push_back(d0);
+    expected_tail.push_back(d1);
+    TEST_EQ_STR(flatbuffers::NumToString(pair).c_str(), expected_tail.c_str());
+
+    std::string expected_1xx = "1";
+    expected_1xx.push_back(d0);
+    expected_1xx.push_back(d1);
+    TEST_EQ_STR(flatbuffers::NumToString(100 + pair).c_str(),
+                expected_1xx.c_str());
+
+    std::string expected_u64 = "100000000";
+    expected_u64.push_back(d0);
+    expected_u64.push_back(d1);
+    TEST_EQ_STR(flatbuffers::NumToString(UINT64_C(10000000000) +
+                                         static_cast<uint64_t>(pair))
+                    .c_str(),
+                expected_u64.c_str());
+  }
+
+  // IntToStringHex across all 16 hex digits, zero, widths <= 0, overflow
+  // widths, 8-digit max, wide padding (> 8), and EscapeString/BufferToHexText.
+  static const char kExpectedHex[17] = "0123456789ABCDEF";
+  for (int d = 0; d < 16; ++d) {
+    std::string exp1(1, kExpectedHex[d]);
+    std::string exp2 = std::string("0") + kExpectedHex[d];
+    TEST_EQ_STR(flatbuffers::IntToStringHex(d, 1).c_str(), exp1.c_str());
+    TEST_EQ_STR(flatbuffers::IntToStringHex(d, 2).c_str(), exp2.c_str());
+  }
+  TEST_EQ_STR(flatbuffers::IntToStringHex(0, -5).c_str(), "0");
+  TEST_EQ_STR(flatbuffers::IntToStringHex(0, 0).c_str(), "0");
+  TEST_EQ_STR(flatbuffers::IntToStringHex(0x23, 8).c_str(), "00000023");
+  TEST_EQ_STR(flatbuffers::IntToStringHex(0x1234, 2).c_str(), "1234");
+  TEST_EQ_STR(flatbuffers::IntToStringHex(0x7FFFFFFF, 8).c_str(), "7FFFFFFF");
+  TEST_EQ_STR(flatbuffers::IntToStringHex(0x23, 12).c_str(), "000000000023");
+  TEST_EQ_STR(flatbuffers::IntToStringHex(0x23, 40).c_str(),
+              (std::string(38, '0') + "23").c_str());
+
+  const char raw_bytes[2] = {0x01, static_cast<char>(0xAB)};
+  std::string escaped;
+  TEST_EQ(flatbuffers::EscapeString(raw_bytes, 2, &escaped, true, false), true);
+  TEST_EQ_STR(escaped.c_str(), "\"\\u0001\\xAB\"");
+  const uint8_t hex_bytes[3] = {0x00, 0x23, 0xFF};
+  TEST_EQ_STR(flatbuffers::BufferToHexText(hex_bytes, 3, 80, "", "").c_str(),
+              "0x00,0x23,0xFF");
 }
 
 void IsAsciiUtilsTest() {

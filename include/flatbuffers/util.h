@@ -122,6 +122,28 @@ std::string NumToStringImplWrapper(T t, const char* fmt, int precision = 0) {
   snprintf(const_cast<char*>(s.data()), (s.size() + 1), fmt, string_width, t);
   return s;
 }
+namespace internal {
+
+template <typename T>
+inline std::string NumToStringPrintf(T t, flatbuffers::true_type) {
+  char buf[32];
+  int len =
+      snprintf(buf, sizeof(buf), "%llu", static_cast<unsigned long long>(t));
+  return (len > 0 && static_cast<size_t>(len) < sizeof(buf))
+             ? std::string(buf, static_cast<size_t>(len))
+             : std::string();
+}
+
+template <typename T>
+inline std::string NumToStringPrintf(T t, flatbuffers::false_type) {
+  char buf[32];
+  int len = snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(t));
+  return (len > 0 && static_cast<size_t>(len) < sizeof(buf))
+             ? std::string(buf, static_cast<size_t>(len))
+             : std::string();
+}
+
+}  // namespace internal
 #endif  // FLATBUFFERS_PREFER_PRINTF
 
 // Convert an integer or floating point value to a string.
@@ -136,8 +158,8 @@ std::string NumToString(T t) {
     ss << t;
     return ss.str();
   #else // FLATBUFFERS_PREFER_PRINTF
-    auto v = static_cast<long long>(t);
-    return NumToStringImplWrapper(v, "%.*lld");
+    return internal::NumToStringPrintf(
+        t, flatbuffers::bool_constant<flatbuffers::is_unsigned<T>::value>());
   #endif // FLATBUFFERS_PREFER_PRINTF
   // clang-format on
 }
@@ -206,7 +228,18 @@ inline std::string IntToStringHex(int i, int xdigits) {
        << i;
     return ss.str();
   #else // FLATBUFFERS_PREFER_PRINTF
-    return NumToStringImplWrapper(i, "%.*X", xdigits);
+    const unsigned int u = static_cast<unsigned int>(i);
+    const int width = xdigits > 0 ? xdigits : 0;
+    char buf[32];
+    int len = snprintf(buf, sizeof(buf), "%0*X", width, u);
+    if (len < 0) return std::string();
+    const size_t size = static_cast<size_t>(len);
+    if (size < sizeof(buf)) {
+      return std::string(buf, size);
+    }
+    std::string s(size, '\0');
+    snprintf(&s[0], size + 1, "%0*X", width, u);
+    return s;
   #endif // FLATBUFFERS_PREFER_PRINTF
   // clang-format on
 }
