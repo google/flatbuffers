@@ -169,6 +169,15 @@ void NumericUtilsTest() {
   const uint8_t hex_bytes[3] = {0x00, 0x23, 0xFF};
   TEST_EQ_STR(flatbuffers::BufferToHexText(hex_bytes, 3, 80, "", "").c_str(),
               "0x00,0x23,0xFF");
+
+  // Non-integral fallback (unscoped enum) and long/unsigned long types.
+  enum TestEnum { kTestEnumVal = 42 };
+  TEST_EQ_STR(flatbuffers::NumToString(kTestEnumVal).c_str(), "42");
+  TEST_EQ_STR(flatbuffers::NumToString(static_cast<long>(-123456L)).c_str(),
+              "-123456");
+  TEST_EQ_STR(
+      flatbuffers::NumToString(static_cast<unsigned long>(123456UL)).c_str(),
+      "123456");
 }
 
 void IsAsciiUtilsTest() {

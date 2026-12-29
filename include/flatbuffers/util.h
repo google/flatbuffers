@@ -146,22 +146,142 @@ inline std::string NumToStringPrintf(T t, flatbuffers::false_type) {
 }  // namespace internal
 #endif  // FLATBUFFERS_PREFER_PRINTF
 
-// Convert an integer or floating point value to a string.
-// In contrast to std::stringstream, "char" values are
-// converted to a string of digits, and we don't use scientific notation.
-template <typename T>
-std::string NumToString(T t) {
-  // clang-format off
+namespace internal {
 
+// 200-byte lookup table for decimal digit pairs "00".."99":
+// kDigits200[2 * r] = '0' + r / 10, kDigits200[2 * r + 1] = '0' + r % 10
+// for r in [0, 99].
+inline const char* DecimalDigitPairs() {
+  static const char kDigits200[201] =
+      "0001020304050607080910111213141516171819"
+      "2021222324252627282930313233343536373839"
+      "4041424344454647484950515253545556575859"
+      "6061626364656667686970717273747576777879"
+      "8081828384858687888990919293949596979899";
+  return kDigits200;
+}
+
+inline char* FormatUInt32Back(uint32_t u, char* p) {
+  const char* digits = DecimalDigitPairs();
+  while (u >= 100u) {
+    const size_t idx = static_cast<size_t>((u % 100u) * 2u);
+    u /= 100u;
+    p -= 2;
+    p[0] = digits[idx];
+    p[1] = digits[idx + 1];
+  }
+  if (u < 10u) {
+    *--p = static_cast<char>('0' + u);
+  } else {
+    const size_t idx = static_cast<size_t>(u * 2u);
+    p -= 2;
+    p[0] = digits[idx];
+    p[1] = digits[idx + 1];
+  }
+  return p;
+}
+
+inline char* FormatUInt64Back(uint64_t u, char* p) {
+  const char* digits = DecimalDigitPairs();
+  while (u > 0xFFFFFFFFULL) {
+    const size_t idx = static_cast<size_t>((u % 100ULL) * 2ULL);
+    u /= 100ULL;
+    p -= 2;
+    p[0] = digits[idx];
+    p[1] = digits[idx + 1];
+  }
+  return FormatUInt32Back(static_cast<uint32_t>(u), p);
+}
+
+inline std::string UInt32ToString(uint32_t u, bool negative) {
+  // Max uint32_t is 10 digits ("4294967295"); int32_t min is 11 chars
+  // ("-2147483648").
+  char buf[16];
+  char* end = buf + sizeof(buf);
+  char* p = FormatUInt32Back(u, end);
+  if (negative) {
+    *--p = '-';
+  }
+  return std::string(p, static_cast<size_t>(end - p));
+}
+
+inline std::string UInt64ToString(uint64_t u, bool negative) {
+  // Max uint64_t is 20 digits ("18446744073709551615"); int64_t min is 20
+  // chars ("-9223372036854775808").
+  char buf[24];
+  char* end = buf + sizeof(buf);
+  char* p = FormatUInt64Back(u, end);
+  if (negative) {
+    *--p = '-';
+  }
+  return std::string(p, static_cast<size_t>(end - p));
+}
+
+template <typename T>
+inline std::string IntegralToString(T t, flatbuffers::true_type /*is_32bit*/,
+                                    flatbuffers::true_type /*is_unsigned*/) {
+  return UInt32ToString(static_cast<uint32_t>(t), false);
+}
+
+template <typename T>
+inline std::string IntegralToString(T t, flatbuffers::true_type /*is_32bit*/,
+                                    flatbuffers::false_type /*is_unsigned*/) {
+  const bool negative = t < 0;
+  const uint32_t u = negative
+                         ? (static_cast<uint32_t>(0) - static_cast<uint32_t>(t))
+                         : static_cast<uint32_t>(t);
+  return UInt32ToString(u, negative);
+}
+
+template <typename T>
+inline std::string IntegralToString(T t, flatbuffers::false_type /*is_32bit*/,
+                                    flatbuffers::true_type /*is_unsigned*/) {
+  return UInt64ToString(static_cast<uint64_t>(t), false);
+}
+
+template <typename T>
+inline std::string IntegralToString(T t, flatbuffers::false_type /*is_32bit*/,
+                                    flatbuffers::false_type /*is_unsigned*/) {
+  const bool negative = t < 0;
+  const uint64_t u = negative
+                         ? (static_cast<uint64_t>(0) - static_cast<uint64_t>(t))
+                         : static_cast<uint64_t>(t);
+  return UInt64ToString(u, negative);
+}
+
+template <typename T>
+inline std::string NumToStringImpl(T t,
+                                   flatbuffers::true_type /*is_fast_int*/) {
+  return IntegralToString(
+      t, flatbuffers::bool_constant<sizeof(T) <= sizeof(uint32_t)>(),
+      flatbuffers::bool_constant<flatbuffers::is_unsigned<T>::value>());
+}
+
+template <typename T>
+inline std::string NumToStringImpl(T t,
+                                   flatbuffers::false_type /*is_fast_int*/) {
+  // clang-format off
   #ifndef FLATBUFFERS_PREFER_PRINTF
     std::stringstream ss;
     ss << t;
     return ss.str();
   #else // FLATBUFFERS_PREFER_PRINTF
-    return internal::NumToStringPrintf(
+    return NumToStringPrintf(
         t, flatbuffers::bool_constant<flatbuffers::is_unsigned<T>::value>());
   #endif // FLATBUFFERS_PREFER_PRINTF
   // clang-format on
+}
+
+}  // namespace internal
+
+// Convert an integer or floating point value to a string.
+// In contrast to std::stringstream, "char" values are
+// converted to a string of digits, and we don't use scientific notation.
+template <typename T>
+std::string NumToString(T t) {
+  return internal::NumToStringImpl(
+      t, flatbuffers::bool_constant<std::is_integral<T>::value &&
+                                    sizeof(T) <= sizeof(uint64_t)>());
 }
 // Avoid char types used as character data.
 template <>
@@ -220,28 +340,29 @@ inline std::string NumToString<float>(float t) {
 // For example, IntToStringHex(0x23, 8) returns the string "00000023".
 inline std::string IntToStringHex(int i, int xdigits) {
   FLATBUFFERS_ASSERT(i >= 0);
-  // clang-format off
-
-  #ifndef FLATBUFFERS_PREFER_PRINTF
-    std::stringstream ss;
-    ss << std::setw(xdigits) << std::setfill('0') << std::hex << std::uppercase
-       << i;
-    return ss.str();
-  #else // FLATBUFFERS_PREFER_PRINTF
-    const unsigned int u = static_cast<unsigned int>(i);
-    const int width = xdigits > 0 ? xdigits : 0;
-    char buf[32];
-    int len = snprintf(buf, sizeof(buf), "%0*X", width, u);
-    if (len < 0) return std::string();
-    const size_t size = static_cast<size_t>(len);
-    if (size < sizeof(buf)) {
-      return std::string(buf, size);
+  static const char kHexDigits[17] = "0123456789ABCDEF";
+  char buf[sizeof(unsigned int) * 2];
+  size_t pos = sizeof(buf);
+  unsigned int u = static_cast<unsigned int>(i);
+  do {
+    buf[--pos] = kHexDigits[u & 0xFU];
+    u >>= 4;
+  } while (u != 0);
+  const size_t digits = sizeof(buf) - pos;
+  const size_t width = xdigits > 0 ? static_cast<size_t>(xdigits) : 0;
+  if (width <= sizeof(buf)) {
+    const size_t out_len = width > digits ? width : digits;
+    const size_t start = sizeof(buf) - out_len;
+    while (pos > start) {
+      buf[--pos] = '0';
     }
-    std::string s(size, '\0');
-    snprintf(&s[0], size + 1, "%0*X", width, u);
-    return s;
-  #endif // FLATBUFFERS_PREFER_PRINTF
-  // clang-format on
+    return std::string(buf + start, out_len);
+  }
+  std::string s;
+  s.reserve(width);
+  s.append(width - digits, '0');
+  s.append(buf + pos, digits);
+  return s;
 }
 
 // clang-format off
