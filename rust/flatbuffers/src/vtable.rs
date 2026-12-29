@@ -40,6 +40,7 @@ impl<'a> VTable<'a> {
     /// - size of vtable in bytes including size element
     /// - size of object in bytes including the vtable offset
     /// - n fields where n is the number of fields in the table's schema when the code was compiled
+    #[inline]
     pub unsafe fn init(buf: &'a [u8], loc: usize) -> Self {
         VTable { buf, loc }
     }
@@ -48,6 +49,7 @@ impl<'a> VTable<'a> {
         (self.num_bytes() / SIZE_VOFFSET) - 2
     }
 
+    #[inline]
     pub fn num_bytes(&self) -> usize {
         // Safety:
         // Valid VTable at time of construction
@@ -77,6 +79,7 @@ impl<'a> VTable<'a> {
         }
     }
 
+    #[inline]
     pub fn get(&self, byte_loc: VOffsetT) -> VOffsetT {
         // TODO(rw): distinguish between None and 0?
         if byte_loc as usize + 2 > self.num_bytes() {
@@ -109,6 +112,7 @@ pub fn field_offset_to_field_index(field_o: VOffsetT) -> VOffsetT {
 
 impl<'a> Follow<'a> for VTable<'a> {
     type Inner = VTable<'a>;
+    #[inline]
     unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
         VTable::init(buf, loc)
     }
