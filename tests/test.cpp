@@ -46,6 +46,7 @@
 #include "fuzz_test.h"
 #include "json_test.h"
 #include "key_field_test.h"
+#include "keyword_union_field_test_generated.h"
 #include "monster_test.h"
 #include "monster_test_generated.h"
 #include "native_inline_table_test_generated.h"
@@ -56,7 +57,6 @@
 #include "tests/union_vector/union_vector_generated.h"
 #include "union_underlying_type_test_generated.h"
 #include "union_vector_field_case_test_generated.h"
-#include "keyword_union_field_test_generated.h"
 #if !defined(_MSC_VER) || _MSC_VER >= 1700
 #include "tests/arrays_test_generated.h"
 #endif

@@ -3514,8 +3514,7 @@ class CppGenerator : public BaseGenerator {
                                 const char* vec_type_access) {
     auto type_name = WrapInNameSpace(*afield.value.type.enum_def);
     return type_name + "Union::UnPack(" + "_e" + vec_elem_access + ", " +
-           UnionTypeFieldName(afield) + "()" + vec_type_access +
-           ", _resolver)";
+           UnionTypeFieldName(afield) + "()" + vec_type_access + ", _resolver)";
   }
 
   std::string GenUnpackVal(const Type& type, const std::string& val,
