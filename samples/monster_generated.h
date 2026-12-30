@@ -357,7 +357,7 @@ struct Monster FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
            verifier.VerifyVectorOfTables(weapons()) &&
            VerifyField<uint8_t>(verifier, VT_EQUIPPED_TYPE, 1) &&
            VerifyOffset(verifier, VT_EQUIPPED) &&
-           VerifyEquipment(verifier, equipped(), equipped_type()) &&
+           MyGame::Sample::VerifyEquipment(verifier, equipped(), equipped_type()) &&
            VerifyOffset(verifier, VT_PATH) &&
            verifier.VerifyVector(path()) &&
            verifier.EndTable();

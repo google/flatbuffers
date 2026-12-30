@@ -400,6 +400,11 @@ flatc(
 )
 
 flatc(
+    ["--cpp", "--gen-compare", "--gen-mutable", "--gen-object-api", "--reflect-names"],
+    schema="cross_namespace_union_vector_test.fbs",
+)
+
+flatc(
     [
         "--cpp",
         "--gen-compare",
