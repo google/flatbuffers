@@ -30,6 +30,15 @@ struct Rice {
   quantity: uint32;
 }
 
+struct RiceBatch {
+  samples: [Rice:2];
+  grade: uint8;
+}
+
+struct Shipment {
+  batch: RiceBatch (key);
+}
+
 struct Grain {
   a: [Rice:3] (key);
   tag: uint8;

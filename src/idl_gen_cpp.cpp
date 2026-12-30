@@ -2513,10 +2513,11 @@ class CppGenerator : public BaseGenerator {
   void GenComparatorForStruct(const StructDef& struct_def, size_t space_size,
                               const std::string lhs_struct_literal,
                               const std::string rhs_struct_literal) {
-    code_.SetValue("LHS_PREFIX", lhs_struct_literal);
-    code_.SetValue("RHS_PREFIX", rhs_struct_literal);
     std::string space(space_size, ' ');
     for (const auto& curr_field : struct_def.fields.vec) {
+      // Recursive comparisons may have changed the prefixes for this field.
+      code_.SetValue("LHS_PREFIX", lhs_struct_literal);
+      code_.SetValue("RHS_PREFIX", rhs_struct_literal);
       const auto curr_field_name = Name(*curr_field);
       code_.SetValue("CURR_FIELD_NAME", curr_field_name);
       code_.SetValue("LHS", lhs_struct_literal + "_" + curr_field_name);
@@ -2550,34 +2551,30 @@ class CppGenerator : public BaseGenerator {
                  "static_cast<int>({{LHS}} < {{RHS}});";
       } else if (is_array) {
         const auto& elem_type = curr_field->value.type.VectorType();
-        code_ +=
-            space +
-            "for (::flatbuffers::uoffset_t i = 0; i < {{LHS}}->size(); i++) {";
-        code_ += space + "  const auto {{LHS}}_elem = {{LHS}}->Get(i);";
-        code_ += space + "  const auto {{RHS}}_elem = {{RHS}}->Get(i);";
+        // A struct element may itself contain arrays with nested loops.
+        code_.SetValue("INDEX", "i_" + lhs_struct_literal);
+        code_ += space +
+                 "for (::flatbuffers::uoffset_t {{INDEX}} = 0; "
+                 "{{INDEX}} < {{LHS}}->size(); {{INDEX}}++) {";
         if (IsScalar(elem_type.base_type)) {
+          code_ +=
+              space + "  const auto {{LHS}}_elem = {{LHS}}->Get({{INDEX}});";
+          code_ +=
+              space + "  const auto {{RHS}}_elem = {{RHS}}->Get({{INDEX}});";
           code_ += space + "  if ({{LHS}}_elem != {{RHS}}_elem)";
           code_ += space +
                    "    return static_cast<int>({{LHS}}_elem > {{RHS}}_elem) - "
                    "static_cast<int>({{LHS}}_elem < {{RHS}}_elem);";
-          code_ += space + "}";
-
         } else if (IsStruct(elem_type)) {
-          if (curr_field->key) {
-            code_ += space +
-                     "const auto {{CURR_FIELD_NAME}}_compare_result = "
-                     "{{LHS_PREFIX}}.KeyCompareWithValue({{RHS}});";
-            code_ += space + "if ({{CURR_FIELD_NAME}}_compare_result != 0)";
-            code_ += space + "  return {{CURR_FIELD_NAME}}_compare_result;";
-            continue;
-          }
-          GenComparatorForStruct(
-              *curr_field->value.type.struct_def, space_size + 2,
-              code_.GetValue("LHS") + "_elem", code_.GetValue("RHS") + "_elem");
-
-          code_ += space + "}";
+          code_ +=
+              space + "  const auto &{{LHS}}_elem = *{{LHS}}->Get({{INDEX}});";
+          code_ +=
+              space + "  const auto &{{RHS}}_elem = *{{RHS}}->Get({{INDEX}});";
+          GenComparatorForStruct(*elem_type.struct_def, space_size + 2,
+                                 code_.GetValue("LHS") + "_elem",
+                                 code_.GetValue("RHS") + "_elem");
         }
-
+        code_ += space + "}";
       } else if (is_struct) {
         GenComparatorForStruct(*curr_field->value.type.struct_def, space_size,
                                code_.GetValue("LHS"), code_.GetValue("RHS"));

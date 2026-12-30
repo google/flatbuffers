@@ -28,6 +28,10 @@ struct Fruit;
 
 struct Rice;
 
+struct RiceBatch;
+
+struct Shipment;
+
 struct Grain;
 
 struct FooTable;
@@ -46,6 +50,10 @@ bool operator==(const Fruit &lhs, const Fruit &rhs);
 bool operator!=(const Fruit &lhs, const Fruit &rhs);
 bool operator==(const Rice &lhs, const Rice &rhs);
 bool operator!=(const Rice &lhs, const Rice &rhs);
+bool operator==(const RiceBatch &lhs, const RiceBatch &rhs);
+bool operator!=(const RiceBatch &lhs, const RiceBatch &rhs);
+bool operator==(const Shipment &lhs, const Shipment &rhs);
+bool operator!=(const Shipment &lhs, const Shipment &rhs);
 bool operator==(const Grain &lhs, const Grain &rhs);
 bool operator!=(const Grain &lhs, const Grain &rhs);
 bool operator==(const FooTableT &lhs, const FooTableT &rhs);
@@ -62,6 +70,10 @@ inline const ::flatbuffers::TypeTable *AppleTypeTable();
 inline const ::flatbuffers::TypeTable *FruitTypeTable();
 
 inline const ::flatbuffers::TypeTable *RiceTypeTable();
+
+inline const ::flatbuffers::TypeTable *RiceBatchTypeTable();
+
+inline const ::flatbuffers::TypeTable *ShipmentTypeTable();
 
 inline const ::flatbuffers::TypeTable *GrainTypeTable();
 
@@ -463,6 +475,129 @@ inline bool operator!=(const Rice &lhs, const Rice &rhs) {
 }
 
 
+FLATBUFFERS_MANUALLY_ALIGNED_STRUCT(4) RiceBatch FLATBUFFERS_FINAL_CLASS {
+ private:
+  keyfield::sample::Rice samples_[2];
+  uint8_t grade_;
+  int8_t padding0__;  int16_t padding1__;
+
+ public:
+  static const ::flatbuffers::TypeTable *MiniReflectTypeTable() {
+    return RiceBatchTypeTable();
+  }
+  RiceBatch()
+      : samples_(),
+        grade_(0),
+        padding0__(0),
+        padding1__(0) {
+    (void)padding0__;
+    (void)padding1__;
+  }
+  RiceBatch(uint8_t _grade)
+      : samples_(),
+        grade_(::flatbuffers::EndianScalar(_grade)),
+        padding0__(0),
+        padding1__(0) {
+    (void)padding0__;
+    (void)padding1__;
+  }
+  RiceBatch(::flatbuffers::span<const keyfield::sample::Rice, 2> _samples, uint8_t _grade)
+      : grade_(::flatbuffers::EndianScalar(_grade)),
+        padding0__(0),
+        padding1__(0) {
+    ::flatbuffers::CastToArray(samples_).CopyFromSpan(_samples);
+    (void)padding0__;
+    (void)padding1__;
+  }
+  const ::flatbuffers::Array<keyfield::sample::Rice, 2> *samples() const {
+    return &::flatbuffers::CastToArray(samples_);
+  }
+  ::flatbuffers::Array<keyfield::sample::Rice, 2> *mutable_samples() {
+    return &::flatbuffers::CastToArray(samples_);
+  }
+  uint8_t grade() const {
+    return ::flatbuffers::EndianScalar(grade_);
+  }
+  void mutate_grade(uint8_t _grade) {
+    ::flatbuffers::WriteScalar(&grade_, _grade);
+  }
+};
+FLATBUFFERS_STRUCT_END(RiceBatch, 20);
+
+inline bool operator==(const RiceBatch &lhs, const RiceBatch &rhs) {
+  return
+      (*lhs.samples() == *rhs.samples()) &&
+      (lhs.grade() == rhs.grade());
+}
+
+inline bool operator!=(const RiceBatch &lhs, const RiceBatch &rhs) {
+    return !(lhs == rhs);
+}
+
+
+FLATBUFFERS_MANUALLY_ALIGNED_STRUCT(4) Shipment FLATBUFFERS_FINAL_CLASS {
+ private:
+  keyfield::sample::RiceBatch batch_;
+
+ public:
+  static const ::flatbuffers::TypeTable *MiniReflectTypeTable() {
+    return ShipmentTypeTable();
+  }
+  Shipment()
+      : batch_() {
+  }
+  Shipment(const keyfield::sample::RiceBatch &_batch)
+      : batch_(_batch) {
+  }
+  const keyfield::sample::RiceBatch &batch() const {
+    return batch_;
+  }
+  keyfield::sample::RiceBatch &mutable_batch() {
+    return batch_;
+  }
+  bool KeyCompareLessThan(const Shipment * const o) const {
+    return KeyCompareWithValue(o->batch()) < 0;
+  }
+  int KeyCompareWithValue(const keyfield::sample::RiceBatch &_batch) const {
+    const auto &lhs_batch = batch();
+    const auto &rhs_batch = _batch;
+    const auto lhs_batch_samples = lhs_batch.samples();
+    const auto rhs_batch_samples = rhs_batch.samples();
+    for (::flatbuffers::uoffset_t i_lhs_batch = 0; i_lhs_batch < lhs_batch_samples->size(); i_lhs_batch++) {
+      const auto &lhs_batch_samples_elem = *lhs_batch_samples->Get(i_lhs_batch);
+      const auto &rhs_batch_samples_elem = *rhs_batch_samples->Get(i_lhs_batch);
+      const auto lhs_batch_samples_elem_origin = lhs_batch_samples_elem.origin();
+      const auto rhs_batch_samples_elem_origin = rhs_batch_samples_elem.origin();
+      for (::flatbuffers::uoffset_t i_lhs_batch_samples_elem = 0; i_lhs_batch_samples_elem < lhs_batch_samples_elem_origin->size(); i_lhs_batch_samples_elem++) {
+        const auto lhs_batch_samples_elem_origin_elem = lhs_batch_samples_elem_origin->Get(i_lhs_batch_samples_elem);
+        const auto rhs_batch_samples_elem_origin_elem = rhs_batch_samples_elem_origin->Get(i_lhs_batch_samples_elem);
+        if (lhs_batch_samples_elem_origin_elem != rhs_batch_samples_elem_origin_elem)
+          return static_cast<int>(lhs_batch_samples_elem_origin_elem > rhs_batch_samples_elem_origin_elem) - static_cast<int>(lhs_batch_samples_elem_origin_elem < rhs_batch_samples_elem_origin_elem);
+      }
+      const auto lhs_batch_samples_elem_quantity = lhs_batch_samples_elem.quantity();
+      const auto rhs_batch_samples_elem_quantity = rhs_batch_samples_elem.quantity();
+      if (lhs_batch_samples_elem_quantity != rhs_batch_samples_elem_quantity)
+        return static_cast<int>(lhs_batch_samples_elem_quantity > rhs_batch_samples_elem_quantity) - static_cast<int>(lhs_batch_samples_elem_quantity < rhs_batch_samples_elem_quantity);
+    }
+    const auto lhs_batch_grade = lhs_batch.grade();
+    const auto rhs_batch_grade = rhs_batch.grade();
+    if (lhs_batch_grade != rhs_batch_grade)
+      return static_cast<int>(lhs_batch_grade > rhs_batch_grade) - static_cast<int>(lhs_batch_grade < rhs_batch_grade);
+    return 0;
+  }
+};
+FLATBUFFERS_STRUCT_END(Shipment, 20);
+
+inline bool operator==(const Shipment &lhs, const Shipment &rhs) {
+  return
+      (lhs.batch() == rhs.batch());
+}
+
+inline bool operator!=(const Shipment &lhs, const Shipment &rhs) {
+    return !(lhs == rhs);
+}
+
+
 FLATBUFFERS_MANUALLY_ALIGNED_STRUCT(4) Grain FLATBUFFERS_FINAL_CLASS {
  private:
   keyfield::sample::Rice a_[3];
@@ -513,9 +648,9 @@ FLATBUFFERS_MANUALLY_ALIGNED_STRUCT(4) Grain FLATBUFFERS_FINAL_CLASS {
       const auto &rhs_a = *(_a->Get(i));
       const auto lhs_a_origin = lhs_a.origin();
       const auto rhs_a_origin = rhs_a.origin();
-      for (::flatbuffers::uoffset_t i = 0; i < lhs_a_origin->size(); i++) {
-        const auto lhs_a_origin_elem = lhs_a_origin->Get(i);
-        const auto rhs_a_origin_elem = rhs_a_origin->Get(i);
+      for (::flatbuffers::uoffset_t i_lhs_a = 0; i_lhs_a < lhs_a_origin->size(); i_lhs_a++) {
+        const auto lhs_a_origin_elem = lhs_a_origin->Get(i_lhs_a);
+        const auto rhs_a_origin_elem = rhs_a_origin->Get(i_lhs_a);
         if (lhs_a_origin_elem != rhs_a_origin_elem)
           return static_cast<int>(lhs_a_origin_elem > rhs_a_origin_elem) - static_cast<int>(lhs_a_origin_elem < rhs_a_origin_elem);
       }
@@ -917,6 +1052,43 @@ inline const ::flatbuffers::TypeTable *RiceTypeTable() {
   };
   static const ::flatbuffers::TypeTable tt = {
     ::flatbuffers::ST_STRUCT, 2, type_codes, nullptr, array_sizes, values, names
+  };
+  return &tt;
+}
+
+inline const ::flatbuffers::TypeTable *RiceBatchTypeTable() {
+  static const ::flatbuffers::TypeCode type_codes[] = {
+    { ::flatbuffers::ET_SEQUENCE, 1, 0 },
+    { ::flatbuffers::ET_UCHAR, 0, -1 }
+  };
+  static const ::flatbuffers::TypeFunction type_refs[] = {
+    keyfield::sample::RiceTypeTable
+  };
+  static const int16_t array_sizes[] = { 2,  };
+  static const int64_t values[] = { 0, 16, 20 };
+  static const char * const names[] = {
+    "samples",
+    "grade"
+  };
+  static const ::flatbuffers::TypeTable tt = {
+    ::flatbuffers::ST_STRUCT, 2, type_codes, type_refs, array_sizes, values, names
+  };
+  return &tt;
+}
+
+inline const ::flatbuffers::TypeTable *ShipmentTypeTable() {
+  static const ::flatbuffers::TypeCode type_codes[] = {
+    { ::flatbuffers::ET_SEQUENCE, 0, 0 }
+  };
+  static const ::flatbuffers::TypeFunction type_refs[] = {
+    keyfield::sample::RiceBatchTypeTable
+  };
+  static const int64_t values[] = { 0, 20 };
+  static const char * const names[] = {
+    "batch"
+  };
+  static const ::flatbuffers::TypeTable tt = {
+    ::flatbuffers::ST_STRUCT, 1, type_codes, type_refs, nullptr, values, names
   };
   return &tt;
 }
