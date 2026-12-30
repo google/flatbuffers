@@ -400,6 +400,11 @@ flatc(
 )
 
 flatc(
+    ["--cpp", "--gen-compare", "--gen-mutable", "--gen-object-api", "--reflect-names"],
+    schema="keyword_union_field_test.fbs",
+)
+
+flatc(
     [
         "--cpp",
         "--gen-compare",

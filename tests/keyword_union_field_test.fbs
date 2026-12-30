@@ -1,0 +1,18 @@
+namespace KeywordUnionField;
+
+table ItemA {
+  x:int;
+}
+
+table ItemB {
+  y:int;
+}
+
+union Payload { ItemA, ItemB }
+
+table Envelope {
+  default:Payload;
+  class:[Payload];
+}
+
+root_type Envelope;
