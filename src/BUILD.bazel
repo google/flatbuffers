@@ -27,6 +27,14 @@ cc_library(
 )
 
 cc_library(
+    name = "bfbs_gen",
+    hdrs = ["bfbs_gen.h"],
+    strip_include_prefix = "/src",
+    visibility = ["//:__subpackages__"],
+    deps = [":code_generators"],
+)
+
+cc_library(
     name = "generate_fbs",
     srcs = ["idl_gen_fbs.cpp"],
     hdrs = ["idl_gen_fbs.h"],

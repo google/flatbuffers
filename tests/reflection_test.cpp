@@ -1,12 +1,12 @@
 #include "reflection_test.h"
 
+#include "bfbs_gen.h"
 #include "flatbuffers/minireflect.h"
 #include "flatbuffers/reflection.h"
 #include "flatbuffers/reflection_generated.h"
 #include "flatbuffers/verifier.h"
 #include "monster_test.h"
 #include "monster_test_generated.h"
-#include "src/bfbs_gen.h"
 #include "test_assert.h"
 #include "tests/arrays_test_generated.h"
 
@@ -431,8 +431,7 @@ class TestBfbsGenerator : public BaseBfbsGenerator {
     return NOT_IMPLEMENTED;
   }
 
-  Status GenerateMakeRule(const Parser&, const std::string&,
-                          const std::string&,
+  Status GenerateMakeRule(const Parser&, const std::string&, const std::string&,
                           std::string&) FLATBUFFERS_OVERRIDE {
     return NOT_IMPLEMENTED;
   }
@@ -462,8 +461,7 @@ class TestBfbsGenerator : public BaseBfbsGenerator {
 };
 
 void CheckOutOfRangeFieldTypeIndex(const std::string& bfbsfile,
-                                   const char* field_name,
-                                   int32_t bad_index) {
+                                   const char* field_name, int32_t bad_index) {
   std::string mutated = bfbsfile;
   uint8_t* buf = reinterpret_cast<uint8_t*>(&mutated[0]);
   const reflection::Schema* schema = reflection::GetSchema(buf);
@@ -524,14 +522,13 @@ void BfbsGenTypeIndexBoundsTest(const std::string& tests_data_path) {
   std::string mutated = bfbsfile;
   uint8_t* mbuf = reinterpret_cast<uint8_t*>(&mutated[0]);
   const reflection::Schema* mschema = reflection::GetSchema(mbuf);
-  const reflection::Field* pos =
-      mschema->objects()
-          ->LookupByKey("MyGame.Example.Monster")
-          ->fields()
-          ->LookupByKey("pos");
+  const reflection::Field* pos = mschema->objects()
+                                     ->LookupByKey("MyGame.Example.Monster")
+                                     ->fields()
+                                     ->LookupByKey("pos");
   uint8_t* index_addr = const_cast<uint8_t*>(
-      reinterpret_cast<const flatbuffers::Table*>(pos->type())->GetAddressOf(
-          reflection::Type::VT_INDEX));
+      reinterpret_cast<const flatbuffers::Table*>(pos->type())
+          ->GetAddressOf(reflection::Type::VT_INDEX));
   flatbuffers::WriteScalar<int32_t>(index_addr, bad_obj_index);
   gen.SetSchemaForTest(mschema);
   TEST_EQ(gen.IsStruct(pos->type()), false);
