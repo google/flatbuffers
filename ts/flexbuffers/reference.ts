@@ -1,4 +1,4 @@
-import {fromByteWidth} from './bit-width-util.js';
+import {fromByteWidth, toByteWidth} from './bit-width-util.js';
 import {BitWidth} from './bit-width.js';
 import {fromUTF8Array} from './flexbuffers-util.js';
 import {
@@ -8,6 +8,7 @@ import {
   readFloat,
   readInt,
   readUInt,
+  validateByteRange,
 } from './reference-util.js';
 import {
   fixedTypedVectorElementSize,
@@ -22,6 +23,8 @@ import {
 } from './value-type-util.js';
 import {ValueType} from './value-type.js';
 
+const MAX_RECURSION_DEPTH = 64;
+
 export function toReference(buffer: ArrayBuffer): Reference {
   const len = buffer.byteLength;
 
@@ -31,6 +34,14 @@ export function toReference(buffer: ArrayBuffer): Reference {
 
   const dataView = new DataView(buffer);
   const rootByteWidth = dataView.getUint8(len - 1);
+  if (
+    rootByteWidth !== 1 &&
+    rootByteWidth !== 2 &&
+    rootByteWidth !== 4 &&
+    rootByteWidth !== 8
+  ) {
+    throw new Error(`Invalid root byte width: ${rootByteWidth}`);
+  }
   const packedType = dataView.getUint8(len - 2);
 
   let parentWidth = fromByteWidth(rootByteWidth);
@@ -50,6 +61,7 @@ export function toReference(buffer: ArrayBuffer): Reference {
     offset = len - w - 2; // no extra hacks
   }
 
+  validateByteRange(dataView, offset, toByteWidth(parentWidth));
   return new Reference(dataView, offset, parentWidth, packedType, '/');
 }
 
@@ -65,7 +77,10 @@ function valueForIndexWithKey(
 ): Reference {
   const _indirect = indirect(dataView, offset, parentWidth);
   const elementOffset = _indirect + index * byteWidth;
-  const packedType = dataView.getUint8(_indirect + length * byteWidth + index);
+  validateByteRange(dataView, elementOffset, byteWidth);
+  const typeOffset = _indirect + length * byteWidth + index;
+  validateByteRange(dataView, typeOffset, 1);
+  const packedType = dataView.getUint8(typeOffset);
   return new Reference(
     dataView,
     elementOffset,
@@ -178,8 +193,10 @@ export class Reference {
       this.valueType === ValueType.KEY
     ) {
       const begin = indirect(this.dataView, this.offset, this.parentWidth);
+      const len = this.length();
+      validateByteRange(this.dataView, begin, len);
       return fromUTF8Array(
-        new Uint8Array(this.dataView.buffer, begin, this.length()),
+        new Uint8Array(this.dataView.buffer, this.dataView.byteOffset + begin, len),
       );
     }
     return null;
@@ -188,7 +205,13 @@ export class Reference {
   blobValue(): Uint8Array | null {
     if (this.isBlob()) {
       const begin = indirect(this.dataView, this.offset, this.parentWidth);
-      return new Uint8Array(this.dataView.buffer, begin, this.length());
+      const len = this.length();
+      validateByteRange(this.dataView, begin, len);
+      return new Uint8Array(
+        this.dataView.buffer,
+        this.dataView.byteOffset + begin,
+        len,
+      );
     }
     return null;
   }
@@ -263,41 +286,97 @@ export class Reference {
       return this._length;
     }
     if (isFixedTypedVector(this.valueType)) {
-      this._length = fixedTypedVectorElementSize(this.valueType);
+      const len = fixedTypedVectorElementSize(this.valueType);
+      const _indirect = indirect(this.dataView, this.offset, this.parentWidth);
+      validateByteRange(this.dataView, _indirect, len * this.byteWidth);
+      this._length = len;
     } else if (
       this.valueType === ValueType.BLOB ||
       this.valueType === ValueType.MAP ||
       isAVector(this.valueType)
     ) {
-      this._length = readUInt(
+      const _indirect = indirect(this.dataView, this.offset, this.parentWidth);
+      if (_indirect < this.byteWidth) {
+        throw new Error(
+          `Invalid size offset: indirect ${_indirect}, byteWidth ${this.byteWidth}`,
+        );
+      }
+      const rawSize = readUInt(
         this.dataView,
-        indirect(this.dataView, this.offset, this.parentWidth) - this.byteWidth,
+        _indirect - this.byteWidth,
         fromByteWidth(this.byteWidth),
-      ) as number;
+      );
+      if (
+        typeof rawSize === 'bigint' &&
+        (rawSize < 0n || rawSize > BigInt(Number.MAX_SAFE_INTEGER))
+      ) {
+        throw new Error(`Invalid FlexBuffers length: ${rawSize}`);
+      }
+      const len = Number(rawSize);
+      const elementStride =
+        this.valueType === ValueType.BLOB ? 1 : this.byteWidth;
+      if (
+        !Number.isSafeInteger(len) ||
+        len < 0 ||
+        len > Math.floor((this.dataView.byteLength - _indirect) / elementStride)
+      ) {
+        throw new Error(
+          `FlexBuffers length out of bounds: length ${len}, offset ${_indirect}, byteLength ${this.dataView.byteLength}`,
+        );
+      }
+      this._length = len;
     } else if (this.valueType === ValueType.NULL) {
       this._length = 0;
     } else if (this.valueType === ValueType.STRING) {
       const _indirect = indirect(this.dataView, this.offset, this.parentWidth);
       let sizeByteWidth = this.byteWidth;
-      size = readUInt(
-        this.dataView,
-        _indirect - sizeByteWidth,
-        fromByteWidth(this.byteWidth),
-      );
-      while (this.dataView.getInt8(_indirect + (size as number)) !== 0) {
-        sizeByteWidth <<= 1;
+      let resolvedSize = -1;
+      while (sizeByteWidth <= 8) {
+        if (_indirect < sizeByteWidth) {
+          throw new Error(
+            `Invalid string size offset: indirect ${_indirect}, sizeByteWidth ${sizeByteWidth}`,
+          );
+        }
         size = readUInt(
           this.dataView,
           _indirect - sizeByteWidth,
-          fromByteWidth(this.byteWidth),
+          fromByteWidth(sizeByteWidth),
+        );
+        if (
+          typeof size === 'bigint' &&
+          (size < 0n || size > BigInt(Number.MAX_SAFE_INTEGER))
+        ) {
+          throw new Error(`Invalid string length: ${size}`);
+        }
+        const candidate = Number(size);
+        if (
+          Number.isSafeInteger(candidate) &&
+          candidate >= 0 &&
+          _indirect + candidate < this.dataView.byteLength &&
+          this.dataView.getInt8(_indirect + candidate) === 0
+        ) {
+          resolvedSize = candidate;
+          break;
+        }
+        sizeByteWidth <<= 1;
+      }
+      if (resolvedSize < 0) {
+        throw new Error(
+          `Unterminated or out-of-bounds FlexBuffers string at offset ${_indirect}`,
         );
       }
-      this._length = size as number;
+      this._length = resolvedSize;
     } else if (this.valueType === ValueType.KEY) {
       const _indirect = indirect(this.dataView, this.offset, this.parentWidth);
-      size = 1;
-      while (this.dataView.getInt8(_indirect + size) !== 0) {
+      size = 0;
+      while (
+        _indirect + size < this.dataView.byteLength &&
+        this.dataView.getInt8(_indirect + size) !== 0
+      ) {
         size++;
+      }
+      if (_indirect + size >= this.dataView.byteLength) {
+        throw new Error(`Unterminated FlexBuffers key at offset ${_indirect}`);
       }
       this._length = size;
     } else {
@@ -307,11 +386,20 @@ export class Reference {
   }
 
   toObject(): unknown {
+    return this.toObjectWithDepth(0, MAX_RECURSION_DEPTH);
+  }
+
+  private toObjectWithDepth(depth: number, maxDepth: number): unknown {
+    if (depth > maxDepth) {
+      throw new Error(
+        `Maximum FlexBuffers recursion depth (${maxDepth}) exceeded at ${this.path}`,
+      );
+    }
     const length = this.length();
     if (this.isVector()) {
       const result = [];
       for (let i = 0; i < length; i++) {
-        result.push(this.get(i).toObject());
+        result.push(this.get(i).toObjectWithDepth(depth + 1, maxDepth));
       }
       return result;
     }
@@ -334,7 +422,7 @@ export class Reference {
           this.byteWidth,
           length,
           this.path,
-        ).toObject();
+        ).toObjectWithDepth(depth + 1, maxDepth);
       }
       return result;
     }

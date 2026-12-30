@@ -1,6 +1,8 @@
 // Run this using JavaScriptTest.sh
 import assert from 'assert'
 import * as flexbuffers from 'flatbuffers/js/flexbuffers.js'
+import {Reference} from 'flatbuffers/js/flexbuffers/reference.js'
+import {indirect, validateOffset} from 'flatbuffers/js/flexbuffers/reference-util.js'
 import fs from 'fs'
 
 function main() {
@@ -15,6 +17,7 @@ function main() {
   testDeduplicationOff();
   testBugWhereOffestWereStoredAsIntInsteadOfUInt();
   testRootVector();
+  testBoundsAndSliceSafety();
 
   console.log('FlexBuffers test: completed successfully');
 }
@@ -440,6 +443,83 @@ function testBugWhereOffestWereStoredAsIntInsteadOfUInt() {
   assert.strictEqual(ref.length(), 8);
   assert.strictEqual(ref.get('channels_in').numericValue(), 64);
   assert.strictEqual(ref.get('padding').isNumber(), true);
+}
+
+function testBoundsAndSliceSafety() {
+  // 1. Sliced DataView must not leak bytes from before view.byteOffset.
+  function wrapWithPrefix(encoded) {
+    const prefix = new TextEncoder().encode('SECRET!!');
+    const combined = new Uint8Array(prefix.length + encoded.length);
+    combined.set(prefix, 0);
+    combined.set(encoded, prefix.length);
+    const dv = new DataView(combined.buffer, prefix.length, encoded.length);
+    const len = dv.byteLength;
+    const rootByteWidth = dv.getUint8(len - 1);
+    const packedType = dv.getUint8(len - 2);
+    let w = 1;
+    while ((1 << (w * 8)) <= len && w < 8) w <<= 1;
+    const parentWidth = w === 1 ? 0 : w === 2 ? 1 : w === 4 ? 2 : 3;
+    const rootType = packedType >> 2;
+    const isRootContainer =
+        rootType === 5 || rootType === 9 || rootType === 10 || rootType === 25;
+    const offset = isRootContainer ? len - w - 2 : len - rootByteWidth - 2;
+    const pw = isRootContainer ? parentWidth :
+        (rootByteWidth === 1 ? 0 : rootByteWidth === 2 ? 1 :
+            rootByteWidth === 4 ? 2 : 3);
+    return new Reference(dv, offset, pw, packedType, '/');
+  }
+
+  assert.strictEqual(
+      wrapWithPrefix(flexbuffers.encode('hello')).stringValue(), 'hello');
+  assert.deepStrictEqual(
+      wrapWithPrefix(flexbuffers.encode(new Uint8Array([1, 2, 3, 4])))
+          .blobValue(),
+      new Uint8Array([1, 2, 3, 4]));
+  assert.deepStrictEqual(
+      wrapWithPrefix(flexbuffers.encode({alpha: 'beta'})).toObject(),
+      {alpha: 'beta'});
+
+  // 2. validateOffset must check full byteWidth, not raw BitWidth enum.
+  const tiny = new DataView(new Uint8Array(4).buffer);
+  assert.throws(() => validateOffset(tiny, 2, 2)); // 32-bit read at offset 2
+  assert.throws(() => validateOffset(tiny, -1, 0));
+
+  // 3. indirect() rejects zero (self-cycle) and out-of-bounds steps.
+  const selfCycle = new DataView(new Uint8Array([0, 0, 0, 0]).buffer);
+  assert.throws(() => indirect(selfCycle, 0, 0));
+  const backwardOob = new DataView(new Uint8Array([5, 5, 5, 5]).buffer);
+  assert.throws(() => indirect(backwardOob, 2, 0));
+
+  // 4. Truncated/invalid root metadata is rejected.
+  assert.throws(() => flexbuffers.toReference(new Uint8Array([0, 0, 9]).buffer));
+  assert.throws(() => flexbuffers.toReference(new Uint8Array([1, 4, 4]).buffer));
+
+  // 5. Unterminated STRING terminates with an error instead of looping forever.
+  // [len=3, 'a', 'b', 'c', 'X'(not NUL), step=4, packedType=(5<<2)|0=20, bw=1]
+  const badStr = new Uint8Array([3, 97, 98, 99, 88, 4, 20, 1]).buffer;
+  assert.throws(() => flexbuffers.toObject(badStr));
+
+  // 6. Empty KEY has length 0 and unterminated KEY is rejected.
+  const emptyKeyBuf = new Uint8Array([0, 1, 16, 1]).buffer; // KEY '' (4<<2=16)
+  const emptyKeyRef = flexbuffers.toReference(emptyKeyBuf);
+  assert.strictEqual(emptyKeyRef.length(), 0);
+  assert.strictEqual(emptyKeyRef.stringValue(), '');
+  const badKey = new Uint8Array([97, 98, 2, 16, 1]).buffer;
+  assert.throws(() => flexbuffers.toReference(badKey).length());
+
+  // 7. Oversized BLOB/VECTOR length is rejected immediately.
+  const hugeBlob = new Uint8Array([255, 1, 1, 100, 1]).buffer;
+  assert.throws(() => flexbuffers.toObject(hugeBlob));
+  const hugeVec = new Uint8Array([255, 1, 1, 40, 1]).buffer;
+  assert.throws(() => flexbuffers.toObject(hugeVec));
+
+  // 8. Deeply nested containers fail closed instead of overflowing the stack.
+  let nested = 42;
+  for (let i = 0; i < 70; i++) {
+    nested = [nested];
+  }
+  const deepBuf = flexbuffers.encode(nested).buffer;
+  assert.throws(() => flexbuffers.toObject(deepBuf), /recursion depth/i);
 }
 
 main();
