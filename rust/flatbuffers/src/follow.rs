@@ -16,6 +16,12 @@
 
 use core::marker::PhantomData;
 
+/// Returns whether `buf[loc..loc + len]` is in bounds without overflowing.
+#[inline]
+pub(crate) fn is_in_bounds(buf: &[u8], loc: usize, len: usize) -> bool {
+    loc.checked_add(len).map_or(false, |end| end <= buf.len())
+}
+
 /// Follow is a trait that allows us to access FlatBuffers in a declarative,
 /// type safe, and fast way. They compile down to almost no code (after
 /// optimizations). Conceptually, Follow lifts the offset-based access
@@ -51,6 +57,7 @@ impl<'a, T: Follow<'a> + 'a> FollowStart<T> {
     /// `buf[loc..]` must contain a valid value of `T`
     #[inline]
     pub unsafe fn self_follow(&'a self, buf: &'a [u8], loc: usize) -> T::Inner {
+        debug_assert!(loc < buf.len(), "Follow location out of bounds");
         T::follow(buf, loc)
     }
 }
@@ -58,6 +65,7 @@ impl<'a, T: Follow<'a>> Follow<'a> for FollowStart<T> {
     type Inner = T::Inner;
     #[inline]
     unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+        debug_assert!(loc < buf.len(), "Follow location out of bounds");
         T::follow(buf, loc)
     }
 }
