@@ -157,6 +157,34 @@ void NestedStructKeyInStructTest() {
           static_cast<const Fruit*>(nullptr));
 }
 
+void StructArrayInNestedKeyTest() {
+  const uint8_t origin[] = {0, 0, 1};
+  const Rice samples[] = {Rice(1), Rice(2)};
+  const Rice other_samples[] = {Rice(1), Rice(3)};
+  // The second sample's origin takes precedence over its lower quantity.
+  const Rice other_origin[] = {Rice(1), Rice(make_span(origin), 2)};
+  const Rice last_samples[] = {Rice(2), Rice(1)};
+  const RiceBatch first(make_span(samples), 1);
+  const RiceBatch second(make_span(samples), 2);
+  const RiceBatch third(make_span(other_samples), 1);
+  const RiceBatch fourth(make_span(other_origin), 1);
+  const RiceBatch fifth(make_span(last_samples), 1);
+  std::vector<Shipment> shipments = {Shipment(third), Shipment(first),
+                                     Shipment(fifth), Shipment(fourth),
+                                     Shipment(second)};
+
+  FlatBufferBuilder fbb;
+  const auto offset = fbb.CreateVectorOfSortedStructs(&shipments);
+  const auto* sorted = GetTemporaryPointer(fbb, offset);
+  TEST_EQ(5u, sorted->size());
+  TEST_EQ(sorted->Get(0), sorted->LookupByKey(first));
+  TEST_EQ(sorted->Get(1), sorted->LookupByKey(second));
+  TEST_EQ(sorted->Get(2), sorted->LookupByKey(third));
+  TEST_EQ(sorted->Get(3), sorted->LookupByKey(fourth));
+  TEST_EQ(sorted->Get(4), sorted->LookupByKey(fifth));
+  TEST_NULL(sorted->LookupByKey(RiceBatch(make_span(other_samples), 2)));
+}
+
 void FixedSizedStructArrayKeyInStructTest() {
   flatbuffers::FlatBufferBuilder fbb;
   std::vector<Grain> grains;

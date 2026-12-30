@@ -7,6 +7,7 @@ namespace tests {
 void FixedSizedScalarKeyInStructTest();
 void StructKeyInStructTest();
 void NestedStructKeyInStructTest();
+void StructArrayInNestedKeyTest();
 void FixedSizedStructArrayKeyInStructTest();
 
 }  // namespace tests
