@@ -1594,6 +1594,55 @@ class EncoderTest(unittest.TestCase):
     fbb.Int(420)
     fbb.Finish()
 
+  def test_bounds_validation(self):
+    # Invalid root byte widths and truncated root metadata.
+    for bad_width in (0, 3, 5, 9):
+      with self.assertRaises(ValueError):
+        flexbuffers.GetRoot(bytes([0, 4, bad_width]))
+    with self.assertRaises(ValueError):
+      flexbuffers.GetRoot(b'\x00\x04\x08')
+
+    # Buf rejects out-of-bounds offsets, negative wraparound, and bad indirect.
+    with self.assertRaises(ValueError):
+      flexbuffers.Buf(b'\x00\x01', -3)
+    with self.assertRaises(ValueError):
+      flexbuffers.Buf(b'\x00\x01', 3)
+    with self.assertRaises(ValueError):
+      flexbuffers.Buf(b'\x00\x01', 0).Slice(-1)
+    with self.assertRaises(ValueError):
+      flexbuffers.Buf(b'\x01', 0).Indirect(0, 1)
+    with self.assertRaises(ValueError):
+      flexbuffers.Buf(b'\x05\x05\x05\x05', 2).Indirect(0, 1)
+    with self.assertRaises(ValueError):
+      flexbuffers.Buf(b'\x01', 0).Indirect(0, 3)
+    # step == 0 is valid in FlexBuffers for empty containers (points past size).
+    self.assertEqual(flexbuffers.Buf(b'\x00\x00', 1).Indirect(0, 1)._offset, 1)
+
+    # Buf.__setitem__ with int writes value, not key index.
+    mutable = bytearray(b'\xaa\xbb\xcc')
+    flexbuffers.Buf(mutable, 1)[1] = 0x42
+    self.assertEqual(mutable, bytearray(b'\xaa\xbb\x42'))
+
+    # Unterminated Key raises ValueError.
+    with self.assertRaises(ValueError):
+      len(flexbuffers.Key(flexbuffers.Buf(b'abc', 0), 1))
+
+    # Oversized Blob / String / Vector / TypedVector and unterminated String.
+    with self.assertRaises(ValueError):
+      flexbuffers.Blob(flexbuffers.Buf(b'\xff\x01\x02', 1), 1)
+    with self.assertRaises(ValueError):
+      flexbuffers.String(flexbuffers.Buf(b'\x03abcX', 1), 1)
+    with self.assertRaises(ValueError):
+      flexbuffers.Vector(flexbuffers.Buf(b'\xff\x01\x02', 1), 1)
+    with self.assertRaises(ValueError):
+      flexbuffers.TypedVector(flexbuffers.Buf(b'\xff\x01\x02', 1), 1, Type.INT)
+
+    # Map.Keys validates header space and byte width.
+    with self.assertRaises(ValueError):
+      _ = flexbuffers.Map(flexbuffers.Buf(b'\x00\x00', 1), 1).Keys
+    with self.assertRaises(ValueError):
+      _ = flexbuffers.Map(flexbuffers.Buf(b'\x01\x03\x00\x00', 3), 1).Keys
+
 
 if __name__ == '__main__':
   unittest.main()
