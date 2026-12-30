@@ -26,7 +26,7 @@ namespace flatbuffers {
 
 namespace {
 
-static void ForAllEnums(
+inline void ForAllEnums(
     const flatbuffers::Vector<flatbuffers::Offset<reflection::Enum>>* enums,
     std::function<void(const reflection::Enum*)> func) {
   for (auto it = enums->cbegin(); it != enums->cend(); ++it) {
@@ -34,7 +34,7 @@ static void ForAllEnums(
   }
 }
 
-static void ForAllObjects(
+inline void ForAllObjects(
     const flatbuffers::Vector<flatbuffers::Offset<reflection::Object>>* objects,
     std::function<void(const reflection::Object*)> func) {
   for (auto it = objects->cbegin(); it != objects->cend(); ++it) {
@@ -42,7 +42,7 @@ static void ForAllObjects(
   }
 }
 
-static void ForAllEnumValues(
+inline void ForAllEnumValues(
     const reflection::Enum* enum_def,
     std::function<void(const reflection::EnumVal*)> func) {
   for (auto it = enum_def->values()->cbegin(); it != enum_def->values()->cend();
@@ -51,7 +51,7 @@ static void ForAllEnumValues(
   }
 }
 
-static void ForAllDocumentation(
+inline void ForAllDocumentation(
     const flatbuffers::Vector<flatbuffers::Offset<flatbuffers::String>>*
         documentation,
     std::function<void(const flatbuffers::String*)> func) {
@@ -65,7 +65,7 @@ static void ForAllDocumentation(
 
 // Maps the field index into object->fields() to the field's ID (the ith element
 // in the return vector).
-static std::vector<uint32_t> FieldIdToIndex(const reflection::Object* object) {
+inline std::vector<uint32_t> FieldIdToIndex(const reflection::Object* object) {
   std::vector<uint32_t> field_index_by_id;
   field_index_by_id.resize(object->fields()->size());
 
@@ -78,23 +78,23 @@ static std::vector<uint32_t> FieldIdToIndex(const reflection::Object* object) {
   return field_index_by_id;
 }
 
-static bool IsStructOrTable(const reflection::BaseType base_type) {
+inline bool IsStructOrTable(const reflection::BaseType base_type) {
   return base_type == reflection::Obj;
 }
 
-static bool IsFloatingPoint(const reflection::BaseType base_type) {
+inline bool IsFloatingPoint(const reflection::BaseType base_type) {
   return base_type == reflection::Float || base_type == reflection::Double;
 }
 
-static bool IsBool(const reflection::BaseType base_type) {
+inline bool IsBool(const reflection::BaseType base_type) {
   return base_type == reflection::Bool;
 }
 
-static bool IsSingleByte(const reflection::BaseType base_type) {
+inline bool IsSingleByte(const reflection::BaseType base_type) {
   return base_type >= reflection::UType && base_type <= reflection::UByte;
 }
 
-static bool IsVector(const reflection::BaseType base_type) {
+inline bool IsVector(const reflection::BaseType base_type) {
   return base_type == reflection::Vector;
 }
 
@@ -125,8 +125,14 @@ class BaseBfbsGenerator : public CodeGenerator {
     // things in the root schema (e.g., indexing the objects).
     schema_ = reflection::GetSchema(buffer);
 
+    if (!ValidateSchemaTypes()) {
+      schema_ = nullptr;
+      return FAILED_VERIFICATION;
+    }
+
     const uint64_t advance_features = schema_->advanced_features();
     if (advance_features > SupportedAdvancedFeatures()) {
+      schema_ = nullptr;
       return FAILED_VERIFICATION;
     }
 
@@ -136,6 +142,37 @@ class BaseBfbsGenerator : public CodeGenerator {
   }
 
  protected:
+  bool ValidateSchemaTypes() const {
+    if (!schema_ || !schema_->objects() || !schema_->enums()) {
+      return false;
+    }
+    for (const reflection::Object* object : *schema_->objects()) {
+      if (!object || !object->fields()) {
+        return false;
+      }
+      for (const reflection::Field* field : *object->fields()) {
+        const reflection::Type* type = field ? field->type() : nullptr;
+        if (!type) {
+          return false;
+        }
+        const bool is_obj = IsStructOrTable(type->base_type()) ||
+                            ((IsVector(type->base_type()) ||
+                              type->base_type() == reflection::Array) &&
+                             IsStructOrTable(type->element()));
+        if (is_obj) {
+          if (!GetObjectByIndex(type->index())) {
+            return false;
+          }
+        } else if (type->index() >= 0) {
+          if (!GetEnumByIndex(type->index())) {
+            return false;
+          }
+        }
+      }
+    }
+    return true;
+  }
+
   // GetObject returns the underlying object struct of the given type
   // if element_type is true and GetObject is a list of objects then
   // GetObject will correctly return the object struct of the vector's elements
@@ -200,8 +237,11 @@ class BaseBfbsGenerator : public CodeGenerator {
   bool IsStruct(const reflection::Type* type, bool use_element = false) const {
     const reflection::BaseType base_type =
         use_element ? type->element() : type->base_type();
-    return IsStructOrTable(base_type) &&
-           GetObjectByIndex(type->index())->is_struct();
+    if (!IsStructOrTable(base_type)) {
+      return false;
+    }
+    const reflection::Object* obj = GetObjectByIndex(type->index());
+    return obj != nullptr && obj->is_struct();
   }
 
   const reflection::Schema* schema_;

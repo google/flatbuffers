@@ -145,6 +145,7 @@ cc_test(
         ":native_type_test_cc_fbs",
         ":union_vector_field_case_test_cc_fbs",
         "//:flatbuffers",
+        "//src:bfbs_gen",
         "//src:generate_fbs",
     ],
 )
