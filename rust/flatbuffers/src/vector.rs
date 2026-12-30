@@ -24,7 +24,7 @@ use core::mem::{align_of, size_of};
 use core::str::from_utf8_unchecked;
 
 use crate::endian_scalar::read_scalar_at;
-use crate::follow::Follow;
+use crate::follow::{is_in_bounds, Follow};
 use crate::primitives::*;
 
 pub struct Vector<'a, T: 'a>(&'a [u8], usize, PhantomData<T>);
@@ -96,9 +96,14 @@ impl<'a, T: Follow<'a> + 'a> Vector<'a, T> {
         assert!(idx < self.len());
         let sz = size_of::<T>();
         debug_assert!(sz > 0);
+        let loc = self.1 as usize + SIZE_UOFFSET + sz * idx;
+        debug_assert!(
+            is_in_bounds(self.0, loc, sz),
+            "Follow location out of bounds"
+        );
         // Safety:
         // Valid vector at time of construction, verified that idx < element count
-        unsafe { T::follow(self.0, self.1 as usize + SIZE_UOFFSET + sz * idx) }
+        unsafe { T::follow(self.0, loc) }
     }
 
     #[inline(always)]
@@ -168,8 +173,17 @@ pub unsafe fn follow_cast_ref<'a, T: Sized + 'a>(buf: &'a [u8], loc: usize) -> &
 impl<'a> Follow<'a> for &'a str {
     type Inner = &'a str;
     unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+        debug_assert!(
+            is_in_bounds(buf, loc, SIZE_UOFFSET),
+            "Follow location out of bounds"
+        );
         let len = read_scalar_at::<UOffsetT>(buf, loc) as usize;
-        let slice = &buf[loc + SIZE_UOFFSET..loc + SIZE_UOFFSET + len];
+        let start = loc + SIZE_UOFFSET;
+        debug_assert!(
+            is_in_bounds(buf, start, len),
+            "Follow location out of bounds"
+        );
+        let slice = &buf[start..start + len];
         from_utf8_unchecked(slice)
     }
 }
@@ -177,8 +191,17 @@ impl<'a> Follow<'a> for &'a str {
 impl<'a> Follow<'a> for &'a [u8] {
     type Inner = &'a [u8];
     unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+        debug_assert!(
+            is_in_bounds(buf, loc, SIZE_UOFFSET),
+            "Follow location out of bounds"
+        );
         let len = read_scalar_at::<UOffsetT>(buf, loc) as usize;
-        &buf[loc + SIZE_UOFFSET..loc + SIZE_UOFFSET + len]
+        let start = loc + SIZE_UOFFSET;
+        debug_assert!(
+            is_in_bounds(buf, start, len),
+            "Follow location out of bounds"
+        );
+        &buf[start..start + len]
     }
 }
 
@@ -186,6 +209,10 @@ impl<'a> Follow<'a> for &'a [u8] {
 impl<'a, T: Follow<'a> + 'a> Follow<'a> for Vector<'a, T> {
     type Inner = Vector<'a, T>;
     unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+        debug_assert!(
+            is_in_bounds(buf, loc, SIZE_UOFFSET),
+            "Follow location out of bounds"
+        );
         Vector::new(buf, loc)
     }
 }
@@ -248,6 +275,10 @@ impl<'a, T: Follow<'a> + 'a> Iterator for VectorIter<'a, T> {
         if self.remaining == 0 {
             None
         } else {
+            debug_assert!(
+                is_in_bounds(self.buf, self.loc, sz),
+                "Follow location out of bounds"
+            );
             // Safety:
             // VectorIter can only be created from a contiguous sequence of `items_num`
             // And remaining is initialized to `items_num`
@@ -288,10 +319,15 @@ impl<'a, T: Follow<'a> + 'a> DoubleEndedIterator for VectorIter<'a, T> {
             None
         } else {
             self.remaining -= 1;
+            let loc = self.loc + sz * self.remaining;
+            debug_assert!(
+                is_in_bounds(self.buf, loc, sz),
+                "Follow location out of bounds"
+            );
             // Safety:
             // VectorIter can only be created from a contiguous sequence of `items_num`
             // And remaining is initialized to `items_num`
-            Some(unsafe { T::follow(self.buf, self.loc + sz * self.remaining) })
+            Some(unsafe { T::follow(self.buf, loc) })
         }
     }
 

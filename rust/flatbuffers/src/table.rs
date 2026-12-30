@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-use crate::follow::Follow;
+use crate::follow::{is_in_bounds, Follow};
 use crate::primitives::*;
 use crate::vtable::VTable;
 
@@ -66,7 +66,9 @@ impl<'a> Table<'a> {
         if o == 0 {
             return default;
         }
-        Some(<T>::follow(self.buf, self.loc + o))
+        let loc = self.loc + o;
+        debug_assert!(loc < self.buf.len(), "Follow location out of bounds");
+        Some(<T>::follow(self.buf, loc))
     }
 }
 
@@ -74,6 +76,10 @@ impl<'a> Follow<'a> for Table<'a> {
     type Inner = Table<'a>;
     #[inline]
     unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+        debug_assert!(
+            is_in_bounds(buf, loc, SIZE_SOFFSET),
+            "Follow location out of bounds"
+        );
         Table { buf, loc }
     }
 }

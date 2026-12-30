@@ -19,7 +19,7 @@ use core::mem::size_of;
 use core::ops::Deref;
 
 use crate::endian_scalar::{emplace_scalar, read_scalar, read_scalar_at};
-use crate::follow::Follow;
+use crate::follow::{is_in_bounds, Follow};
 use crate::push::Push;
 
 pub const FLATBUFFERS_MAX_BUFFER_SIZE: usize = (1u64 << 31) as usize;
@@ -175,6 +175,10 @@ impl<'a, T: Follow<'a>> Follow<'a> for ForwardsUOffset<T> {
     type Inner = T::Inner;
     #[inline(always)]
     unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+        debug_assert!(
+            is_in_bounds(buf, loc, SIZE_UOFFSET),
+            "Follow location out of bounds"
+        );
         let slice = &buf[loc..loc + SIZE_UOFFSET];
         let off = read_scalar::<u32>(slice) as usize;
         T::follow(buf, loc + off)
@@ -196,6 +200,10 @@ impl<'a, T: Follow<'a>> Follow<'a> for ForwardsVOffset<T> {
     type Inner = T::Inner;
     #[inline(always)]
     unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+        debug_assert!(
+            is_in_bounds(buf, loc, SIZE_VOFFSET),
+            "Follow location out of bounds"
+        );
         let slice = &buf[loc..loc + SIZE_VOFFSET];
         let off = read_scalar::<VOffsetT>(slice) as usize;
         T::follow(buf, loc + off)
@@ -226,6 +234,10 @@ impl<'a, T: Follow<'a>> Follow<'a> for BackwardsSOffset<T> {
     type Inner = T::Inner;
     #[inline(always)]
     unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+        debug_assert!(
+            is_in_bounds(buf, loc, SIZE_SOFFSET),
+            "Follow location out of bounds"
+        );
         let slice = &buf[loc..loc + SIZE_SOFFSET];
         let off = read_scalar::<SOffsetT>(slice);
         T::follow(buf, (loc as SOffsetT - off) as usize)
@@ -248,6 +260,10 @@ impl<'a, T: Follow<'a> + 'a> Follow<'a> for SkipSizePrefix<T> {
     type Inner = T::Inner;
     #[inline(always)]
     unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+        debug_assert!(
+            is_in_bounds(buf, loc, SIZE_SIZEPREFIX),
+            "Follow location out of bounds"
+        );
         T::follow(buf, loc + SIZE_SIZEPREFIX)
     }
 }
@@ -259,6 +275,10 @@ impl<'a, T: Follow<'a> + 'a> Follow<'a> for SkipRootOffset<T> {
     type Inner = T::Inner;
     #[inline(always)]
     unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+        debug_assert!(
+            is_in_bounds(buf, loc, SIZE_UOFFSET),
+            "Follow location out of bounds"
+        );
         T::follow(buf, loc + SIZE_UOFFSET)
     }
 }
@@ -270,6 +290,10 @@ impl<'a> Follow<'a> for FileIdentifier {
     type Inner = &'a [u8];
     #[inline(always)]
     unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+        debug_assert!(
+            is_in_bounds(buf, loc, FILE_IDENTIFIER_LENGTH),
+            "Follow location out of bounds"
+        );
         &buf[loc..loc + FILE_IDENTIFIER_LENGTH]
     }
 }
@@ -282,6 +306,10 @@ impl<'a, T: Follow<'a> + 'a> Follow<'a> for SkipFileIdentifier<T> {
     type Inner = T::Inner;
     #[inline(always)]
     unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+        debug_assert!(
+            is_in_bounds(buf, loc, FILE_IDENTIFIER_LENGTH),
+            "Follow location out of bounds"
+        );
         T::follow(buf, loc + FILE_IDENTIFIER_LENGTH)
     }
 }
@@ -290,6 +318,7 @@ impl<'a> Follow<'a> for bool {
     type Inner = bool;
     #[inline(always)]
     unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+        debug_assert!(is_in_bounds(buf, loc, 1), "Follow location out of bounds");
         read_scalar_at::<u8>(buf, loc) != 0
     }
 }
@@ -305,6 +334,10 @@ macro_rules! impl_follow_for_endian_scalar {
             type Inner = $ty;
             #[inline(always)]
             unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+                debug_assert!(
+                    is_in_bounds(buf, loc, size_of::<$ty>()),
+                    "Follow location out of bounds"
+                );
                 read_scalar_at::<$ty>(buf, loc)
             }
         }

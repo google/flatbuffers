@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-use crate::follow::Follow;
+use crate::follow::{is_in_bounds, Follow};
 use crate::vector::VectorIter;
 use crate::EndianScalar;
 use core::fmt::{Debug, Formatter, Result};
@@ -65,9 +65,14 @@ impl<'a, T: Follow<'a> + 'a, const N: usize> Array<'a, T, N> {
     pub fn get(&self, idx: usize) -> T::Inner {
         assert!(idx < N);
         let sz = size_of::<T>();
+        let loc = sz * idx;
+        debug_assert!(
+            is_in_bounds(self.0, loc, sz),
+            "Follow location out of bounds"
+        );
         // Safety:
         // self.0 was valid for length `N` on construction and have verified `idx < N`
-        unsafe { T::follow(self.0, sz * idx) }
+        unsafe { T::follow(self.0, loc) }
     }
 
     #[inline(always)]
@@ -89,7 +94,9 @@ impl<'a, T: Follow<'a> + 'a, const N: usize> Follow<'a> for Array<'a, T, N> {
     type Inner = Array<'a, T, N>;
     #[inline(always)]
     unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
-        Array::new(&buf[loc..loc + N * size_of::<T>()])
+        let sz = N * size_of::<T>();
+        debug_assert!(is_in_bounds(buf, loc, sz), "Follow location out of bounds");
+        Array::new(&buf[loc..loc + sz])
     }
 }
 

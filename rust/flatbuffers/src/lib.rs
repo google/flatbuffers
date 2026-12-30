@@ -39,6 +39,8 @@ mod array;
 mod builder;
 mod endian_scalar;
 mod follow;
+#[doc(hidden)]
+pub mod gencode;
 mod get_root;
 mod primitives;
 mod push;
