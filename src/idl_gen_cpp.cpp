@@ -2419,10 +2419,13 @@ class CppGenerator : public BaseGenerator {
 
     switch (field.value.type.base_type) {
       case BASE_TYPE_UNION: {
-        code_.SetValue("ENUM_NAME", field.value.type.enum_def->name);
+        code_.SetValue(
+            "VERIFY_FN",
+            WrapInNameSpace(field.value.type.enum_def->defined_namespace,
+                            "Verify" + field.value.type.enum_def->name));
         code_.SetValue("SUFFIX", UnionTypeFieldSuffix());
         code_ +=
-            "{{PRE}}Verify{{ENUM_NAME}}(verifier, {{NAME}}(), "
+            "{{PRE}}{{VERIFY_FN}}(verifier, {{NAME}}(), "
             "{{NAME}}{{SUFFIX}}())\\";
         break;
       }
@@ -2480,9 +2483,13 @@ class CppGenerator : public BaseGenerator {
             break;
           }
           case BASE_TYPE_UNION: {
-            code_.SetValue("ENUM_NAME", field.value.type.enum_def->name);
+            code_.SetValue(
+                "VERIFY_FN",
+                WrapInNameSpace(
+                    field.value.type.enum_def->defined_namespace,
+                    "Verify" + field.value.type.enum_def->name + "Vector"));
             code_ +=
-                "{{PRE}}Verify{{ENUM_NAME}}Vector(verifier, {{NAME}}(), "
+                "{{PRE}}{{VERIFY_FN}}(verifier, {{NAME}}(), "
                 "{{NAME}}_type())\\";
             break;
           }
@@ -3555,8 +3562,10 @@ class CppGenerator : public BaseGenerator {
       case BASE_TYPE_UNION: {
         return GenUnionUnpackVal(
             afield, invector ? "->Get(_i)" : "",
-            invector ? ("->GetEnum<" + type.enum_def->name + ">(_i)").c_str()
-                     : "");
+            invector
+                ? ("->GetEnum<" + WrapInNameSpace(*type.enum_def) + ">(_i)")
+                      .c_str()
+                : "");
       }
       default: {
         return val;

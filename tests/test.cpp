@@ -35,6 +35,7 @@
 #endif
 #include "alignment_test.h"
 #include "cross_namespace_pack_test_generated.h"
+#include "cross_namespace_union_vector_test_generated.h"
 #include "default_vectors_strings_test.h"
 #include "evolution_test.h"
 #include "flatbuffers/flatbuffers.h"
@@ -1778,6 +1779,38 @@ void UnionVectorFieldCaseTest() {
   TEST_ASSERT(unpacked.allStats == response.allStats);
 }
 
+// Verifier and UnPackTo() for cross-namespace unions and vectors of unions
+// must namespace-qualify Verify<Union>, Verify<Union>Vector, and GetEnum<>.
+void CrossNamespaceUnionVectorTest() {
+  CrossNsUnionDef::ItemAT a;
+  a.x = 11;
+  CrossNsUnionDef::ItemBT b;
+  b.y = 22;
+
+  CrossNsUnionUse::ContainerT container;
+  container.single_item.Set(a);
+  container.all_items.resize(2);
+  container.all_items[0].Set(a);
+  container.all_items[1].Set(b);
+
+  flatbuffers::FlatBufferBuilder fbb;
+  fbb.Finish(CrossNsUnionUse::Container::Pack(fbb, &container));
+
+  flatbuffers::Verifier verifier(fbb.GetBufferPointer(), fbb.GetSize());
+  TEST_ASSERT(CrossNsUnionUse::VerifyContainerBuffer(verifier));
+
+  auto* root =
+      flatbuffers::GetRoot<CrossNsUnionUse::Container>(fbb.GetBufferPointer());
+  TEST_EQ(root->all_items_type()->size(), 2);
+  TEST_EQ(root->all_items_type()->GetEnum<CrossNsUnionDef::Item>(1),
+          CrossNsUnionDef::Item_ItemB);
+
+  CrossNsUnionUse::ContainerT unpacked;
+  root->UnPackTo(&unpacked);
+  TEST_ASSERT(unpacked.single_item == container.single_item);
+  TEST_ASSERT(unpacked.all_items == container.all_items);
+}
+
 int FlatBufferTests(const std::string& tests_data_path) {
   // Run our various test suites:
 
@@ -1901,6 +1934,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   DefaultVectorsStringsTest();
   CrossNamespacePackTest();
   UnionVectorFieldCaseTest();
+  CrossNamespaceUnionVectorTest();
   return 0;
 }
 }  // namespace
