@@ -521,6 +521,12 @@ class TypedVector(Sized):
 class Map(Vector):
   """Data accessor for the encoded map bytes."""
 
+  __slots__ = ('_keys',)
+
+  def __init__(self, buf, byte_width, size=0):
+    super().__init__(buf, byte_width, size)
+    self._keys = None
+
   @staticmethod
   def CompareKeys(a, b):
     if isinstance(a, Ref):
@@ -541,6 +547,8 @@ class Map(Vector):
 
   @property
   def Keys(self):
+    if self._keys is not None:
+      return self._keys
     byte_width = _Unpack(
         U, self._buf[-2 * self._byte_width : -self._byte_width]
     )
@@ -549,13 +557,16 @@ class Map(Vector):
     # Map lookup binary-searches the keys, so the format requires them in
     # sorted order. Reject out-of-order keys instead of letting dict
     # conversion see entries that lookup cannot find. Equal (duplicate)
-    # keys are non-decreasing and remain accepted here.
+    # keys are non-decreasing and remain accepted here. The validated
+    # keys are cached so repeated lookups on this map stay O(log N)
+    # instead of re-validating all keys on every access.
     previous = None
     for key in keys:
       current = key.AsKeyBytes
       if previous is not None and current < previous:
         raise ValueError('FlexBuffers map keys are not sorted')
       previous = current
+    self._keys = keys
     return keys
 
   @property

@@ -1584,8 +1584,13 @@ class EncoderTest(unittest.TestCase):
     data = bytearray(flexbuffers.Dumps({'a': 1, 'b': 2}))
     self.assertEqual(flexbuffers.Loads(bytes(data)), {'a': 1, 'b': 2})
     root = flexbuffers.GetRoot(bytes(data))
-    self.assertEqual(root.AsMap['a'].Value, 1)
-    self.assertEqual(root.AsMap['b'].Value, 2)
+    root_map = root.AsMap
+    self.assertEqual(root_map['a'].Value, 1)
+    self.assertEqual(root_map['b'].Value, 2)
+    # Validated keys are cached on the map, so repeated lookups do not
+    # re-validate every key.
+    self.assertIs(root_map.Keys, root_map.Keys)
+    self.assertEqual(root_map['a'].Value, 1)
 
     # Swap the encoded key bytes so the keys are out of order ('b', 'a').
     # Dict conversion used to return both entries while lookup raised
