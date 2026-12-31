@@ -315,10 +315,18 @@ export class Reference {
       const len = Number(rawSize);
       const elementStride =
         this.valueType === ValueType.BLOB ? 1 : this.byteWidth;
+      const extraStride =
+        this.valueType === ValueType.MAP || this.valueType === ValueType.VECTOR
+          ? 1
+          : 0;
       if (
         !Number.isSafeInteger(len) ||
         len < 0 ||
-        len > Math.floor((this.dataView.byteLength - _indirect) / elementStride)
+        len >
+          Math.floor(
+            (this.dataView.byteLength - _indirect) /
+              (elementStride + extraStride),
+          )
       ) {
         throw new Error(
           `FlexBuffers length out of bounds: length ${len}, offset ${_indirect}, byteLength ${this.dataView.byteLength}`,

@@ -512,6 +512,10 @@ function testBoundsAndSliceSafety() {
   assert.throws(() => flexbuffers.toObject(hugeBlob));
   const hugeVec = new Uint8Array([255, 1, 1, 40, 1]).buffer;
   assert.throws(() => flexbuffers.toObject(hugeVec));
+  // VECTOR with len=2, byteWidth=1 needs 2 data bytes + 2 type-vector bytes (4 total);
+  // provide only 2 bytes at indirect offset to verify type-vector overhead is checked.
+  const truncVecTypes = new Uint8Array([2, 1, 2, 2, 40, 1]).buffer;
+  assert.throws(() => flexbuffers.toObject(truncVecTypes));
 
   // 8. Deeply nested containers fail closed instead of overflowing the stack.
   let nested = 42;
