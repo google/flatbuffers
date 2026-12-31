@@ -186,22 +186,35 @@ export class ByteBuffer {
     return result;
   }
 
+  private checkBounds_(offset: number, size: number): void {
+    if (offset < 0 || size < 0 || offset + size > this.bytes_.length) {
+      throw new RangeError('FlatBuffers: offset out of bounds.');
+    }
+  }
+
   /**
    * Look up a field in the vtable, return an offset into the object, or 0 if the
    * field is not present.
    */
   __offset(bb_pos: number, vtable_offset: number): Offset {
+    this.checkBounds_(bb_pos, SIZEOF_INT);
     const vtable = bb_pos - this.readInt32(bb_pos);
-    return vtable_offset < this.readUint16(vtable)
-      ? this.readUint16(vtable + vtable_offset)
-      : 0;
+    this.checkBounds_(vtable, 2);
+    if (vtable_offset < this.readUint16(vtable)) {
+      this.checkBounds_(vtable + vtable_offset, 2);
+      return this.readUint16(vtable + vtable_offset);
+    }
+    return 0;
   }
 
   /**
    * Initialize any Table-derived type to point to the union at the given offset.
    */
   __union(t: Table, offset: number): Table {
-    t.bb_pos = offset + this.readInt32(offset);
+    this.checkBounds_(offset, SIZEOF_INT);
+    const target = offset + this.readInt32(offset);
+    this.checkBounds_(target, SIZEOF_INT);
+    t.bb_pos = target;
     t.bb = this;
     return t;
   }
@@ -218,9 +231,12 @@ export class ByteBuffer {
    * @param opt_encoding Defaults to UTF16_STRING
    */
   __string(offset: number, opt_encoding?: Encoding): string | Uint8Array {
+    this.checkBounds_(offset, SIZEOF_INT);
     offset += this.readInt32(offset);
+    this.checkBounds_(offset, SIZEOF_INT);
     const length = this.readInt32(offset);
     offset += SIZEOF_INT;
+    this.checkBounds_(offset, length);
     const utf8bytes = this.bytes_.subarray(offset, offset + length);
     if (opt_encoding === Encoding.UTF8_BYTES) return utf8bytes;
     else return this.text_decoder_.decode(utf8bytes);
@@ -244,21 +260,35 @@ export class ByteBuffer {
    * Retrieve the relative offset stored at "offset"
    */
   __indirect(offset: Offset): Offset {
-    return offset + this.readInt32(offset);
+    this.checkBounds_(offset, SIZEOF_INT);
+    const target = offset + this.readInt32(offset);
+    this.checkBounds_(target, SIZEOF_INT);
+    return target;
   }
 
   /**
    * Get the start of data of a vector whose offset is stored at "offset" in this object.
    */
   __vector(offset: Offset): Offset {
-    return offset + this.readInt32(offset) + SIZEOF_INT; // data starts after the length
+    this.checkBounds_(offset, SIZEOF_INT);
+    const vec = offset + this.readInt32(offset);
+    this.checkBounds_(vec, SIZEOF_INT);
+    return vec + SIZEOF_INT; // data starts after the length
   }
 
   /**
    * Get the length of a vector whose offset is stored at "offset" in this object.
    */
   __vector_len(offset: Offset): Offset {
-    return this.readInt32(offset + this.readInt32(offset));
+    this.checkBounds_(offset, SIZEOF_INT);
+    const vec = offset + this.readInt32(offset);
+    this.checkBounds_(vec, SIZEOF_INT);
+    const len = this.readInt32(vec);
+    if (len < 0) {
+      throw new RangeError('FlatBuffers: negative vector length.');
+    }
+    this.checkBounds_(vec + SIZEOF_INT, len);
+    return len;
   }
 
   __has_identifier(ident: string): boolean {
