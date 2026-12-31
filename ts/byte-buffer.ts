@@ -262,7 +262,7 @@ export class ByteBuffer {
   __indirect(offset: Offset): Offset {
     this.checkBounds_(offset, SIZEOF_INT);
     const target = offset + this.readInt32(offset);
-    this.checkBounds_(target, 0);
+    this.checkBounds_(target, SIZEOF_INT);
     return target;
   }
 
@@ -287,6 +287,7 @@ export class ByteBuffer {
     if (len < 0) {
       throw new RangeError('FlatBuffers: negative vector length.');
     }
+    this.checkBounds_(vec + SIZEOF_INT, len);
     return len;
   }
 
