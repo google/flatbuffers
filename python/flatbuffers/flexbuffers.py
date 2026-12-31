@@ -545,7 +545,18 @@ class Map(Vector):
         U, self._buf[-2 * self._byte_width : -self._byte_width]
     )
     buf = self._buf.Indirect(-3 * self._byte_width, self._byte_width)
-    return TypedVector(buf, byte_width, Type.KEY)
+    keys = TypedVector(buf, byte_width, Type.KEY)
+    # Map lookup binary-searches the keys, so the format requires them in
+    # sorted order. Reject out-of-order keys instead of letting dict
+    # conversion see entries that lookup cannot find. Equal (duplicate)
+    # keys are non-decreasing and remain accepted here.
+    previous = None
+    for key in keys:
+      current = key.AsKeyBytes
+      if previous is not None and current < previous:
+        raise ValueError('FlexBuffers map keys are not sorted')
+      previous = current
+    return keys
 
   @property
   def Values(self):

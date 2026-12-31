@@ -1579,6 +1579,25 @@ class EncoderTest(unittest.TestCase):
     self.assertEqual(len(data), 30)
     self.assertEqual(flexbuffers.Loads(data), 10 * ['test'])
 
+  def test_unsorted_map_keys_rejected(self):
+    # Sorted control: dict conversion and binary-search lookup agree.
+    data = bytearray(flexbuffers.Dumps({'a': 1, 'b': 2}))
+    self.assertEqual(flexbuffers.Loads(bytes(data)), {'a': 1, 'b': 2})
+    root = flexbuffers.GetRoot(bytes(data))
+    self.assertEqual(root.AsMap['a'].Value, 1)
+    self.assertEqual(root.AsMap['b'].Value, 2)
+
+    # Swap the encoded key bytes so the keys are out of order ('b', 'a').
+    # Dict conversion used to return both entries while lookup raised
+    # KeyError for each present key.
+    index_a = data.index(b'a\x00')
+    index_b = data.index(b'b\x00')
+    data[index_a], data[index_b] = ord('b'), ord('a')
+    with self.assertRaises(ValueError):
+      flexbuffers.Loads(bytes(data))
+    with self.assertRaises(ValueError):
+      flexbuffers.GetRoot(bytes(data)).AsMap['a']
+
   def test_invalid_stack_size(self):
     fbb = flexbuffers.Builder()
 
