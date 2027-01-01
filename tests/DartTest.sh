@@ -34,6 +34,7 @@ cp monster_test.fbs ../dart/test
 cd ../dart
 
 ../flatc --dart --gen-object-api -o ./test ./test/enums.fbs
+../flatc --dart --gen-object-api -I ../tests/include_test -o ./test ./test/imported_enum.fbs
 ../flatc --dart --gen-object-api -o ./test ./test/bool_structs.fbs
 
 # update packages

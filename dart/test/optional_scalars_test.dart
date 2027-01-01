@@ -1,6 +1,8 @@
 import 'package:flat_buffers/flat_buffers.dart' as fb;
 import 'package:test/test.dart';
 
+import 'imported_enum_generated.dart';
+import 'monster_test_my_game.example_generated.dart' show Color;
 import 'optional_scalars_optional_scalars_generated.dart';
 
 ScalarStuff roundTrip(ScalarStuffT object) {
@@ -10,6 +12,22 @@ ScalarStuff roundTrip(ScalarStuffT object) {
 }
 
 void main() {
+  test('imported bit flags distinguish absent, implicit and named defaults',
+      () {
+    final paint = PaintT();
+    expect(paint.optionalColor, isNull);
+    expect(paint.color.value, 0);
+    expect(paint.accent, Color.Red);
+
+    final builder = fb.Builder();
+    final object = PaintT(color: Color.Blue, optionalColor: paint.color);
+    builder.finish(object.pack(builder));
+    final result = Paint(builder.buffer).unpack();
+    expect(result.color, Color.Blue);
+    expect(result.optionalColor?.value, 0);
+    expect(result.accent, Color.Red);
+  });
+
   test('absent optional scalars are null without changing other defaults', () {
     final value = ScalarStuff(ScalarStuffObjectBuilder().toBytes());
     expect(value.maybeI8, isNull);

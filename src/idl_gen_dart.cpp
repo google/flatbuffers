@@ -556,6 +556,7 @@ class DartGenerator : public BaseGenerator {
     code += "class " + object_type + " implements " + _kFb + ".Packable {\n";
 
     std::string constructor_args;
+    std::string initializers;
     for (auto it = non_deprecated_fields.begin();
          it != non_deprecated_fields.end(); ++it) {
       const FieldDef& field = *it->second;
@@ -569,26 +570,38 @@ class DartGenerator : public BaseGenerator {
       GenDocComment(field.doc_comment, "  ", code);
       code += "  " + type_name + " " + field_name + ";\n";
 
-      if (!constructor_args.empty()) constructor_args += ",\n";
-      constructor_args += "      ";
-      constructor_args += (struct_def.fixed ? "required " : "");
-      constructor_args += "this." + field_name;
-      if (!struct_def.fixed && !defaultValue.empty()) {
+      std::string arg = "this." + field_name;
+      if (struct_def.fixed) {
+        arg = "required " + arg;
+      } else if (!defaultValue.empty()) {
         if (IsEnum(field.value.type)) {
           auto& enum_def = *field.value.type.enum_def;
           if (auto val = enum_def.FindByValue(defaultValue)) {
-            constructor_args += " = " + type_name + "." + namer_.Variant(*val);
+            arg += " = " + type_name + "." + namer_.Variant(*val);
+          } else if (!enum_def.generated &&
+                     enum_def.defined_namespace->components ==
+                         struct_def.defined_namespace->components) {
+            arg += " = " + type_name + "._default";
           } else {
-            constructor_args += " = " + namer_.Type(enum_def) + "._default";
+            // An imported bit flag enum's synthetic zero value is private.
+            // Its public factory isn't a constant expression, so call it in
+            // the initializer list instead of a parameter default.
+            arg = type_name + "? " + field_name;
+            initializers += initializers.empty() ? "\n    : " : ",\n      ";
+            initializers += field_name + " = " + field_name + " ?? " +
+                            type_name + ".fromValue(0)";
           }
         } else {
-          constructor_args += " = " + defaultValue;
+          arg += " = " + defaultValue;
         }
       }
+      if (!constructor_args.empty()) constructor_args += ",\n";
+      constructor_args += "      " + arg;
     }
 
     if (!constructor_args.empty()) {
-      code += "\n  " + object_type + "({\n" + constructor_args + "});\n\n";
+      code += "\n  " + object_type + "({\n" + constructor_args + "})" +
+              initializers + ";\n\n";
     }
 
     code += GenStructObjectAPIPack(struct_def, non_deprecated_fields);
