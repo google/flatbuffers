@@ -336,6 +336,7 @@ struct FieldDef : public Definition {
         native_inline(false),
         flexbuffer(false),
         offset64(false),
+        has_explicit_offset_default(false),
         presence(kDefault),
         nested_flatbuffer(nullptr),
         padding(0),
@@ -364,6 +365,9 @@ struct FieldDef : public Definition {
                        // for native tables if field is a struct.
   bool flexbuffer;     // This field contains FlexBuffer data.
   bool offset64;       // If the field uses 64-bit offsets.
+  // String and vector literals are only available from a text schema.
+  // Value::constant alone cannot distinguish a string "0" from no default.
+  bool has_explicit_offset_default;
 
   enum Presence {
     // Field must always be present.

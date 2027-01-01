@@ -1016,6 +1016,12 @@ CheckedError Parser::ParseField(StructDef& struct_def) {
             "Default values for strings and vectors are not supported in one "
             "of the specified programming languages");
       }
+      if (IsString(type) && opts.allow_non_utf8 &&
+          (opts.lang_to_generate & IDLOptions::kJava) &&
+          !ValidateUTF8(field->value.constant)) {
+        return Error("Java string defaults must be valid UTF-8");
+      }
+      field->has_explicit_offset_default = true;
     }
 
     if (IsVector(type) && field->value.constant != "0" &&
@@ -1310,6 +1316,8 @@ CheckedError Parser::ParseField(StructDef& struct_def) {
     if (!IsScalar(typefield->value.type.base_type)) {
       // this is a union vector field
       typefield->presence = field->presence;
+      typefield->has_explicit_offset_default =
+          field->has_explicit_offset_default;
     }
     // If this field is a union, and it has a manually assigned id,
     // the automatically added type field should have an id as well (of N - 1).
@@ -2810,7 +2818,7 @@ bool Parser::SupportsDefaultVectorsAndStrings() const {
   static FLATBUFFERS_CONSTEXPR unsigned long supported_langs =
       IDLOptions::kRust | IDLOptions::kSwift | IDLOptions::kNim |
       IDLOptions::kCpp | IDLOptions::kBinary | IDLOptions::kJson |
-      IDLOptions::kTs;
+      IDLOptions::kTs | IDLOptions::kJava;
   return !(opts.lang_to_generate & ~supported_langs);
 }
 
