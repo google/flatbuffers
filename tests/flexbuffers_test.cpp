@@ -21,6 +21,124 @@ static bool IsAligned(const void* ptr, std::size_t alignment) {
   return q != nullptr && p == ptr && space == 2 * alignment;
 }
 
+
+static void FlexBuffersVerifierHardeningTest() {
+  // 1. Null buffer pointer must be rejected without crashing or allocating.
+  std::vector<uint8_t> reuse_tracker;
+  TEST_EQ(flexbuffers::VerifyBuffer(nullptr, 16, &reuse_tracker), false);
+  TEST_EQ(reuse_tracker.empty(), true);
+
+  // 2. Oversized buffer length (>= FLATBUFFERS_MAX_BUFFER_SIZE) must be
+  // rejected at runtime without allocating reuse_tracker.
+  const uint8_t dummy[4] = {0, 0, flexbuffers::PackedType(flexbuffers::BIT_WIDTH_8, flexbuffers::FBT_NULL), 1};
+  TEST_EQ(flexbuffers::VerifyBuffer(
+              dummy, static_cast<size_t>(FLATBUFFERS_MAX_BUFFER_SIZE),
+              &reuse_tracker),
+          false);
+  TEST_EQ(reuse_tracker.empty(), true);
+
+  // 3. Unaligned root element must be rejected when alignment checking is on.
+  {
+    // 1 leading pad byte makes root offset = 1, which is not 4-byte aligned.
+    const uint8_t unaligned_root[] = {
+        0x00,                   // padding so root starts at offset 1
+        0x01, 0x00, 0x00, 0x00, // 4-byte int value at offset 1
+        flexbuffers::PackedType(flexbuffers::BIT_WIDTH_32, flexbuffers::FBT_INT),
+        4,                      // root byte_width = 4
+    };
+    TEST_EQ(flexbuffers::VerifyBuffer(unaligned_root, sizeof(unaligned_root)),
+            false);
+  }
+
+  // 4. FBT_STRING without trailing NUL byte must be rejected by VerifyTerminator.
+  {
+    flexbuffers::Builder slb;
+    slb.String("hello");
+    slb.Finish();
+    std::vector<uint8_t> buf = slb.GetBuffer();
+    TEST_EQ(flexbuffers::VerifyBuffer(buf.data(), buf.size()), true);
+    // Corrupt the NUL terminator right after "hello" (layout: [len=5]['h']['e']['l']['l']['o']['\0']...).
+    TEST_EQ(buf[6], 0);
+    buf[6] = 'X';
+    TEST_EQ(flexbuffers::VerifyBuffer(buf.data(), buf.size()), false);
+  }
+
+  // 5. Map with non-zero upper byte in key_byte_width (e.g. 0x0101) must not
+  // pass via uint8_t truncation.
+  {
+    flexbuffers::Builder slb;
+    slb.Map([&]() { slb.Int("a", 1000); });
+    slb.Finish();
+    std::vector<uint8_t> buf = slb.GetBuffer();
+    TEST_EQ(flexbuffers::VerifyBuffer(buf.data(), buf.size()), true);
+    const size_t root_bw = buf.back();
+    const size_t map_bw = static_cast<size_t>(1u) << (buf[buf.size() - 2] & 3);
+    TEST_EQ(map_bw, 2);
+    const size_t root_pos = buf.size() - 2 - root_bw;
+    const size_t map_off = static_cast<size_t>(
+        flexbuffers::ReadUInt64(buf.data() + root_pos, static_cast<uint8_t>(root_bw)));
+    const size_t map_p = root_pos - map_off;
+    // Prefixed fields before map_p: [keys_offset][key_byte_width][map_size]
+    const size_t key_bw_pos = map_p - 2 * map_bw;
+    TEST_EQ(buf[key_bw_pos], 1);
+    TEST_EQ(buf[key_bw_pos + 1], 0);
+    buf[key_bw_pos + 1] = 1;  // key_byte_width becomes 0x0101
+    TEST_EQ(flexbuffers::VerifyBuffer(buf.data(), buf.size()), false);
+  }
+
+  // 6. Map with mismatched keys.size() != values.size() must be rejected.
+  {
+    flexbuffers::Builder slb;
+    slb.Map([&]() {
+      slb.Int("a", 1);
+      slb.Int("b", 2);
+    });
+    slb.Finish();
+    std::vector<uint8_t> buf = slb.GetBuffer();
+    TEST_EQ(flexbuffers::VerifyBuffer(buf.data(), buf.size()), true);
+    const size_t root_bw = buf.back();
+    const size_t map_bw = static_cast<size_t>(1u) << (buf[buf.size() - 2] & 3);
+    const size_t root_pos = buf.size() - 2 - root_bw;
+    const size_t map_off = static_cast<size_t>(
+        flexbuffers::ReadUInt64(buf.data() + root_pos, static_cast<uint8_t>(root_bw)));
+    const size_t map_p = root_pos - map_off;
+    const size_t keys_off_pos = map_p - 3 * map_bw;
+    const size_t keys_off = static_cast<size_t>(
+        flexbuffers::ReadUInt64(buf.data() + keys_off_pos, static_cast<uint8_t>(map_bw)));
+    const size_t keys_p = keys_off_pos - keys_off;
+    const size_t keys_bw = static_cast<size_t>(
+        flexbuffers::ReadUInt64(buf.data() + keys_off_pos + map_bw, static_cast<uint8_t>(map_bw)));
+    TEST_EQ(buf[keys_p - keys_bw], 2);
+    buf[keys_p - keys_bw] = 1;  // 1 key vs 2 values
+    TEST_EQ(flexbuffers::VerifyBuffer(buf.data(), buf.size()), false);
+  }
+
+  // 7. Map with unaligned keys vector must be rejected.
+  {
+    // Build a map whose keys vector has byte_width = 2 (>255 byte offset).
+    flexbuffers::Builder slb;
+    std::string long_key(260, 'k');
+    slb.Map([&]() { slb.Int(long_key.c_str(), 1); });
+    slb.Finish();
+    std::vector<uint8_t> buf = slb.GetBuffer();
+    TEST_EQ(flexbuffers::VerifyBuffer(buf.data(), buf.size()), true);
+    const size_t root_bw = buf.back();
+    const size_t map_bw = static_cast<size_t>(1u) << (buf[buf.size() - 2] & 3);
+    const size_t root_pos = buf.size() - 2 - root_bw;
+    const size_t map_off = static_cast<size_t>(
+        flexbuffers::ReadUInt64(buf.data() + root_pos, static_cast<uint8_t>(root_bw)));
+    const size_t map_p = root_pos - map_off;
+    const size_t keys_off_pos = map_p - 3 * map_bw;
+    const size_t keys_bw = static_cast<size_t>(
+        flexbuffers::ReadUInt64(buf.data() + keys_off_pos + map_bw, static_cast<uint8_t>(map_bw)));
+    TEST_EQ(keys_bw, 2);
+    // Increment keys_off by 1 so keys_p = keys_off_pos - keys_off becomes odd
+    // (unaligned for keys_bw = 2).
+    buf[keys_off_pos] += 1;
+    TEST_EQ(flexbuffers::VerifyBuffer(buf.data(), buf.size()), false);
+  }
+}
+
 void FlexBuffersTest() {
   flexbuffers::Builder slb(512,
                            flexbuffers::BUILDER_FLAG_SHARE_KEYS_AND_STRINGS);
@@ -167,6 +285,7 @@ void FlexBuffersTest() {
   });
   slb.Finish();
   TEST_EQ(slb.GetSize(), 664);
+  FlexBuffersVerifierHardeningTest();
 }
 
 void FlexBuffersReuseBugTest() {

@@ -1858,9 +1858,8 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
         max_vectors_(buf_len),
         check_alignment_(_check_alignment),
         reuse_tracker_(reuse_tracker) {
-    FLATBUFFERS_ASSERT(static_cast<int32_t>(size_) <
-                       FLATBUFFERS_MAX_BUFFER_SIZE);
-    if (reuse_tracker_) {
+    if (reuse_tracker_ && buf_ != nullptr &&
+        size_ < static_cast<size_t>(FLATBUFFERS_MAX_BUFFER_SIZE)) {
       reuse_tracker_->clear();
       reuse_tracker_->resize(size_, PackedType(BIT_WIDTH_8, FBT_NULL));
     }
@@ -1894,7 +1893,7 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
     return VerifyBefore(o, len);
   }
 
-  bool VerifyByteWidth(size_t width) {
+  bool VerifyByteWidth(uint64_t width) {
     return Check(width == 1 || width == 2 || width == 4 || width == 8);
   }
 
@@ -1963,14 +1962,20 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
     // The vector part of the map has already been verified.
     const size_t num_prefixed_fields = 3;
     if (!VerifyBeforePointer(p, byte_width * num_prefixed_fields)) return false;
+    const size_t map_size = Sized(p, byte_width).size();
     p -= byte_width * num_prefixed_fields;
     auto off = ReadUInt64(p, byte_width);
     if (!VerifyOffset(off, p)) return false;
-    auto key_byte_with =
-        static_cast<uint8_t>(ReadUInt64(p + byte_width, byte_width));
-    if (!VerifyByteWidth(key_byte_with)) return false;
-    return VerifyVector(Reference(p, byte_width, key_byte_with, FBT_VECTOR_KEY),
-                        p - off, FBT_KEY);
+    auto raw_key_byte_width = ReadUInt64(p + byte_width, byte_width);
+    if (!VerifyByteWidth(raw_key_byte_width)) return false;
+    auto key_byte_width = static_cast<uint8_t>(raw_key_byte_width);
+    auto keys_p = p - off;
+    if (!VerifyAlignment(keys_p, key_byte_width)) return false;
+    if (!VerifyVector(Reference(p, byte_width, key_byte_width, FBT_VECTOR_KEY),
+                      keys_p, FBT_KEY)) {
+      return false;
+    }
+    return Check(Sized(keys_p, key_byte_width).size() == map_size);
   }
 
   bool VerifyKey(const uint8_t* p) {
@@ -1984,7 +1989,8 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
 
   bool VerifyTerminator(const String& s) {
     return VerifyFromPointer(reinterpret_cast<const uint8_t*>(s.c_str()),
-                             s.size() + 1);
+                             s.size() + 1) &&
+           Check(s.c_str()[s.size()] == '\0');
   }
 
   bool VerifyRef(Reference r) {
@@ -2050,11 +2056,16 @@ class Verifier FLATBUFFERS_FINAL_CLASS {
 
  public:
   bool VerifyBuffer() {
-    if (!Check(size_ >= 3)) return false;
+    if (!Check(buf_ != nullptr && size_ >= 3 &&
+               size_ < static_cast<size_t>(FLATBUFFERS_MAX_BUFFER_SIZE))) {
+      return false;
+    }
     auto end = buf_ + size_;
     auto byte_width = *--end;
     auto packed_type = *--end;
-    return VerifyByteWidth(byte_width) && Check(end - buf_ >= byte_width) &&
+    return VerifyByteWidth(byte_width) &&
+           Check(static_cast<size_t>(end - buf_) >= byte_width) &&
+           VerifyAlignment(end - byte_width, byte_width) &&
            VerifyRef(Reference(end - byte_width, byte_width, packed_type));
   }
 
