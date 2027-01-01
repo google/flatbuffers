@@ -2019,9 +2019,8 @@ class CppGenerator : public BaseGenerator {
       if (field->deprecated) continue;
       if (type.base_type == BASE_TYPE_STRUCT) {
         const auto cpp_type = field->attributes.Lookup("cpp_type");
-        const auto cpp_ptr_type = field->attributes.Lookup("cpp_ptr_type");
         const bool is_ptr = !(IsStruct(type) && field->native_inline) ||
-                            (cpp_type && cpp_ptr_type->constant != "naked");
+                            (cpp_type && PtrType(field) != "naked");
         if (is_ptr) {
           return true;
         }
@@ -2029,9 +2028,8 @@ class CppGenerator : public BaseGenerator {
         const auto vec_type = type.VectorType();
         if (vec_type.base_type == BASE_TYPE_UTYPE) continue;
         const auto cpp_type = field->attributes.Lookup("cpp_type");
-        const auto cpp_ptr_type = field->attributes.Lookup("cpp_ptr_type");
         const bool is_ptr = IsVectorOfPointers(*field) ||
-                            (cpp_type && cpp_ptr_type->constant != "naked");
+                            (cpp_type && PtrType(field) != "naked");
         if (is_ptr) {
           return true;
         }
@@ -2134,13 +2132,12 @@ class CppGenerator : public BaseGenerator {
           initializer_list += ",\n        ";
         }
         const auto cpp_type = field->attributes.Lookup("cpp_type");
-        const auto cpp_ptr_type = field->attributes.Lookup("cpp_ptr_type");
         const std::string& type_name =
             (cpp_type) ? cpp_type->constant
                        : GenTypeNative(type, /*invector*/ false, *field,
                                        /*forcopy*/ true);
         const bool is_ptr = !(IsStruct(type) && field->native_inline) ||
-                            (cpp_type && cpp_ptr_type->constant != "naked");
+                            (cpp_type && PtrType(field) != "naked");
         CodeWriter cw;
         cw.SetValue("FIELD", Name(*field));
         cw.SetValue("TYPE", type_name);
@@ -2157,13 +2154,12 @@ class CppGenerator : public BaseGenerator {
         const auto vec_type = type.VectorType();
         if (vec_type.base_type == BASE_TYPE_UTYPE) continue;
         const auto cpp_type = field->attributes.Lookup("cpp_type");
-        const auto cpp_ptr_type = field->attributes.Lookup("cpp_ptr_type");
         const std::string& type_name =
             (cpp_type) ? cpp_type->constant
                        : GenTypeNative(vec_type, /*invector*/ true, *field,
                                        /*forcopy*/ true);
         const bool is_ptr = IsVectorOfPointers(*field) ||
-                            (cpp_type && cpp_ptr_type->constant != "naked");
+                            (cpp_type && PtrType(field) != "naked");
         CodeWriter cw("  ");
         cw.SetValue("FIELD", Name(*field));
         cw.SetValue("TYPE", type_name);

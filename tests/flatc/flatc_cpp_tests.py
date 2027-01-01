@@ -259,3 +259,50 @@ class CppTests:
         ],
         unlink=False,
     )
+
+  def CppTypeWithoutCppPtrType(self):
+    # A .bfbs schema may carry `cpp_type` without `cpp_ptr_type`; C++ object
+    # API code generation must not dereference a null `cpp_ptr_type` attribute.
+    tmp_dir = Path(script_path, ".tmp")
+    tmp_dir.mkdir(exist_ok=True)
+    fbs_path = tmp_dir / "cpp_type_no_ptr.fbs"
+    bfbs_path = tmp_dir / "cpp_type_no_ptr.bfbs"
+    out_header = tmp_dir / "cpp_type_no_ptr_generated.h"
+    fbs_path.write_text(
+        'table Other { y:int; }\n'
+        'table HolderNoCopy {\n'
+        '  v:[ulong] (hash:"fnv1a_64", cpp_type:"MyType");\n'
+        '}\n'
+        'table HolderWithCopy {\n'
+        '  other:Other;\n'
+        '  v:[ulong] (hash:"fnv1a_64", cpp_type:"MyType");\n'
+        '}\n'
+        'root_type HolderWithCopy;\n',
+        encoding="utf-8",
+    )
+    try:
+      flatc(["-b", "--schema", "--bfbs-builtins", "-o", ".tmp", str(fbs_path)])
+      data = bfbs_path.read_bytes()
+      assert b"cpp_ptr_type" in data, "expected cpp_ptr_type in .bfbs"
+      # Equal-length replacement keeps all FlatBuffers offsets valid while
+      # stripping `cpp_ptr_type` from the serialized attributes (the key does
+      # not appear elsewhere in the schema above).
+      bfbs_path.write_bytes(data.replace(b"cpp_ptr_type", b"xxx_ptr_type"))
+
+      flatc(["--cpp", "--gen-object-api", "-o", ".tmp", str(bfbs_path)])
+      assert_file_and_contents(
+          ".tmp/cpp_type_no_ptr_generated.h",
+          [
+              "std::vector<MyType *> v{};",
+              "HolderWithCopyT(const HolderWithCopyT &o);",
+              "v(o.v)",
+          ],
+          unlink=False,
+      )
+      generated = out_header.read_text(encoding="utf-8")
+      assert "std::unique_ptr<MyType>" not in generated
+      assert "HolderNoCopyT(const HolderNoCopyT &o);" not in generated
+    finally:
+      for p in (fbs_path, bfbs_path, out_header):
+        if p.exists():
+          p.unlink()
