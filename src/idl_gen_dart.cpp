@@ -382,7 +382,7 @@ class DartGenerator : public BaseGenerator {
       return prefix + ".StringReader()";
     }
     if (IsScalar(type.base_type)) {
-      if (type.enum_def && parent_is_vector) {
+      if (type.enum_def && (parent_is_vector || def.IsScalarOptional())) {
         return GenDartTypeName(type, current_namespace, def) + ".reader";
       }
       return prefix + "." + GenType(type) + "Reader()";
@@ -405,7 +405,7 @@ class DartGenerator : public BaseGenerator {
             namer_.Namespace(*type.enum_def->defined_namespace);
         std::string typeName = namer_.Type(*type.enum_def);
         if (enum_namespace != "" && enum_namespace != cur_namespace) {
-          typeName = enum_namespace + "." + typeName;
+          typeName = ImportAliasName(enum_namespace) + "." + typeName;
         }
         return typeName;
       }
@@ -556,12 +556,13 @@ class DartGenerator : public BaseGenerator {
     code += "class " + object_type + " implements " + _kFb + ".Packable {\n";
 
     std::string constructor_args;
+    std::string initializers;
     for (auto it = non_deprecated_fields.begin();
          it != non_deprecated_fields.end(); ++it) {
       const FieldDef& field = *it->second;
 
       const std::string field_name = namer_.Field(field);
-      const std::string defaultValue = getDefaultValue(field.value);
+      const std::string defaultValue = getDefaultValue(field);
       const std::string type_name =
           GenDartTypeName(field.value.type, struct_def.defined_namespace, field,
                           defaultValue.empty() && !struct_def.fixed, "T");
@@ -569,26 +570,38 @@ class DartGenerator : public BaseGenerator {
       GenDocComment(field.doc_comment, "  ", code);
       code += "  " + type_name + " " + field_name + ";\n";
 
-      if (!constructor_args.empty()) constructor_args += ",\n";
-      constructor_args += "      ";
-      constructor_args += (struct_def.fixed ? "required " : "");
-      constructor_args += "this." + field_name;
-      if (!struct_def.fixed && !defaultValue.empty()) {
+      std::string arg = "this." + field_name;
+      if (struct_def.fixed) {
+        arg = "required " + arg;
+      } else if (!defaultValue.empty()) {
         if (IsEnum(field.value.type)) {
           auto& enum_def = *field.value.type.enum_def;
           if (auto val = enum_def.FindByValue(defaultValue)) {
-            constructor_args += " = " + namer_.EnumVariant(enum_def, *val);
+            arg += " = " + type_name + "." + namer_.Variant(*val);
+          } else if (!enum_def.generated &&
+                     enum_def.defined_namespace->components ==
+                         struct_def.defined_namespace->components) {
+            arg += " = " + type_name + "._default";
           } else {
-            constructor_args += " = " + namer_.Type(enum_def) + "._default";
+            // An imported bit flag enum's synthetic zero value is private.
+            // Its public factory isn't a constant expression, so call it in
+            // the initializer list instead of a parameter default.
+            arg = type_name + "? " + field_name;
+            initializers += initializers.empty() ? "\n    : " : ",\n      ";
+            initializers += field_name + " = " + field_name + " ?? " +
+                            type_name + ".fromValue(0)";
           }
         } else {
-          constructor_args += " = " + defaultValue;
+          arg += " = " + defaultValue;
         }
       }
+      if (!constructor_args.empty()) constructor_args += ",\n";
+      constructor_args += "      " + arg;
     }
 
     if (!constructor_args.empty()) {
-      code += "\n  " + object_type + "({\n" + constructor_args + "});\n\n";
+      code += "\n  " + object_type + "({\n" + constructor_args + "})" +
+              initializers + ";\n\n";
     }
 
     code += GenStructObjectAPIPack(struct_def, non_deprecated_fields);
@@ -613,7 +626,7 @@ class DartGenerator : public BaseGenerator {
       constructor_args += "      " + field_name + ": ";
 
       const Type& type = field.value.type;
-      std::string defaultValue = getDefaultValue(field.value);
+      std::string defaultValue = getDefaultValue(field);
       bool isNullable = defaultValue.empty() && !struct_def.fixed;
       std::string nullableValueAccessOperator = isNullable ? "?" : "";
       if (type.base_type == BASE_TYPE_STRUCT ||
@@ -674,7 +687,7 @@ class DartGenerator : public BaseGenerator {
       const FieldDef& field = *it->second;
 
       const std::string field_name = namer_.Field(field);
-      const std::string defaultValue = getDefaultValue(field.value);
+      const std::string defaultValue = getDefaultValue(field);
       const bool isNullable = defaultValue.empty() && !struct_def.fixed;
       const std::string type_name =
           GenDartTypeName(field.value.type, struct_def.defined_namespace, field,
@@ -701,8 +714,13 @@ class DartGenerator : public BaseGenerator {
         code += "  }\n";
       } else {
         code += " => ";
-        if (field.value.type.enum_def &&
-            field.value.type.base_type != BASE_TYPE_VECTOR) {
+        // Optional enums use the enum reader directly, which also works for
+        // imported enums whose private helpers are not visible here.
+        const bool convert_enum =
+            field.value.type.enum_def &&
+            field.value.type.base_type != BASE_TYPE_VECTOR &&
+            !field.IsScalarOptional();
+        if (convert_enum) {
           code += GenDartTypeName(field.value.type,
                                   struct_def.defined_namespace, field) +
                   (isNullable ? "._createOrNull(" : ".fromValue(");
@@ -722,8 +740,7 @@ class DartGenerator : public BaseGenerator {
             code += "(_bc, _bcOffset, " + offset + ", " + defaultValue + ")";
           }
         }
-        if (field.value.type.enum_def &&
-            field.value.type.base_type != BASE_TYPE_VECTOR) {
+        if (convert_enum) {
           code += ")";
         }
         code += ";\n";
@@ -761,7 +778,9 @@ class DartGenerator : public BaseGenerator {
     return code;
   }
 
-  std::string getDefaultValue(const Value& value) const {
+  std::string getDefaultValue(const FieldDef& field) const {
+    if (field.IsScalarOptional()) return "";
+    const auto& value = field.value;
     if (!value.constant.empty() && value.constant != "0") {
       if (IsBool(value.type.base_type)) {
         return "true";
@@ -1119,7 +1138,7 @@ class DartGenerator : public BaseGenerator {
         code += "    fbBuilder.add" + GenType(field.value.type) + "(" +
                 NumToString(offset) + ", " + field_var;
         if (field.value.type.enum_def) {
-          bool isNullable = getDefaultValue(field.value).empty();
+          bool isNullable = getDefaultValue(field).empty();
           code += (isNullable || !pack) ? "?.value" : ".value";
         }
         code += ");\n";

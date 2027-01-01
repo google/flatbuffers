@@ -1,0 +1,9 @@
+include "monster_test.fbs";
+
+table Paint {
+  color:MyGame.Example.Color;
+  optional_color:MyGame.Example.Color = null;
+  accent:MyGame.Example.Color = Red;
+}
+
+root_type Paint;

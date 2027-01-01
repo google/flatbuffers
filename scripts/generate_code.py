@@ -448,6 +448,11 @@ flatc(
 # Optional Scalars
 optional_scalars_schema = "optional_scalars.fbs"
 flatc(["--java", "--kotlin", "--lobster"], schema=optional_scalars_schema)
+flatc(
+    DART_OPTS + ["--gen-object-api"],
+    prefix="../dart/test/",
+    schema=optional_scalars_schema,
+)
 flatc(TS_OPTS, cwd=ts_code_gen, schema="../optional_scalars.fbs")
 
 flatc(
