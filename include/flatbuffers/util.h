@@ -35,6 +35,24 @@
 #include <limits>
 #include <string>
 
+// The Safe Buffers migration keeps a few legacy NUL-terminated string helpers
+// below for backward compatibility with code that calls them directly. Their
+// bodies still use raw-pointer arithmetic by design, so, under Clang 17+,
+// they are excluded from -Wunsafe-buffer-usage reporting. All other code in
+// this header is bounds-checked and enforced by the
+// FLATBUFFERS_ENABLE_UNSAFE_BUFFER_USAGE CMake option; use the bounds-aware
+// overloads (FromUTF8(string_view, size_t&) / EscapeString(string_view, ...))
+// for new code.
+#if defined(__clang__) && (__clang_major__ >= 17)
+#define FLATBUFFERS_PRAGMA_UNSAFE_BUFFER_USAGE_BEGIN \
+  _Pragma("clang unsafe_buffer_usage begin")
+#define FLATBUFFERS_PRAGMA_UNSAFE_BUFFER_USAGE_END \
+  _Pragma("clang unsafe_buffer_usage end")
+#else
+#define FLATBUFFERS_PRAGMA_UNSAFE_BUFFER_USAGE_BEGIN
+#define FLATBUFFERS_PRAGMA_UNSAFE_BUFFER_USAGE_END
+#endif
+
 namespace flatbuffers {
 
 // @locale-independent functions for ASCII characters set.
@@ -295,12 +313,25 @@ inline bool StringToIntegerImpl(T* val, const char* const str,
   // T is int64_t or uint64_T
   FLATBUFFERS_ASSERT(str);
   if (base <= 0) {
+#if FLATBUFFERS_HAS_STRING_VIEW
+    // Scan for the first digit without indexing past the NUL terminator.
+    const string_view sv(str);
+    const size_t first_digit = sv.find_first_of("0123456789");
+    if (first_digit != string_view::npos && sv[first_digit] == '0' &&
+        first_digit + 1 < sv.size() && is_alpha_char(sv[first_digit + 1], 'X'))
+      return StringToIntegerImpl(val, str, 16, check_errno);
+    // if a prefix not match, try base=10
+    return StringToIntegerImpl(val, str, 10, check_errno);
+#else
+    FLATBUFFERS_PRAGMA_UNSAFE_BUFFER_USAGE_BEGIN
     auto s = str;
     while (*s && !is_digit(*s)) s++;
     if (s[0] == '0' && is_alpha_char(s[1], 'X'))
       return StringToIntegerImpl(val, str, 16, check_errno);
     // if a prefix not match, try base=10
     return StringToIntegerImpl(val, str, 10, check_errno);
+    FLATBUFFERS_PRAGMA_UNSAFE_BUFFER_USAGE_END
+#endif  // FLATBUFFERS_HAS_STRING_VIEW
   } else {
     if (check_errno) errno = 0;  // clear thread-local errno
     auto endptr = str;
@@ -377,6 +408,20 @@ inline bool StringToNumber<uint64_t>(const char* str, uint64_t* val) {
   // in the result type, which applies unsigned integer wraparound rules.
   // Fix this behaviour (except -0).
   if (*val) {
+#if FLATBUFFERS_HAS_STRING_VIEW
+    // Look for the sign of the first digit without indexing past the NUL
+    // terminator.
+    const string_view sv(str);
+    const size_t first_digit = sv.find_first_of("0123456789");
+    if (first_digit != string_view::npos && first_digit > 0 &&
+        sv[first_digit - 1] == '-') {
+      // For unsigned types return the max to distinguish from
+      // "no conversion can be performed".
+      *val = (flatbuffers::numeric_limits<uint64_t>::max)();
+      return false;
+    }
+#else
+    FLATBUFFERS_PRAGMA_UNSAFE_BUFFER_USAGE_BEGIN
     auto s = str;
     while (*s && !is_digit(*s)) s++;
     s = (s > str) ? (s - 1) : s;  // step back to one symbol
@@ -386,6 +431,8 @@ inline bool StringToNumber<uint64_t>(const char* str, uint64_t* val) {
       *val = (flatbuffers::numeric_limits<uint64_t>::max)();
       return false;
     }
+    FLATBUFFERS_PRAGMA_UNSAFE_BUFFER_USAGE_END
+#endif  // FLATBUFFERS_HAS_STRING_VIEW
   }
   return true;
 }
@@ -537,11 +584,80 @@ inline int ToUTF8(uint32_t ucc, std::string* out) {
   return -1;
 }
 
+#if FLATBUFFERS_HAS_STRING_VIEW
+// Bounds-aware variant of FromUTF8(): decodes the UTF-8 sequence starting at
+// pos within sv, and advances pos past all bytes parsed on success. On
+// failure it returns -1 and pos may have been advanced past the bytes that
+// were consumed, mirroring the legacy pointer-based overload below. Unlike
+// the legacy overload, it never reads past the end of sv, so it is safe to
+// call on buffers that are not NUL-terminated (e.g. flexbuffers blobs).
+inline int FromUTF8(string_view sv, size_t& pos) {
+  int len = 0;
+  // Count leading 1 bits.
+  for (int mask = 0x80; mask >= 0x04; mask >>= 1) {
+    if (sv[pos] & mask) {
+      len++;
+    } else {
+      break;
+    }
+  }
+  if ((static_cast<unsigned char>(sv[pos]) << len) & 0x80)
+    return -1;  // Bit after leading 1's must be 0.
+  if (!len) return static_cast<unsigned char>(sv[pos++]);
+  // UTF-8 encoded values with a length are between 2 and 4 bytes.
+  if (len < 2 || len > 4) {
+    return -1;
+  }
+  // Grab initial bits of the code.
+  int ucc = sv[pos++] & ((1 << (7 - len)) - 1);
+  for (int i = 0; i < len - 1; i++) {
+    // Upper bits must 1 0. Checking pos against sv.size() first keeps the
+    // read in bounds; for NUL-terminated inputs this is equivalent to the
+    // legacy overload reading the terminator.
+    if (pos >= sv.size() || (sv[pos] & 0xC0) != 0x80) return -1;
+    ucc <<= 6;
+    ucc |= sv[pos++] & 0x3F;  // Grab 6 more bits of the code.
+  }
+  // UTF-8 cannot encode values between 0xD800 and 0xDFFF (reserved for
+  // UTF-16 surrogate pairs).
+  if (ucc >= 0xD800 && ucc <= 0xDFFF) {
+    return -1;
+  }
+  // UTF-8 must represent code points in their shortest possible encoding.
+  switch (len) {
+    case 2:
+      // Two bytes of UTF-8 can represent code points from U+0080 to U+07FF.
+      if (ucc < 0x0080 || ucc > 0x07FF) {
+        return -1;
+      }
+      break;
+    case 3:
+      // Three bytes of UTF-8 can represent code points from U+0800 to U+FFFF.
+      if (ucc < 0x0800 || ucc > 0xFFFF) {
+        return -1;
+      }
+      break;
+    case 4:
+      // Four bytes of UTF-8 can represent code points from U+10000 to U+10FFFF.
+      if (ucc < 0x10000 || ucc > 0x10FFFF) {
+        return -1;
+      }
+      break;
+  }
+  return ucc;
+}
+#endif  // FLATBUFFERS_HAS_STRING_VIEW
+
 // Converts whatever prefix of the incoming string corresponds to a valid
 // UTF-8 sequence into a unicode code. The incoming pointer will have been
 // advanced past all bytes parsed.
 // returns -1 upon corrupt UTF-8 encoding (ignore the incoming pointer in
 // this case).
+// This legacy NUL-terminated overload is kept for backward compatibility;
+// it can read up to three bytes past the terminating NUL of a truncated
+// multi-byte sequence, so prefer the bounds-aware FromUTF8(string_view,
+// size_t&) overload for untrusted, length-delimited buffers.
+FLATBUFFERS_PRAGMA_UNSAFE_BUFFER_USAGE_BEGIN
 inline int FromUTF8(const char** in) {
   int len = 0;
   // Count leading 1 bits.
@@ -594,6 +710,7 @@ inline int FromUTF8(const char** in) {
   }
   return ucc;
 }
+FLATBUFFERS_PRAGMA_UNSAFE_BUFFER_USAGE_END
 
 #ifndef FLATBUFFERS_PREFER_PRINTF
 // Wraps a string to a maximum length, inserting new lines where necessary. Any
@@ -624,8 +741,104 @@ inline std::string WordWrap(const std::string in, size_t max_length,
 }
 #endif  // !FLATBUFFERS_PREFER_PRINTF
 
+#if FLATBUFFERS_HAS_STRING_VIEW
+// Bounds-aware variant of EscapeString(): like the pointer/length overload
+// below, but the UTF-8 decoding of sv is strictly bounded by sv.size(), so
+// it never reads past the end of the buffer. Use this overload for
+// non-NUL-terminated buffers (e.g. flexbuffers blobs).
+inline bool EscapeString(string_view sv, std::string* _text,
+                         bool allow_non_utf8, bool natural_utf8) {
+  std::string& text = *_text;
+  text += "\"";
+  for (uoffset_t i = 0; i < sv.length(); i++) {
+    char c = sv[i];
+    switch (c) {
+      case '\n':
+        text += "\\n";
+        break;
+      case '\t':
+        text += "\\t";
+        break;
+      case '\r':
+        text += "\\r";
+        break;
+      case '\b':
+        text += "\\b";
+        break;
+      case '\f':
+        text += "\\f";
+        break;
+      case '\"':
+        text += "\\\"";
+        break;
+      case '\\':
+        text += "\\\\";
+        break;
+      default:
+        if (c >= ' ' && c <= '~') {
+          text += c;
+        } else {
+          // Not printable ASCII data. Let's see if it's valid UTF-8 first:
+          size_t utf8_end = i;
+          int ucc = FromUTF8(sv, utf8_end);
+          if (ucc < 0) {
+            if (allow_non_utf8) {
+              text += "\\x";
+              text += IntToStringHex(static_cast<uint8_t>(c), 2);
+            } else {
+              // There are two cases here:
+              //
+              // 1) We reached here by parsing an IDL file. In that case,
+              // we previously checked for non-UTF-8, so we shouldn't reach
+              // here.
+              //
+              // 2) We reached here by someone calling GenText()
+              // on a previously-serialized flatbuffer. The data might have
+              // non-UTF-8 Strings, or might be corrupt.
+              //
+              // In both cases, we have to give up and inform the caller
+              // they have no JSON.
+              return false;
+            }
+          } else {
+            if (natural_utf8) {
+              // utf8_end points past all utf-8 bytes parsed
+              const string_view parsed = sv.substr(i, utf8_end - i);
+              text.append(parsed.data(), parsed.size());
+            } else if (ucc <= 0xFFFF) {
+              // Parses as Unicode within JSON's \uXXXX range, so use that.
+              text += "\\u";
+              text += IntToStringHex(ucc, 4);
+            } else if (ucc <= 0x10FFFF) {
+              // Encode Unicode SMP values to a surrogate pair using two \u
+              // escapes.
+              uint32_t base = ucc - 0x10000;
+              auto high_surrogate = (base >> 10) + 0xD800;
+              auto low_surrogate = (base & 0x03FF) + 0xDC00;
+              text += "\\u";
+              text += IntToStringHex(high_surrogate, 4);
+              text += "\\u";
+              text += IntToStringHex(low_surrogate, 4);
+            }
+            // Skip past characters recognized.
+            i = static_cast<uoffset_t>(utf8_end - 1);
+          }
+        }
+        break;
+    }
+  }
+  text += "\"";
+  return true;
+}
+#endif  // FLATBUFFERS_HAS_STRING_VIEW
+
 inline bool EscapeString(const char* s, size_t length, std::string* _text,
                          bool allow_non_utf8, bool natural_utf8) {
+#if FLATBUFFERS_HAS_STRING_VIEW
+  return EscapeString(string_view(s, length), _text, allow_non_utf8,
+                      natural_utf8);
+#else
+  FLATBUFFERS_PRAGMA_UNSAFE_BUFFER_USAGE_BEGIN
   std::string& text = *_text;
   text += "\"";
   for (uoffset_t i = 0; i < length; i++) {
@@ -704,8 +917,10 @@ inline bool EscapeString(const char* s, size_t length, std::string* _text,
         break;
     }
   }
+  FLATBUFFERS_PRAGMA_UNSAFE_BUFFER_USAGE_END
   text += "\"";
   return true;
+#endif  // FLATBUFFERS_HAS_STRING_VIEW
 }
 
 inline std::string BufferToHexText(const void* buffer, size_t buffer_size,
@@ -714,6 +929,29 @@ inline std::string BufferToHexText(const void* buffer, size_t buffer_size,
                                    const std::string& wrapped_line_suffix) {
   std::string text = wrapped_line_prefix;
   size_t start_offset = 0;
+#if FLATBUFFERS_HAS_STRING_VIEW
+  if (buffer != nullptr) {
+    const string_view sv(static_cast<const char*>(buffer), buffer_size);
+    for (size_t i = 0; i < sv.size(); i++) {
+      // Last iteration or do we have more?
+      bool have_more = i + 1 < sv.size();
+      text += "0x";
+      text += IntToStringHex(static_cast<uint8_t>(sv[i]), 2);
+      if (have_more) {
+        text += ',';
+      }
+      // If we have more to process and we reached max_length
+      if (have_more && text.size() + wrapped_line_suffix.size() >=
+                           start_offset + max_length) {
+        text += wrapped_line_suffix;
+        text += '\n';
+        start_offset = text.size();
+        text += wrapped_line_prefix;
+      }
+    }
+  }
+#else
+  FLATBUFFERS_PRAGMA_UNSAFE_BUFFER_USAGE_BEGIN
   const char* s = reinterpret_cast<const char*>(buffer);
   for (size_t i = 0; s && i < buffer_size; i++) {
     // Last iteration or do we have more?
@@ -732,6 +970,8 @@ inline std::string BufferToHexText(const void* buffer, size_t buffer_size,
       text += wrapped_line_prefix;
     }
   }
+  FLATBUFFERS_PRAGMA_UNSAFE_BUFFER_USAGE_END
+#endif  // FLATBUFFERS_HAS_STRING_VIEW
   text += wrapped_line_suffix;
   return text;
 }

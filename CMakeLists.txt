@@ -57,6 +57,10 @@ option(FLATBUFFERS_SKIP_MONSTER_EXTRA
 option(FLATBUFFERS_STRICT_MODE
       "Build flatbuffers with all warnings as errors (-Werror or /WX)."
       OFF)
+option(FLATBUFFERS_ENABLE_UNSAFE_BUFFER_USAGE
+      "Enforce Clang's -Wunsafe-buffer-usage (Safe Buffers programming model) \
+on the migrated untrusted-input parsing helpers (requires Clang >= 17)."
+      OFF)
 
 if(NOT DEFINED FLATBUFFERS_CPP_STD)
   set(FLATBUFFERS_CPP_STD 11)
@@ -328,6 +332,22 @@ function(add_pch_to_target _target _pch_header)
     endif()
   endif()
 endfunction()
+
+# Safe Buffers enforcement: compile the migrated untrusted-input parsing
+# helpers (src/util.cpp + include/flatbuffers/util.h) with Clang's
+# -Wunsafe-buffer-usage, as errors. This prevents new raw-pointer arithmetic
+# from creeping into the migrated code while the rest of the codebase is
+# migrated incrementally. See include/flatbuffers/util.h for the list of
+# deliberately excluded legacy helpers.
+if(FLATBUFFERS_ENABLE_UNSAFE_BUFFER_USAGE)
+  if(IS_CLANG)
+    set_source_files_properties(src/util.cpp PROPERTIES
+        COMPILE_OPTIONS "-Wunsafe-buffer-usage;-Werror=unsafe-buffer-usage")
+  else()
+    message(WARNING
+        "FLATBUFFERS_ENABLE_UNSAFE_BUFFER_USAGE requires Clang; ignoring.")
+  endif()
+endif()
 
 include_directories(include)
 include_directories(grpc)

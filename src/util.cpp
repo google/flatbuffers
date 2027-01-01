@@ -377,20 +377,20 @@ std::string RelativeToRootPath(const std::string& project,
 
   // Find the first character where they disagree.
   // The previous directory is the lowest common ancestor;
-  const char* a = absolute_project.c_str();
-  const char* b = absolute_filepath.c_str();
+  const size_t n = (absolute_project.size() < absolute_filepath.size())
+                       ? absolute_project.size()
+                       : absolute_filepath.size();
   size_t common_prefix_len = 0;
-  while (*a != '\0' && *b != '\0' && *a == *b) {
-    if (*a == '/') common_prefix_len = a - absolute_project.c_str();
-    a++;
-    b++;
+  for (size_t i = 0; i < n && absolute_project[i] == absolute_filepath[i];
+       i++) {
+    if (absolute_project[i] == '/') common_prefix_len = i;
   }
   // the number of ../ to prepend to b depends on the number of remaining
   // directories in A.
-  const char* suffix = absolute_project.c_str() + common_prefix_len;
   size_t num_up = 0;
-  while (*suffix != '\0')
-    if (*suffix++ == '/') num_up++;
+  for (size_t i = common_prefix_len; i < absolute_project.size(); i++) {
+    if (absolute_project[i] == '/') num_up++;
+  }
   num_up--;  // last one is known to be '/'.
   std::string result = "//";
   for (size_t i = 0; i < num_up; i++) result += "../";
