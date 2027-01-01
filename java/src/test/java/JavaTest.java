@@ -16,6 +16,7 @@ import com.google.flatbuffers.FlexBuffers.KeyVector;
 import com.google.flatbuffers.FlexBuffers.Reference;
 import com.google.flatbuffers.FlexBuffers.Vector;
 import com.google.flatbuffers.FlexBuffersBuilder;
+import com.google.flatbuffers.IntVector;
 import com.google.flatbuffers.StringVector;
 import com.google.flatbuffers.UnionVector;
 import java.io.*;
@@ -1296,6 +1297,71 @@ public class JavaTest {
     for (int i = 0; i < 10; i++) {
       assertThat(offset).isEqualTo(fb.createSharedString(testString));
     }
+  }
+
+  @org.junit.Test
+  public void absentStringsAndVectorsUseSchemaDefaults() {
+    FlatBufferBuilder builder = new FlatBufferBuilder(1);
+    MoreDefaults.startMoreDefaults(builder);
+    builder.finish(MoreDefaults.endMoreDefaults(builder));
+    ByteBuffer bytes = builder.dataBuffer().asReadOnlyBuffer();
+    MoreDefaults table = MoreDefaults.getRootAsMoreDefaults(bytes);
+
+    assertThat(table.intsLength()).isEqualTo(0);
+    assertThat(table.intsVector().length()).isEqualTo(0);
+    assertThat(table.intsAsByteBuffer().remaining()).isEqualTo(0);
+    assertThat(table.emptyString()).isEmpty();
+    assertThat(table.emptyStringAsByteBuffer().remaining()).isEqualTo(0);
+    assertThat(table.someString()).isEqualTo("some");
+    assertThat(StandardCharsets.UTF_8.decode(table.someStringAsByteBuffer()).toString())
+        .isEqualTo("some");
+    ByteBuffer view = table.someStringInByteBuffer(bytes.duplicate());
+    assertThat(StandardCharsets.UTF_8.decode(view).toString()).isEqualTo("some");
+
+    MoreDefaultsT object = table.unpack();
+    assertThat(object.getInts()).isEmpty();
+    assertThat(object.getAbcs()).isEmpty();
+    assertThat(object.getSomeString()).isEqualTo("some");
+  }
+
+  @org.junit.Test
+  public void packingDefaultsOmitsTheirOffsets() {
+    MoreDefaultsT object = new MoreDefaultsT();
+    assertThat(object.getEmptyString()).isEmpty();
+    assertThat(object.getSomeString()).isEqualTo("some");
+    assertThat(object.getFloats()).isEmpty();
+    assertThat(object.getBools()).isEmpty();
+    for (boolean forceDefaults : new boolean[] {false, true}) {
+      FlatBufferBuilder builder = new FlatBufferBuilder(1).forceDefaults(forceDefaults);
+      builder.finish(MoreDefaults.pack(builder, object));
+      MoreDefaults table = MoreDefaults.getRootAsMoreDefaults(builder.dataBuffer());
+      for (int offset = 4; offset <= 14; offset += 2) {
+        assertThat(FlatBufferBuilder.isFieldPresent(table, offset)).isFalse();
+      }
+      assertThat(table.someString()).isEqualTo("some");
+    }
+  }
+
+  @org.junit.Test
+  public void explicitValuesOverrideDefaultsAndVectorReuseClearsPreviousData() {
+    MoreDefaultsT object = new MoreDefaultsT();
+    object.setInts(new int[] {3, 5});
+    object.setSomeString("");
+    object.setEmptyString("世界");
+    FlatBufferBuilder builder = new FlatBufferBuilder(1);
+    builder.finish(MoreDefaults.pack(builder, object));
+    MoreDefaults table = MoreDefaults.getRootAsMoreDefaults(builder.dataBuffer());
+    IntVector vector = table.intsVector();
+    assertThat(vector.get(1)).isEqualTo(5);
+    assertThat(table.someString()).isEmpty();
+    assertThat(table.emptyString()).isEqualTo("世界");
+    assertThat(table.unpack().getInts()).isEqualTo(new int[] {3, 5});
+
+    builder.clear();
+    builder.finish(MoreDefaults.pack(builder, new MoreDefaultsT()));
+    MoreDefaults empty = MoreDefaults.getRootAsMoreDefaults(builder.dataBuffer());
+    assertThat(empty.intsVector(vector)).isSameInstanceAs(vector);
+    assertThat(vector.length()).isEqualTo(0);
   }
 
   @org.junit.Test

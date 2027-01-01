@@ -445,6 +445,12 @@ flatc(
     schema="default_vectors_strings_test.fbs",
 )
 
+flatc(
+    JAVA_OPTS + ["--gen-object-api"],
+    schema="more_defaults.fbs",
+    prefix="../java/src/test/java",
+)
+
 # Optional Scalars
 optional_scalars_schema = "optional_scalars.fbs"
 flatc(["--java", "--kotlin", "--lobster"], schema=optional_scalars_schema)

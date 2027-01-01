@@ -384,6 +384,10 @@ class JavaGenerator : public BaseGenerator {
                : value.constant;
   }
 
+  static bool HasOffsetDefault(const FieldDef& field) {
+    return field.has_explicit_offset_default && !field.IsRequired();
+  }
+
   std::string GenDefaultValue(const FieldDef& field) const {
     auto& value = field.value;
     auto constant = field.IsScalarOptional() ? "0" : value.constant;
@@ -399,6 +403,12 @@ class JavaGenerator : public BaseGenerator {
       case BASE_TYPE_UINT:
       case BASE_TYPE_LONG:
         return constant + longSuffix;
+      case BASE_TYPE_STRING: {
+        if (!HasOffsetDefault(field)) return "null";
+        std::string literal;
+        EscapeString(constant.c_str(), constant.size(), &literal, false, false);
+        return literal;
+      }
       default:
         if (IsFloat(value.type.base_type)) {
           if (field.IsScalarOptional()) {
@@ -772,10 +782,21 @@ class JavaGenerator : public BaseGenerator {
     code += "}\n";
     code += "  public " + struct_class + " __assign(int _i, ByteBuffer _bb) ";
     code += "{ __init(_i, _bb); return this; }\n\n";
+    // Even a zero-length vector needs a length prefix for keyed lookups.
+    for (const auto* field : struct_def.fields.vec) {
+      if (!field->deprecated && IsVector(field->value.type) &&
+          HasOffsetDefault(*field)) {
+        code +=
+            "  private static final ByteBuffer __emptyVector = "
+            "ByteBuffer.allocate(4).asReadOnlyBuffer();\n";
+        break;
+      }
+    }
     for (auto it = struct_def.fields.vec.begin();
          it != struct_def.fields.vec.end(); ++it) {
       auto& field = **it;
       if (field.deprecated) continue;
+      const bool has_default = HasOffsetDefault(field);
       GenComment(field.doc_comment, &code, &comment_config, "  ");
       const std::string type_name = GenTypeGet(field.value.type);
       const std::string type_name_dest = GenTypeNameDest(field.value.type);
@@ -784,7 +805,9 @@ class JavaGenerator : public BaseGenerator {
       const std::string src_cast = SourceCast(field.value.type);
       const std::string method_start =
           "  public " +
-          (field.IsRequired() ? "" : GenNullableAnnotation(field.value.type)) +
+          (field.IsRequired() || has_default
+               ? ""
+               : GenNullableAnnotation(field.value.type)) +
           GenPureAnnotation(field.value.type) + type_name_dest + " " +
           namer_.Field(field);
       const std::string obj = "obj";
@@ -853,7 +876,7 @@ class JavaGenerator : public BaseGenerator {
             code += "()";
             member_suffix += "";
             code += offset_prefix + getter + "(o + ";
-            code += "bb_pos) : null";
+            code += "bb_pos) : " + GenDefaultValue(field);
             break;
           case BASE_TYPE_ARRAY:
             FLATBUFFERS_FALLTHROUGH();  // fall thru
@@ -969,36 +992,47 @@ class JavaGenerator : public BaseGenerator {
         code += namer_.Field(field, "vector");
         code += "(new " + vector_type_name + "()); }\n";
         code += vector_method_start + "(" + vector_type_name + " obj)";
-        code += offset_prefix + obj + ".__assign(";
-        code += "__vector(o), ";
-        if (!IsScalar(element_base_type)) {
-          auto vectortype = field.value.type.VectorType();
-          code += NumToString(InlineSize(vectortype)) + ", ";
-        }
-        code += "bb) : null" + member_suffix + "}\n";
+        const auto stride =
+            IsScalar(element_base_type)
+                ? ""
+                : NumToString(InlineSize(field.value.type.VectorType())) + ", ";
+        code +=
+            offset_prefix + obj + ".__assign(__vector(o), " + stride + "bb) : ";
+        code += has_default ? obj + ".__assign(4, " + stride + "__emptyVector)"
+                            : "null";
+        code += member_suffix + "}\n";
       }
       // Generate a ByteBuffer accessor for strings & vectors of scalars.
       if ((IsVector(field.value.type) &&
            IsScalar(field.value.type.VectorType().base_type)) ||
           IsString(field.value.type)) {
-        code += "  public ByteBuffer ";
-        code += namer_.Field(field);
-        code += "AsByteBuffer() { return ";
-        code += "__vector_as_bytebuffer(";
-        code += NumToString(field.value.offset) + ", ";
-        code += NumToString(IsString(field.value.type)
-                                ? 1
-                                : InlineSize(field.value.type.VectorType()));
-        code += "); }\n";
-        code += "  public ByteBuffer ";
-        code += namer_.Field(field);
-        code += "InByteBuffer(ByteBuffer _bb) { return ";
-        code += "__vector_in_bytebuffer(_bb, ";
-        code += NumToString(field.value.offset) + ", ";
-        code += NumToString(IsString(field.value.type)
-                                ? 1
-                                : InlineSize(field.value.type.VectorType()));
-        code += "); }\n";
+        const auto args =
+            NumToString(field.value.offset) + ", " +
+            NumToString(IsString(field.value.type)
+                            ? 1
+                            : InlineSize(field.value.type.VectorType()));
+        // A supplied buffer may alias the table. Never write a missing field's
+        // default bytes into it.
+        std::string fallback;
+        if (has_default) {
+          fallback =
+              IsString(field.value.type)
+                  ? "ByteBuffer.wrap(" + GenDefaultValue(field) +
+                        ".getBytes(java.nio.charset.StandardCharsets.UTF_8))"
+                  : "ByteBuffer.allocate(0)";
+          fallback += ".order(ByteOrder.LITTLE_ENDIAN)";
+        }
+        for (const bool reuse : {false, true}) {
+          code += "  public ByteBuffer " + namer_.Field(field);
+          code +=
+              reuse ? "InByteBuffer(ByteBuffer _bb) { " : "AsByteBuffer() { ";
+          code += has_default ? "ByteBuffer b = " : "return ";
+          code += reuse ? "__vector_in_bytebuffer(_bb, "
+                        : "__vector_as_bytebuffer(";
+          code += args + "); ";
+          if (has_default) code += "return b != null ? b : " + fallback + "; ";
+          code += "}\n";
+        }
       }
       // generate object accessors if is nested_flatbuffer
       if (field.nested_flatbuffer) {
@@ -1162,12 +1196,16 @@ class JavaGenerator : public BaseGenerator {
         auto& field = **it;
         if (field.deprecated) continue;
 
+        const bool has_default = HasOffsetDefault(field);
         code += "  public static void " + namer_.Method("add", field);
         code += "(FlatBufferBuilder builder, ";
         code += GenTypeBasic(DestinationType(field.value.type, false));
         auto argname = namer_.Field(field);
         if (!IsScalar(field.value.type.base_type)) argname += "Offset";
-        code += " " + argname + ") { builder.add";
+        code += " " + argname + ") { ";
+        // A zero offset is never a valid reference, even with forceDefaults.
+        if (has_default) code += "if (" + argname + " != 0) ";
+        code += "builder.add";
         code += GenMethod(field.value.type) + "(";
 
         if (field.key) {
@@ -1186,7 +1224,7 @@ class JavaGenerator : public BaseGenerator {
           code += argname;
           code += ", ";
           code += SourceCastBasic(field.value.type);
-          code += GenDefaultValue(field);
+          code += GenDefaultValueBasic(field);
           code += "); }\n";
         }
         if (IsVector(field.value.type)) {
@@ -1202,19 +1240,25 @@ class JavaGenerator : public BaseGenerator {
               code += "  public static " + GenVectorOffsetType() + " ";
               code += namer_.Method("create", field);
               code += "Vector(FlatBufferBuilder builder, byte[] data) ";
-              code += "{ return builder.createByteVector(data); }\n";
+              code += "{ return ";
+              if (has_default) code += "data.length == 0 ? 0 : ";
+              code += "builder.createByteVector(data); }\n";
 
               code += "  public static " + GenVectorOffsetType() + " ";
               code += namer_.Method("create", field);
               code += "Vector(FlatBufferBuilder builder, ByteBuffer data) ";
-              code += "{ return builder.createByteVector(data); }\n";
+              code += "{ return ";
+              if (has_default) code += "!data.hasRemaining() ? 0 : ";
+              code += "builder.createByteVector(data); }\n";
             } else {
               code += "  public static " + GenVectorOffsetType() + " ";
               code += namer_.Method("create", field);
               code += "Vector(FlatBufferBuilder builder, ";
               code += GenTypeBasic(DestinationType(vector_type, false)) +
                       "[] data) ";
-              code += "{ builder.startVector(";
+              code += "{ ";
+              if (has_default) code += "if (data.length == 0) return 0; ";
+              code += "builder.startVector(";
               code += NumToString(elem_size);
               code += ", data.length, ";
               code += NumToString(alignment);
@@ -1646,10 +1690,12 @@ class JavaGenerator : public BaseGenerator {
           break;
         }
         case BASE_TYPE_STRING: {
-          code += "    int _" + field_name + " = _o." + get_field +
-                  "() == null ? 0 : "
-                  "builder.createString(_o." +
-                  get_field + "());\n";
+          const auto value = "_o." + get_field + "()";
+          code += "    int _" + field_name + " = " + value + " == null";
+          if (HasOffsetDefault(field)) {
+            code += " || " + GenDefaultValue(field) + ".equals(" + value + ")";
+          }
+          code += " ? 0 : builder.createString(" + value + ");\n";
           break;
         }
         case BASE_TYPE_VECTOR: {
@@ -1734,7 +1780,10 @@ class JavaGenerator : public BaseGenerator {
             code += "    int _" + field_name + " = 0;\n";
             code += "    " + element_type_name + "[] " + variable + " = _o." +
                     get_field + "();\n";
-            code += "    if (" + variable + " != null) {\n";
+            code += "    if (" + variable + " != null";
+            if (HasOffsetDefault(field))
+              code += " && " + variable + ".length != 0";
+            code += ") {\n";
             if (field.value.type.struct_def != nullptr) {
               code += "      int _unused_offset = 0;\n";
             }
@@ -2185,6 +2234,13 @@ class JavaGenerator : public BaseGenerator {
           code += "null;\n";
         } else {
           code += GenDefaultValue(field) + ";\n";
+        }
+      } else if (HasOffsetDefault(field)) {
+        if (IsString(field.value.type)) {
+          code += GenDefaultValue(field) + ";\n";
+        } else {
+          code += "new " + GenTypeGet_ObjectAPI(field.value.type, true, true) +
+                  "[0];\n";
         }
       } else {
         switch (field.value.type.base_type) {

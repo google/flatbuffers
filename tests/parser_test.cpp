@@ -907,7 +907,25 @@ void StringVectorDefaultsTest() {
     TEST_ASSERT(parser.Parse(s->c_str()));
     const auto* mana = parser.structs_.Lookup("Monster")->fields.Lookup("mana");
     TEST_EQ(mana->IsDefault(), true);
+    TEST_ASSERT(mana->has_explicit_offset_default);
   }
+
+  flatbuffers::IDLOptions opts;
+  opts.lang_to_generate = flatbuffers::IDLOptions::kJava;
+  flatbuffers::Parser java(opts);
+  TEST_ASSERT(
+      java.Parse("table T { zero:string = \"0\"; plain:string; "
+                 "items:[int] = []; }"));
+  const auto& fields = java.structs_.Lookup("T")->fields;
+  TEST_ASSERT(fields.Lookup("zero")->has_explicit_offset_default);
+  TEST_ASSERT(!fields.Lookup("plain")->has_explicit_offset_default);
+  TEST_ASSERT(fields.Lookup("items")->has_explicit_offset_default);
+
+  opts.allow_non_utf8 = true;
+  TEST_ASSERT(
+      !flatbuffers::Parser(opts).Parse("table T { s:string = \"\\x80\"; }"));
+  opts.lang_to_generate |= flatbuffers::IDLOptions::kKotlin;
+  TEST_ASSERT(!flatbuffers::Parser(opts).Parse("table T { v:[int] = []; }"));
 }
 
 void FieldIdentifierTest() {
