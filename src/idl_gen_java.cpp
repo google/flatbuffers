@@ -1015,11 +1015,17 @@ class JavaGenerator : public BaseGenerator {
         // default bytes into it.
         std::string fallback;
         if (has_default) {
-          fallback =
-              IsString(field.value.type)
-                  ? "ByteBuffer.wrap(" + GenDefaultValue(field) +
-                        ".getBytes(java.nio.charset.StandardCharsets.UTF_8))"
-                  : "ByteBuffer.allocate(0)";
+          if (IsString(field.value.type)) {
+            // Encode once, but give each caller its own position and limit.
+            const auto bytes = "__" + namer_.Field(field) + "Default";
+            code += "  private static final ByteBuffer " + bytes +
+                    " = ByteBuffer.wrap(" + GenDefaultValue(field) +
+                    ".getBytes(java.nio.charset.StandardCharsets.UTF_8))"
+                    ".asReadOnlyBuffer();\n";
+            fallback = bytes + ".duplicate()";
+          } else {
+            fallback = "ByteBuffer.allocate(0)";
+          }
           fallback += ".order(ByteOrder.LITTLE_ENDIAN)";
         }
         for (const bool reuse : {false, true}) {

@@ -1313,10 +1313,16 @@ public class JavaTest {
     assertThat(table.emptyString()).isEmpty();
     assertThat(table.emptyStringAsByteBuffer().remaining()).isEqualTo(0);
     assertThat(table.someString()).isEqualTo("some");
-    assertThat(StandardCharsets.UTF_8.decode(table.someStringAsByteBuffer()).toString())
-        .isEqualTo("some");
+    ByteBuffer first = table.someStringAsByteBuffer();
+    assertThat(first.isReadOnly()).isTrue();
+    assertThat(first.order()).isEqualTo(ByteOrder.LITTLE_ENDIAN);
+    assertThat(StandardCharsets.UTF_8.decode(first).toString()).isEqualTo("some");
+    assertThat(first.remaining()).isEqualTo(0);
     ByteBuffer view = table.someStringInByteBuffer(bytes.duplicate());
+    assertThat(view.isReadOnly()).isTrue();
+    assertThat(view.order()).isEqualTo(ByteOrder.LITTLE_ENDIAN);
     assertThat(StandardCharsets.UTF_8.decode(view).toString()).isEqualTo("some");
+    assertThat(table.someStringAsByteBuffer().remaining()).isEqualTo(4);
 
     MoreDefaultsT object = table.unpack();
     assertThat(object.getInts()).isEmpty();

@@ -38,11 +38,13 @@ public final class MoreDefaults extends com.google.flatbuffers.Table {
   public ByteBuffer floatsAsByteBuffer() { ByteBuffer b = __vector_as_bytebuffer(6, 4); return b != null ? b : ByteBuffer.allocate(0).order(ByteOrder.LITTLE_ENDIAN); }
   public ByteBuffer floatsInByteBuffer(ByteBuffer _bb) { ByteBuffer b = __vector_in_bytebuffer(_bb, 6, 4); return b != null ? b : ByteBuffer.allocate(0).order(ByteOrder.LITTLE_ENDIAN); }
   public String emptyString() { int o = __offset(8); return o != 0 ? __string(o + bb_pos) : ""; }
-  public ByteBuffer emptyStringAsByteBuffer() { ByteBuffer b = __vector_as_bytebuffer(8, 1); return b != null ? b : ByteBuffer.wrap("".getBytes(java.nio.charset.StandardCharsets.UTF_8)).order(ByteOrder.LITTLE_ENDIAN); }
-  public ByteBuffer emptyStringInByteBuffer(ByteBuffer _bb) { ByteBuffer b = __vector_in_bytebuffer(_bb, 8, 1); return b != null ? b : ByteBuffer.wrap("".getBytes(java.nio.charset.StandardCharsets.UTF_8)).order(ByteOrder.LITTLE_ENDIAN); }
+  private static final ByteBuffer __emptyStringDefault = ByteBuffer.wrap("".getBytes(java.nio.charset.StandardCharsets.UTF_8)).asReadOnlyBuffer();
+  public ByteBuffer emptyStringAsByteBuffer() { ByteBuffer b = __vector_as_bytebuffer(8, 1); return b != null ? b : __emptyStringDefault.duplicate().order(ByteOrder.LITTLE_ENDIAN); }
+  public ByteBuffer emptyStringInByteBuffer(ByteBuffer _bb) { ByteBuffer b = __vector_in_bytebuffer(_bb, 8, 1); return b != null ? b : __emptyStringDefault.duplicate().order(ByteOrder.LITTLE_ENDIAN); }
   public String someString() { int o = __offset(10); return o != 0 ? __string(o + bb_pos) : "some"; }
-  public ByteBuffer someStringAsByteBuffer() { ByteBuffer b = __vector_as_bytebuffer(10, 1); return b != null ? b : ByteBuffer.wrap("some".getBytes(java.nio.charset.StandardCharsets.UTF_8)).order(ByteOrder.LITTLE_ENDIAN); }
-  public ByteBuffer someStringInByteBuffer(ByteBuffer _bb) { ByteBuffer b = __vector_in_bytebuffer(_bb, 10, 1); return b != null ? b : ByteBuffer.wrap("some".getBytes(java.nio.charset.StandardCharsets.UTF_8)).order(ByteOrder.LITTLE_ENDIAN); }
+  private static final ByteBuffer __someStringDefault = ByteBuffer.wrap("some".getBytes(java.nio.charset.StandardCharsets.UTF_8)).asReadOnlyBuffer();
+  public ByteBuffer someStringAsByteBuffer() { ByteBuffer b = __vector_as_bytebuffer(10, 1); return b != null ? b : __someStringDefault.duplicate().order(ByteOrder.LITTLE_ENDIAN); }
+  public ByteBuffer someStringInByteBuffer(ByteBuffer _bb) { ByteBuffer b = __vector_in_bytebuffer(_bb, 10, 1); return b != null ? b : __someStringDefault.duplicate().order(ByteOrder.LITTLE_ENDIAN); }
   public int abcs(int j) { int o = __offset(12); return o != 0 ? bb.getInt(__vector(o) + j * 4) : 0; }
   public int abcsLength() { int o = __offset(12); return o != 0 ? __vector_len(o) : 0; }
   public IntVector abcsVector() { return abcsVector(new IntVector()); }
