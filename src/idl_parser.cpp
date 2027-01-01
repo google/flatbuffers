@@ -4257,6 +4257,15 @@ bool FieldDef::Deserialize(Parser& parser, const reflection::Field* field) {
     nested_flatbuffer = parser.LookupStruct(nested_qualified_name);
     if (!nested_flatbuffer) return false;
   }
+  if (auto cpp_type = attributes.Lookup("cpp_type")) {
+    // Match text .fbs parsing: default cpp_ptr_type to "naked" when unset.
+    if (!attributes.Lookup("cpp_ptr_type")) {
+      auto val = new Value();
+      val->type = cpp_type->type;
+      val->constant = "naked";
+      attributes.Add("cpp_ptr_type", val);
+    }
+  }
   shared = attributes.Lookup("shared") != nullptr;
   DeserializeDoc(doc_comment, field->documentation());
   return true;
