@@ -121,6 +121,15 @@ void FlexBuffersTest() {
     TEST_EQ(blob_ref.IsBlob(), true);
     TEST_EQ_STR(blob_ref.ToString().c_str(), "\"\\u07AD\\xF0\"");
   }
+#if FLATBUFFERS_HAS_STRING_VIEW
+  {
+    // FromUTF8(string_view, pos) must reject pos == sv.size() instead of
+    // reading the non-existent terminator byte.
+    flatbuffers::string_view empty("");
+    size_t pos = empty.size();
+    TEST_EQ(flatbuffers::FromUTF8(empty, pos), -1);
+  }
+#endif  // FLATBUFFERS_HAS_STRING_VIEW
   TEST_EQ(vec[5].IsBool(), true);   // Check if type is a bool
   TEST_EQ(vec[5].AsBool(), false);  // Check if value is false
   TEST_EQ(vec[6].AsDouble(), 4.0);  // This is shared with vec[2] !
