@@ -71,13 +71,26 @@ static bool VerifyUnion(flatbuffers::Verifier& v,
                         const reflection::Field& union_field) {
   if (!utype) return true;  // Not present.
   if (!elem) return false;
+  if (!schema.enums() || !union_field.type() ||
+      union_field.type()->index() < 0 ||
+      static_cast<size_t>(union_field.type()->index()) >=
+          schema.enums()->size()) {
+    return false;
+  }
   auto fb_enum = schema.enums()->Get(union_field.type()->index());
+  if (!fb_enum || !fb_enum->values()) return false;
   auto enum_val = fb_enum->values()->LookupByKey(utype);
   if (!enum_val || !enum_val->union_type()) return false;
   auto elem_type = enum_val->union_type();
   switch (elem_type->base_type()) {
     case reflection::Obj: {
+      if (!schema.objects() || elem_type->index() < 0 ||
+          static_cast<size_t>(elem_type->index()) >=
+              schema.objects()->size()) {
+        return false;
+      }
       auto elem_obj = schema.objects()->Get(elem_type->index());
+      if (!elem_obj) return false;
       if (elem_obj->is_struct()) {
         return v.VerifyFieldStruct(elem, 0, elem_obj->bytesize(),
                                    elem_obj->minalign());
