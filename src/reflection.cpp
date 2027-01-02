@@ -70,14 +70,17 @@ static bool VerifyUnion(flatbuffers::Verifier& v,
                         const uint8_t* elem,
                         const reflection::Field& union_field) {
   if (!utype) return true;  // Not present.
+  if (!elem) return false;
   auto fb_enum = schema.enums()->Get(union_field.type()->index());
-  if (utype >= fb_enum->values()->size()) return false;
-  auto elem_type = fb_enum->values()->Get(utype)->union_type();
+  auto enum_val = fb_enum->values()->LookupByKey(utype);
+  if (!enum_val || !enum_val->union_type()) return false;
+  auto elem_type = enum_val->union_type();
   switch (elem_type->base_type()) {
     case reflection::Obj: {
       auto elem_obj = schema.objects()->Get(elem_type->index());
       if (elem_obj->is_struct()) {
-        return v.VerifyFromPointer(elem, elem_obj->bytesize());
+        return v.VerifyFieldStruct(elem, 0, elem_obj->bytesize(),
+                                   elem_obj->minalign());
       } else {
         return VerifyObject(v, schema, *elem_obj,
                             reinterpret_cast<const flatbuffers::Table*>(elem),
@@ -141,7 +144,9 @@ static bool VerifyVector(flatbuffers::Verifier& v,
         if (!v.VerifyVector(vec)) return false;
         if (!vec) return true;
         for (uoffset_t j = 0; j < vec->size(); j++) {
-          if (!VerifyObject(v, schema, *obj, vec->Get(j), true)) {
+          if (!v.VerifyOffset<uoffset_t>(vec->Data() + j * sizeof(uoffset_t),
+                                         0) ||
+              !VerifyObject(v, schema, *obj, vec->Get(j), true)) {
             return false;
           }
         }
@@ -149,18 +154,27 @@ static bool VerifyVector(flatbuffers::Verifier& v,
       }
     }
     case reflection::Union: {
+      if (vec_field.offset() < sizeof(voffset_t)) return false;
+      voffset_t utype_offset = vec_field.offset() - sizeof(voffset_t);
+      if (!table.VerifyField<uoffset_t>(v, utype_offset, sizeof(uoffset_t))) {
+        return false;
+      }
       auto vec = flatbuffers::GetFieldV<flatbuffers::Offset<uint8_t>>(
           table, vec_field);
       if (!v.VerifyVector(vec)) return false;
-      if (!vec) return true;
-      auto type_vec = table.GetPointer<Vector<uint8_t>*>(vec_field.offset() -
-                                                         sizeof(voffset_t));
+      auto type_vec = table.GetPointer<Vector<uint8_t>*>(utype_offset);
       if (!v.VerifyVector(type_vec)) return false;
+      if (!vec || !type_vec) return !vec && !type_vec;
       if (type_vec->size() != vec->size()) return false;
       for (uoffset_t j = 0; j < vec->size(); j++) {
         //  get union type from the prev field
         auto utype = type_vec->Get(j);
-        auto elem = vec->Get(j);
+        if (utype &&
+            !v.VerifyOffset<uoffset_t>(vec->Data() + j * sizeof(uoffset_t),
+                                       0)) {
+          return false;
+        }
+        auto elem = utype ? vec->Get(j) : nullptr;
         if (!VerifyUnion(v, schema, utype, elem, vec_field)) return false;
       }
       return true;
@@ -240,7 +254,8 @@ static bool VerifyObject(flatbuffers::Verifier& v,
             return false;
           }
         } else {
-          if (!VerifyObject(v, schema, *child_obj,
+          if (!table->VerifyOffset(v, field_def->offset()) ||
+              !VerifyObject(v, schema, *child_obj,
                             flatbuffers::GetFieldT(*table, *field_def),
                             field_def->required())) {
             return false;
@@ -250,7 +265,12 @@ static bool VerifyObject(flatbuffers::Verifier& v,
       }
       case reflection::Union: {
         //  get union type from the prev field
+        if (field_def->offset() < sizeof(voffset_t)) return false;
         voffset_t utype_offset = field_def->offset() - sizeof(voffset_t);
+        if (!table->VerifyField<uint8_t>(v, utype_offset, sizeof(uint8_t)) ||
+            !table->VerifyOffset(v, field_def->offset())) {
+          return false;
+        }
         auto utype = table->GetField<uint8_t>(utype_offset, 0);
         auto uval = reinterpret_cast<const uint8_t*>(
             flatbuffers::GetFieldT(*table, *field_def));
@@ -786,7 +806,9 @@ Offset<const Table*> CopyTable(FlatBufferBuilder& fbb,
 bool Verify(const reflection::Schema& schema, const reflection::Object& root,
             const uint8_t* const buf, const size_t length,
             const uoffset_t max_depth, const uoffset_t max_tables) {
+  if (!buf || length < (FLATBUFFERS_MIN_BUFFER_SIZE)) return false;
   Verifier v(buf, length, max_depth, max_tables);
+  if (!v.VerifyOffset<uoffset_t>(0)) return false;
   return VerifyObject(v, schema, root, flatbuffers::GetAnyRoot(buf),
                       /*required=*/true);
 }
@@ -795,7 +817,14 @@ bool VerifySizePrefixed(const reflection::Schema& schema,
                         const reflection::Object& root,
                         const uint8_t* const buf, const size_t length,
                         const uoffset_t max_depth, const uoffset_t max_tables) {
+  if (!buf) return false;
   Verifier v(buf, length, max_depth, max_tables);
+  if (!v.Verify<uoffset_t>(0U) ||
+      !v.Check(ReadScalar<uoffset_t>(buf) <= length - sizeof(uoffset_t)) ||
+      length - sizeof(uoffset_t) < (FLATBUFFERS_MIN_BUFFER_SIZE) ||
+      !v.VerifyOffset<uoffset_t>(sizeof(uoffset_t))) {
+    return false;
+  }
   return VerifyObject(v, schema, root, flatbuffers::GetAnySizePrefixedRoot(buf),
                       /*required=*/true);
 }
