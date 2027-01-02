@@ -493,8 +493,8 @@ bool LoadFile(const char* name, bool binary, std::string* buf);
 // Save data "buf" of length "len" bytes into a file
 // "name" returning true if successful, false otherwise.
 // If "binary" is false data is written using ifstream's
-// text mode, otherwise data is written with no
-// transcoding.
+// text mode, otherwise data is written with
+// no transcoding.
 // NOTE: this function is deprecated in favor of FileSaver class,
 // but left here for compatibility.
 bool SaveFile(const char* name, const char* buf, size_t len, bool binary);
@@ -502,7 +502,8 @@ bool SaveFile(const char* name, const char* buf, size_t len, bool binary);
 // Save data "buf" into file "name" returning true if
 // successful, false otherwise.  If "binary" is false
 // data is written using ifstream's text mode, otherwise
-// data is written with no transcoding.
+// data is written with
+// no transcoding.
 // NOTE: this function is deprecated in favor of FileSaver class,
 // but left here for compatibility.
 inline bool SaveFile(const char* name, const std::string& buf, bool binary) {
@@ -592,6 +593,9 @@ inline int ToUTF8(uint32_t ucc, std::string* out) {
 // the legacy overload, it never reads past the end of sv, so it is safe to
 // call on buffers that are not NUL-terminated (e.g. flexbuffers blobs).
 inline int FromUTF8(string_view sv, size_t& pos) {
+  // Reject out-of-range start positions up front so the overload is also safe
+  // to call standalone (EscapeString always passes pos < sv.size()).
+  if (pos >= sv.size()) return -1;
   int len = 0;
   // Count leading 1 bits.
   for (int mask = 0x80; mask >= 0x04; mask >>= 1) {
@@ -750,7 +754,7 @@ inline bool EscapeString(string_view sv, std::string* _text,
                          bool allow_non_utf8, bool natural_utf8) {
   std::string& text = *_text;
   text += "\"";
-  for (uoffset_t i = 0; i < sv.length(); i++) {
+  for (size_t i = 0; i < sv.length(); i++) {
     char c = sv[i];
     switch (c) {
       case '\n':
@@ -821,7 +825,7 @@ inline bool EscapeString(string_view sv, std::string* _text,
               text += IntToStringHex(low_surrogate, 4);
             }
             // Skip past characters recognized.
-            i = static_cast<uoffset_t>(utf8_end - 1);
+            i = utf8_end - 1;
           }
         }
         break;
