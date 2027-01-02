@@ -712,11 +712,11 @@ fn set_any_value<T: ToPrimitive + Zero>(
         BaseType::Long => dst.copy_from_slice(&v.to_i64().ok_or_else(mismatch)?.to_le_bytes()),
         BaseType::ULong => dst.copy_from_slice(&v.to_u64().ok_or_else(mismatch)?.to_le_bytes()),
         BaseType::Float => {
-            // Preserve the existing rejection of positive infinity on narrowing.
-            let value = v
-                .to_f32()
-                .filter(|&x| x != f32::INFINITY)
-                .ok_or_else(mismatch)?;
+            let value = v.to_f32().ok_or_else(mismatch)?;
+            // Reject overflow in either direction, but preserve explicit infinities.
+            if value.is_infinite() && v.to_f64().ok_or_else(mismatch)?.is_finite() {
+                return Err(mismatch());
+            }
             dst.copy_from_slice(&value.to_le_bytes());
         }
         BaseType::Double => dst.copy_from_slice(&v.to_f64().ok_or_else(mismatch)?.to_le_bytes()),
@@ -957,6 +957,25 @@ mod scalar_write_tests {
         assert_eq!(bytes, i64::MAX.to_le_bytes());
         set_any_value(BaseType::Long, &mut bytes, 0, -42.75f64).unwrap();
         assert_eq!(bytes, (-42i64).to_le_bytes());
+    }
+
+    #[test]
+    fn float_narrowing_distinguishes_overflow_from_infinity() {
+        let mut bytes = [0xab; 4];
+        for input in [f64::MIN, f64::MAX] {
+            assert_eq!(
+                set_any_value(BaseType::Float, &mut bytes, 0, input),
+                Err(FlatbufferError::FieldTypeMismatch(
+                    "f64".into(),
+                    "Float".into()
+                ))
+            );
+            assert_eq!(bytes, [0xab; 4]);
+        }
+        for value in [f32::MIN, f32::MAX, f32::NEG_INFINITY, f32::INFINITY] {
+            set_any_value(BaseType::Float, &mut bytes, 0, f64::from(value)).unwrap();
+            assert_eq!(bytes, value.to_le_bytes());
+        }
     }
 
     #[test]
