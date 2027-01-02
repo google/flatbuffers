@@ -3164,7 +3164,7 @@ CheckedError Parser::ParseProtoFields(StructDef* struct_def, bool isextend,
       bool range = false;
       voffset_t from = 0;
 
-      while (!Is(';')) {
+      while (!Is(';') && !Is(kTokenEof)) {
         if (token_ == kTokenIntegerConstant) {
           voffset_t attribute = 0;
           bool done = StringToNumber(attribute_.c_str(), &attribute);
@@ -3190,7 +3190,7 @@ CheckedError Parser::ParseProtoFields(StructDef* struct_def, bool isextend,
         NEXT();
       }  // A variety of formats, just skip.
 
-      NEXT();
+      EXPECT(';');
     } else if (IsIdent("map")) {
       ECHECK(ParseProtoMapField(struct_def));
     } else {
@@ -3395,6 +3395,7 @@ CheckedError Parser::ParseProtoCurliesOrIdent() {
   if (Is('{')) {
     NEXT();
     for (int nesting = 1; nesting;) {
+      if (Is(kTokenEof)) return Error("unexpected end of file in proto option");
       if (token_ == '{')
         nesting++;
       else if (token_ == '}')
@@ -4453,6 +4454,9 @@ bool Definition::DeserializeAttributes(
 /* DESERIALIZATION                                                      */
 /************************************************************************/
 bool Parser::Deserialize(const uint8_t* buf, const size_t size) {
+  if (!buf || size < (FLATBUFFERS_MIN_BUFFER_SIZE)) {
+    return false;
+  }
   flatbuffers::Verifier verifier(reinterpret_cast<const uint8_t*>(buf), size);
   bool size_prefixed = false;
   if (!reflection::SchemaBufferHasIdentifier(buf)) {
