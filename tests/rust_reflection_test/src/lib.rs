@@ -1098,6 +1098,28 @@ fn test_buffer_set_float_str_to_f32_succeeds() {
 }
 
 #[test]
+fn test_buffer_set_float_str_distinguishes_overflow_from_infinity() {
+    let mut buffer = create_test_buffer();
+    let table_loc = unsafe { get_any_root(&buffer) }.loc();
+    let schema = load_file_as_buffer("../monster_test.bfbs");
+    let field = get_schema_field(&schema, "testf");
+    let original = buffer.clone();
+
+    for input in ["-1e40", "1e40"] {
+        let result = unsafe { set_any_field_string(&mut buffer, table_loc, &field, input) };
+        assert!(matches!(result, Err(FlatbufferError::FieldTypeMismatch(..))));
+        assert_eq!(buffer, original);
+    }
+
+    for (input, expected) in [("-inf", f32::NEG_INFINITY), ("inf", f32::INFINITY)] {
+        unsafe { set_any_field_string(&mut buffer, table_loc, &field, input) }.unwrap();
+        let table = unsafe { get_any_root(&buffer) };
+        let value = unsafe { get_field_float::<f32>(&table, &field) }.unwrap();
+        assert_eq!(value, Some(expected));
+    }
+}
+
+#[test]
 fn test_buffer_set_int_str_to_i16_succeeds() {
     let mut buffer = create_test_buffer();
     let table_loc = unsafe { get_any_root(&buffer) }.loc();

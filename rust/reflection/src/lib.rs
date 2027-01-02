@@ -31,7 +31,7 @@ use reflection_generated::reflection::{BaseType, Field, Object, Schema};
 use core::mem::size_of;
 use num_traits::float::Float;
 use num_traits::int::PrimInt;
-use num_traits::FromPrimitive;
+use num_traits::{FromPrimitive, ToPrimitive, Zero};
 use thiserror::Error;
 
 #[derive(Error, Debug, PartialEq)]
@@ -324,7 +324,7 @@ pub unsafe fn set_any_field_integer(
         return Err(FlatbufferError::SetValueNotSupported);
     }
 
-    set_any_value_integer(field_type, buf, field_loc, v)
+    set_any_value(field_type, buf, field_loc, v)
 }
 
 /// Sets any table field with the value of a 64-bit floating point. Returns error if the field is not originally set or is with non-scalar value or the provided value cannot be cast into the field type.
@@ -349,7 +349,7 @@ pub unsafe fn set_any_field_float(
         return Err(FlatbufferError::SetValueNotSupported);
     }
 
-    set_any_value_float(field_type, buf, field_loc, v)
+    set_any_value(field_type, buf, field_loc, v)
 }
 
 /// Sets any table field with the value of a string. Returns error if the field is not originally set or is with non-scalar value or the provided value cannot be parsed as the field type.
@@ -374,7 +374,7 @@ pub unsafe fn set_any_field_string(
         return Err(FlatbufferError::SetValueNotSupported);
     }
 
-    set_any_value_float(field_type, buf, field_loc, v.parse::<f64>()?)
+    set_any_value(field_type, buf, field_loc, v.parse::<f64>()?)
 }
 
 /// Sets any scalar field given its exact type. Returns error if the field is not originally set or is with non-scalar value.
@@ -679,196 +679,50 @@ unsafe fn get_any_value_string(
     }
 }
 
-/// Sets any scalar value with a 64-bit integer. Returns error if the value is not successfully replaced.
-fn set_any_value_integer(
+/// Convert an integer or floating-point input to the field's little-endian representation.
+#[forbid(unsafe_code)]
+fn set_any_value<T: ToPrimitive + Zero>(
     base_type: BaseType,
     buf: &mut [u8],
     field_loc: usize,
-    v: i64,
+    v: T,
 ) -> FlatbufferResult<()> {
-    if buf.len() < get_type_size(base_type) {
-        return Err(FlatbufferError::VerificationError(InvalidFlatbuffer::RangeOutOfBounds {
-            range: core::ops::Range {
-                start: field_loc,
-                end: field_loc.saturating_add(get_type_size(base_type)),
-            },
+    let range = field_loc..field_loc.saturating_add(get_type_size(base_type));
+    let dst = buf.get_mut(range.clone()).ok_or_else(|| {
+        FlatbufferError::VerificationError(InvalidFlatbuffer::RangeOutOfBounds {
+            range,
             error_trace: Default::default(),
-        }));
-    }
-    let buf = &mut buf[field_loc..];
-    let type_name = base_type.variant_name().unwrap_or_default().to_string();
-
-    macro_rules! try_emplace {
-        ($ty:ty, $value:expr) => {
-            if let Ok(v) = TryInto::<$ty>::try_into($value) {
-                // SAFETY: buffer size is verified at the beginning of this function.
-                unsafe { Ok(emplace_scalar::<$ty>(buf, v)) }
-            } else {
-                Err(FlatbufferError::FieldTypeMismatch(String::from("i64"), type_name))
-            }
-        };
-    }
+        })
+    })?;
+    let mismatch = || {
+        FlatbufferError::FieldTypeMismatch(
+            core::any::type_name::<T>().to_owned(),
+            base_type.variant_name().unwrap_or_default().to_owned(),
+        )
+    };
 
     match base_type {
-        BaseType::UType | BaseType::UByte => {
-            try_emplace!(u8, v)
-        }
-        BaseType::Bool => {
-            // SAFETY: buffer size is verified at the beginning of this function.
-            unsafe { Ok(emplace_scalar::<bool>(buf, v != 0)) }
-        }
-        BaseType::Byte => {
-            try_emplace!(i8, v)
-        }
-        BaseType::Short => {
-            try_emplace!(i16, v)
-        }
-        BaseType::UShort => {
-            try_emplace!(u16, v)
-        }
-        BaseType::Int => {
-            try_emplace!(i32, v)
-        }
-        BaseType::UInt => {
-            try_emplace!(u32, v)
-        }
-        BaseType::Long => {
-            // SAFETY: buffer size is verified at the beginning of this function.
-            unsafe { Ok(emplace_scalar::<i64>(buf, v)) }
-        }
-        BaseType::ULong => {
-            try_emplace!(u64, v)
-        }
+        BaseType::Bool => dst[0] = u8::from(!v.is_zero()),
+        BaseType::UType | BaseType::UByte => dst[0] = v.to_u8().ok_or_else(mismatch)?,
+        BaseType::Byte => dst.copy_from_slice(&v.to_i8().ok_or_else(mismatch)?.to_le_bytes()),
+        BaseType::Short => dst.copy_from_slice(&v.to_i16().ok_or_else(mismatch)?.to_le_bytes()),
+        BaseType::UShort => dst.copy_from_slice(&v.to_u16().ok_or_else(mismatch)?.to_le_bytes()),
+        BaseType::Int => dst.copy_from_slice(&v.to_i32().ok_or_else(mismatch)?.to_le_bytes()),
+        BaseType::UInt => dst.copy_from_slice(&v.to_u32().ok_or_else(mismatch)?.to_le_bytes()),
+        BaseType::Long => dst.copy_from_slice(&v.to_i64().ok_or_else(mismatch)?.to_le_bytes()),
+        BaseType::ULong => dst.copy_from_slice(&v.to_u64().ok_or_else(mismatch)?.to_le_bytes()),
         BaseType::Float => {
-            if let Some(value) = f32::from_i64(v) {
-                // SAFETY: buffer size is verified at the beginning of this function.
-                unsafe { Ok(emplace_scalar::<f32>(buf, value)) }
-            } else {
-                Err(FlatbufferError::FieldTypeMismatch(String::from("i64"), type_name))
+            let value = v.to_f32().ok_or_else(mismatch)?;
+            // Reject overflow in either direction, but preserve explicit infinities.
+            if value.is_infinite() && v.to_f64().ok_or_else(mismatch)?.is_finite() {
+                return Err(mismatch());
             }
+            dst.copy_from_slice(&value.to_le_bytes());
         }
-        BaseType::Double => {
-            if let Some(value) = f64::from_i64(v) {
-                // SAFETY: buffer size is verified at the beginning of this function.
-                unsafe { Ok(emplace_scalar::<f64>(buf, value)) }
-            } else {
-                Err(FlatbufferError::FieldTypeMismatch(String::from("i64"), type_name))
-            }
-        }
-        _ => Err(FlatbufferError::SetValueNotSupported),
-    }
-}
-
-/// Sets any scalar value with a 64-bit floating point. Returns error if the value is not successfully replaced.
-fn set_any_value_float(
-    base_type: BaseType,
-    buf: &mut [u8],
-    field_loc: usize,
-    v: f64,
-) -> FlatbufferResult<()> {
-    if buf.len() < get_type_size(base_type) {
-        return Err(FlatbufferError::VerificationError(InvalidFlatbuffer::RangeOutOfBounds {
-            range: core::ops::Range {
-                start: field_loc,
-                end: field_loc.saturating_add(get_type_size(base_type)),
-            },
-            error_trace: Default::default(),
-        }));
-    }
-    let buf = &mut buf[field_loc..];
-    let type_name = base_type.variant_name().unwrap_or_default().to_string();
-
-    match base_type {
-        BaseType::UType | BaseType::UByte => {
-            if let Some(value) = u8::from_f64(v) {
-                // SAFETY: buffer size is verified at the beginning of this function.
-                unsafe {
-                    return Ok(emplace_scalar::<u8>(buf, value));
-                }
-            }
-        }
-        BaseType::Bool => {
-            // SAFETY: buffer size is verified at the beginning of this function.
-            unsafe {
-                return Ok(emplace_scalar::<bool>(buf, v != 0f64));
-            }
-        }
-        BaseType::Byte => {
-            if let Some(value) = i8::from_f64(v) {
-                // SAFETY: buffer size is verified at the beginning of this function.
-                unsafe {
-                    return Ok(emplace_scalar::<i8>(buf, value));
-                }
-            }
-        }
-        BaseType::Short => {
-            if let Some(value) = i16::from_f64(v) {
-                // SAFETY: buffer size is verified at the beginning of this function.
-                unsafe {
-                    return Ok(emplace_scalar::<i16>(buf, value));
-                }
-            }
-        }
-        BaseType::UShort => {
-            if let Some(value) = u16::from_f64(v) {
-                // SAFETY: buffer size is verified at the beginning of this function.
-                unsafe {
-                    return Ok(emplace_scalar::<u16>(buf, value));
-                }
-            }
-        }
-        BaseType::Int => {
-            if let Some(value) = i32::from_f64(v) {
-                // SAFETY: buffer size is verified at the beginning of this function.
-                unsafe {
-                    return Ok(emplace_scalar::<i32>(buf, value));
-                }
-            }
-        }
-        BaseType::UInt => {
-            if let Some(value) = u32::from_f64(v) {
-                // SAFETY: buffer size is verified at the beginning of this function.
-                unsafe {
-                    return Ok(emplace_scalar::<u32>(buf, value));
-                }
-            }
-        }
-        BaseType::Long => {
-            if let Some(value) = i64::from_f64(v) {
-                // SAFETY: buffer size is verified at the beginning of this function.
-                unsafe {
-                    return Ok(emplace_scalar::<i64>(buf, value));
-                }
-            }
-        }
-        BaseType::ULong => {
-            if let Some(value) = u64::from_f64(v) {
-                // SAFETY: buffer size is verified at the beginning of this function.
-                unsafe {
-                    return Ok(emplace_scalar::<u64>(buf, value));
-                }
-            }
-        }
-        BaseType::Float => {
-            if let Some(value) = f32::from_f64(v) {
-                // Value converted to inf if overflow occurs
-                if value != f32::INFINITY {
-                    // SAFETY: buffer size is verified at the beginning of this function.
-                    unsafe {
-                        return Ok(emplace_scalar::<f32>(buf, value));
-                    }
-                }
-            }
-        }
-        BaseType::Double => {
-            // SAFETY: buffer size is verified at the beginning of this function.
-            unsafe {
-                return Ok(emplace_scalar::<f64>(buf, v));
-            }
-        }
+        BaseType::Double => dst.copy_from_slice(&v.to_f64().ok_or_else(mismatch)?.to_le_bytes()),
         _ => return Err(FlatbufferError::SetValueNotSupported),
     }
-    return Err(FlatbufferError::FieldTypeMismatch(String::from("f64"), type_name));
+    Ok(())
 }
 
 fn is_scalar(base_type: BaseType) -> bool {
@@ -1063,4 +917,83 @@ unsafe fn deref_uoffset(buf: &[u8], field_loc: usize) -> FlatbufferResult<usize>
 unsafe fn read_uoffset(buf: &[u8], loc: usize) -> UOffsetT {
     let slice = &buf[loc..loc + SIZE_UOFFSET];
     read_scalar::<UOffsetT>(slice)
+}
+
+#[cfg(test)]
+mod scalar_write_tests {
+    use super::*;
+
+    #[test]
+    fn writes_little_endian_values_at_nonzero_offsets() {
+        for (ty, expected) in [
+            (BaseType::Bool, &[1][..]),
+            (BaseType::UType, &[42]),
+            (BaseType::Byte, &[42]),
+            (BaseType::UByte, &[42]),
+            (BaseType::Short, &42i16.to_le_bytes()),
+            (BaseType::UShort, &42u16.to_le_bytes()),
+            (BaseType::Int, &42i32.to_le_bytes()),
+            (BaseType::UInt, &42u32.to_le_bytes()),
+            (BaseType::Long, &42i64.to_le_bytes()),
+            (BaseType::ULong, &42u64.to_le_bytes()),
+            (BaseType::Float, &42f32.to_le_bytes()),
+            (BaseType::Double, &42f64.to_le_bytes()),
+        ] {
+            let mut bytes = [0xab; 10];
+            let mut want = bytes;
+            want[1..1 + expected.len()].copy_from_slice(expected);
+            set_any_value(ty, &mut bytes, 1, 42i64).unwrap();
+            assert_eq!(bytes, want);
+            bytes.fill(0xab);
+            set_any_value(ty, &mut bytes, 1, 42f64).unwrap();
+            assert_eq!(bytes, want);
+        }
+    }
+
+    #[test]
+    fn preserves_integer_precision_and_float_truncation() {
+        let mut bytes = [0; 8];
+        set_any_value(BaseType::Long, &mut bytes, 0, i64::MAX).unwrap();
+        assert_eq!(bytes, i64::MAX.to_le_bytes());
+        set_any_value(BaseType::Long, &mut bytes, 0, -42.75f64).unwrap();
+        assert_eq!(bytes, (-42i64).to_le_bytes());
+    }
+
+    #[test]
+    fn float_narrowing_distinguishes_overflow_from_infinity() {
+        let mut bytes = [0xab; 4];
+        for input in [f64::MIN, f64::MAX] {
+            assert_eq!(
+                set_any_value(BaseType::Float, &mut bytes, 0, input),
+                Err(FlatbufferError::FieldTypeMismatch(
+                    "f64".into(),
+                    "Float".into()
+                ))
+            );
+            assert_eq!(bytes, [0xab; 4]);
+        }
+        for value in [f32::MIN, f32::MAX, f32::NEG_INFINITY, f32::INFINITY] {
+            set_any_value(BaseType::Float, &mut bytes, 0, f64::from(value)).unwrap();
+            assert_eq!(bytes, value.to_le_bytes());
+        }
+    }
+
+    #[test]
+    fn failed_writes_leave_the_buffer_unchanged() {
+        let mut bytes = [0xab; 8];
+        assert_eq!(
+            set_any_value(BaseType::UShort, &mut bytes, 1, -1i64),
+            Err(FlatbufferError::FieldTypeMismatch(
+                "i64".into(),
+                "UShort".into()
+            ))
+        );
+        assert!(matches!(
+            set_any_value(BaseType::Double, &mut bytes, 1, 1.5f64),
+            Err(FlatbufferError::VerificationError(
+                InvalidFlatbuffer::RangeOutOfBounds { .. }
+            ))
+        ));
+        assert_eq!(bytes, [0xab; 8]);
+    }
 }
