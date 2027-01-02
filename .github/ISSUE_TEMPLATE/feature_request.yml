@@ -1,0 +1,52 @@
+name: Feature Request
+description: Propose a new feature or improvement
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Language / Component
+      description: Select all that apply.
+      multiple: true
+      options:
+        - All / Multiple languages
+        - flatc (compiler / codegen)
+        - C++
+        - Rust
+        - Swift
+        - Python
+        - Java
+        - Kotlin
+        - TypeScript / JavaScript
+        - C#
+        - Go
+        - Dart
+        - Lua / PHP / Nim / Lobster
+        - CMake / Bazel / Build
+        - Packaging / Releases / CI
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description / Use Case
+      description: What are you trying to accomplish, or what improvement are you proposing?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design (optional)
+      description: Sketch any `.fbs` syntax, `flatc` flag, generated API, or wire-format/compatibility considerations.
+
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: Are you planning to submit a PR for this?
+      options:
+        - Yes, I plan to open a PR
+        - Maybe, with design feedback first
+        - No, just proposing the idea

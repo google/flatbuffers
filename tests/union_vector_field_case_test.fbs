@@ -1,0 +1,17 @@
+// Test for vectors of unions with --cpp-field-case-style (issue #9589).
+// The `_type` accessor generated for a vector of unions must keep its suffix
+// so the verifier and UnPack() call the same name as the accessor.
+
+namespace UnionVectorFieldCase;
+
+table StatA { x: int; }
+table StatB { y: int; }
+
+union Stats { StatA, StatB }
+
+table Response {
+  single_stat: Stats;
+  all_stats: [Stats];
+}
+
+root_type Response;

@@ -1,0 +1,58 @@
+changelog:
+  exclude:
+    labels:
+      - dependencies
+      - ignore-for-release
+    authors:
+      - dependabot[bot]
+  categories:
+    - title: Security Fixes
+      labels:
+        - security
+    - title: C++ & Compiler (flatc)
+      labels:
+        - "c++"
+        - codegen
+    - title: Swift
+      labels:
+        - swift
+    - title: Rust
+      labels:
+        - rust
+    - title: Python
+      labels:
+        - python
+    - title: Java & Kotlin
+      labels:
+        - java
+        - kotlin
+    - title: TypeScript & JavaScript
+      labels:
+        - typescript
+        - javascript
+    - title: C#
+      labels:
+        - "c#"
+    - title: Go
+      labels:
+        - golang
+    - title: Dart
+      labels:
+        - dart
+    - title: Other Languages (Lua, PHP, Nim, Lobster)
+      labels:
+        - lua
+        - php
+        - nim
+        - lobster
+    - title: gRPC & JSON
+      labels:
+        - grpc
+        - json
+    - title: CI & Documentation
+      labels:
+        - CI
+        - documentation
+    - title: Other Changes
+      labels:
+        - "*"
