@@ -188,6 +188,23 @@ jobs:
       working-directory: build
       run: ./flattests_cpp17
 
+  build-linux-safe-buffers:
+    name: Build Linux with Safe Buffers enforcement (-Wunsafe-buffer-usage)
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: cmake
+      run: >
+        CXX=clang++-18 cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release
+        -DFLATBUFFERS_STRICT_MODE=ON -DFLATBUFFERS_ENABLE_UNSAFE_BUFFER_USAGE=ON
+        -DFLATBUFFERS_CPP_STD=17
+    - name: build
+      run: make -j
+    - name: test
+      run: ./flattests
+
   build-linux-cpp-std:
     name: Build Linux C++
     runs-on: ubuntu-24.04

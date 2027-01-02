@@ -97,6 +97,39 @@ void FlexBuffersTest() {
   TEST_EQ(reinterpret_cast<const uint32_t*>(aligned_blob.data())[0], 88);
   TEST_EQ(reinterpret_cast<const uint32_t*>(aligned_blob.data())[1], 99);
   TEST_EQ(IsAligned(aligned_blob.data(), 4), true);
+  // Regression test: escaping a string that ends in a truncated multi-byte
+  // UTF-8 sequence must not read past the end of the (non-NUL-terminated)
+  // buffer. Before the bounds-aware FromUTF8()/EscapeString() overloads, this
+  // read out of bounds (heap-buffer-overflow under ASan).
+  {
+    // An exactly-sized heap allocation; any read past index 2 is OOB.
+    std::unique_ptr<char[]> truncated(new char[3]{'\xDE', '\xAD', '\xF0'});
+    std::string escaped;
+    TEST_EQ(
+        flatbuffers::EscapeString(truncated.get(), 3, &escaped, true, false),
+        true);
+    TEST_EQ_STR(escaped.c_str(), "\"\\u07AD\\xF0\"");
+  }
+  {
+    // The same through the flexbuffers blob-to-string path, whose data is
+    // not NUL-terminated either.
+    flexbuffers::Builder blb(512);
+    uint8_t blob_data[] = {0xDE, 0xAD, 0xF0};
+    blb.Blob(blob_data, sizeof blob_data);
+    blb.Finish();
+    auto blob_ref = flexbuffers::GetRoot(blb.GetBuffer());
+    TEST_EQ(blob_ref.IsBlob(), true);
+    TEST_EQ_STR(blob_ref.ToString().c_str(), "\"\\u07AD\\xF0\"");
+  }
+#if FLATBUFFERS_HAS_STRING_VIEW
+  {
+    // FromUTF8(string_view, pos) must reject pos == sv.size() instead of
+    // reading the non-existent terminator byte.
+    flatbuffers::string_view empty("");
+    size_t pos = empty.size();
+    TEST_EQ(flatbuffers::FromUTF8(empty, pos), -1);
+  }
+#endif  // FLATBUFFERS_HAS_STRING_VIEW
   TEST_EQ(vec[5].IsBool(), true);   // Check if type is a bool
   TEST_EQ(vec[5].AsBool(), false);  // Check if value is false
   TEST_EQ(vec[6].AsDouble(), 4.0);  // This is shared with vec[2] !
