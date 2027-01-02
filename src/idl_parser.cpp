@@ -3395,6 +3395,7 @@ CheckedError Parser::ParseProtoCurliesOrIdent() {
   if (Is('{')) {
     NEXT();
     for (int nesting = 1; nesting;) {
+      if (Is(kTokenEof)) return Error("unexpected end of file in proto option");
       if (token_ == '{')
         nesting++;
       else if (token_ == '}')

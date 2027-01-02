@@ -935,5 +935,19 @@ void FieldIdentifierTest() {
 #endif
 }
 
+void ParserDeserializeAndProtoEofTest() {
+  using flatbuffers::Parser;
+  TEST_EQ(false, Parser().Deserialize(nullptr, 0));
+  TEST_EQ(false, Parser().Deserialize(nullptr, 64));
+  const uint8_t short_buf[4] = {0, 0, 0, 0};
+  TEST_EQ(false, Parser().Deserialize(short_buf, 0));
+  TEST_EQ(false, Parser().Deserialize(short_buf, sizeof(short_buf)));
+
+  flatbuffers::IDLOptions proto_opts;
+  proto_opts.proto_mode = true;
+  TEST_EQ(false, Parser(proto_opts).Parse("message M { reserved 1, 2"));
+  TEST_EQ(false, Parser(proto_opts).Parse("option foo = { bar { baz"));
+}
+
 }  // namespace tests
 }  // namespace flatbuffers
