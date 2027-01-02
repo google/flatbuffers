@@ -113,6 +113,24 @@ void ReflectionTest(const std::string& tests_data_path, uint8_t* flatbuf,
   // Verify the buffer first using reflection based verification
   TEST_EQ(flatbuffers::Verify(schema, *schema.root_table(), flatbuf, length),
           true);
+  // Null, short, and malformed root buffers must be rejected safely.
+  TEST_EQ(flatbuffers::Verify(schema, *schema.root_table(), nullptr, 0), false);
+  TEST_EQ(flatbuffers::Verify(schema, *schema.root_table(), nullptr, 64),
+          false);
+  const uint8_t short_buf[2] = {0, 0};
+  TEST_EQ(flatbuffers::Verify(schema, *schema.root_table(), short_buf,
+                              sizeof(short_buf)),
+          false);
+  TEST_EQ(flatbuffers::VerifySizePrefixed(schema, *schema.root_table(), nullptr,
+                                          0),
+          false);
+  TEST_EQ(flatbuffers::VerifySizePrefixed(schema, *schema.root_table(),
+                                          short_buf, sizeof(short_buf)),
+          false);
+  const uint8_t bad_root[8] = {0xFF, 0xFF, 0xFF, 0x7F, 0, 0, 0, 0};
+  TEST_EQ(flatbuffers::Verify(schema, *schema.root_table(), bad_root,
+                              sizeof(bad_root)),
+          false);
 
   auto hp = flatbuffers::GetFieldI<uint16_t>(root, hp_field);
   TEST_EQ(hp, 80);
